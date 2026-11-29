@@ -1183,20 +1183,41 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 
 /* ---------- 概览 ---------- */
-/* 窄屏导航改成三列网格：横向滑动找不到「用户」「系统」。 */
+/* 窄屏导航收进按钮：平时只显示当前页，点 ☰ 才展开。 */
+.nav-toggle { display: none; }
+
 @media (max-width: 640px) {
-  #nav {
+  /* backdrop-filter 会让 fixed 子元素相对侧栏定位，这里必须关掉。 */
+  .side {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .nav-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
+  }
+  #nav { display: none; }
+  #nav.nav-open {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
-    overflow: visible;
-    padding-bottom: 4px;
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    z-index: 70;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow-panel);
   }
-  #nav a {
+  #nav.nav-open a {
     margin: 0;
-    padding: 8px 4px;
+    padding: 10px 4px;
     text-align: center;
-    font-size: 12px;
+    font-size: 13px;
     border-radius: 8px;
   }
   #nav .nav-title { display: none; }
@@ -1235,22 +1256,39 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .alert-row { padding: 4px 0; }
 .alert-row + .alert-row { border-top: 1px solid var(--line); }
 
-/* ---------- 面板说明文字：默认单行，点开看全 ---------- */
-.panel > p.muted {
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+/* ---------- 面板说明文字：一行 + [点击查看]，展开看全文 ---------- */
+.hint { margin-top: 8px; }
+.hint > summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  list-style: none;
   cursor: pointer;
-  transition: color .15s;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
 }
-.panel > p.muted:hover { color: var(--fg); }
-.panel > p.muted.expanded {
-  display: block;
-  -webkit-line-clamp: unset;
-  overflow: visible;
+.hint > summary::-webkit-details-marker { display: none; }
+.hint > summary:hover { color: var(--fg); }
+.hint-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.panel > p.muted.expanded:hover { color: var(--muted); }
+.hint[open] .hint-text { white-space: normal; }
+.hint-more {
+  flex: none;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.hint-text code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--panel2);
+  font-size: 11px;
+}
 
 .card-sub { margin-top: 4px; font-size: 11px; color: var(--muted); }
 .card-link { display: block; color: inherit; text-decoration: none; }

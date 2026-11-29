@@ -226,6 +226,49 @@
     return state.stats;
   }
 
+  // ---------- 说明文字折叠 ----------
+  // 面板里的长说明统一收成一行，行尾给「[点击查看]」，展开后显示全文。
+  const HINT_MIN_LEN = 45;
+
+  function foldHints(root) {
+    if (!root) return;
+    root.querySelectorAll('.panel > p.muted:not([data-folded])').forEach((p) => {
+      if (p.textContent.trim().length < HINT_MIN_LEN) return;
+      p.dataset.folded = '1';
+
+      const box = document.createElement('details');
+      box.className = 'hint';
+
+      const summary = document.createElement('summary');
+      const text = document.createElement('span');
+      text.className = 'hint-text';
+      text.innerHTML = p.innerHTML;
+      const more = document.createElement('span');
+      more.className = 'hint-more';
+      more.textContent = '[点击查看]';
+      summary.append(text, more);
+      box.append(summary);
+      p.replaceWith(box);
+
+      box.addEventListener('toggle', () => {
+        more.textContent = box.open ? '[收起]' : '[点击查看]';
+      });
+    });
+  }
+
+  function watchHints() {
+    const view = $('#view');
+    if (!view || view.dataset.hintWatch) return;
+    view.dataset.hintWatch = '1';
+    let timer = 0;
+    const mo = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => foldHints(view), 30);
+    });
+    mo.observe(view, { childList: true, subtree: true });
+    foldHints(view);
+  }
+
   // 顶栏告警：有磁盘/DB/扫描/刮削异常时显示一个红点。
   function renderAlerts(stats) {
     const btn = $('#alertBtn');
@@ -292,6 +335,7 @@
   // ---------- 路由 ----------
   async function route() {
     markActiveNav();
+    watchHints();
     // 顶栏告警在所有页面都要刷新；有缓存时不会多发请求。
     ensureStats().catch(() => {});
     const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
@@ -2969,12 +3013,6 @@
       wk.classList.toggle('on');
       return;
     }
-    // 面板里的长说明默认截成一行，点一下展开／收起。
-    const hint = e.target.closest('.panel > p.muted');
-    if (hint) {
-      hint.classList.toggle('expanded');
-      return;
-    }
     const tpl = e.target.closest('[data-template]');
     if (tpl) {
       e.preventDefault();
@@ -3013,7 +3051,22 @@
     e.stopPropagation();
     toggleAlerts();
   });
+  $('#navToggle').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const nav = $('#nav');
+    if (!nav.classList.toggle('nav-open')) return;
+    const r = $('#navToggle').getBoundingClientRect();
+    nav.style.top = r.bottom + 6 + 'px';
+    nav.style.left = Math.max(8, r.left) + 'px';
+  });
+  $('#nav').addEventListener('click', (e) => {
+    if (e.target.closest('a')) $('#nav').classList.remove('nav-open');
+  });
   document.addEventListener('click', (e) => {
+    if (!e.target.closest('#navToggle') && !e.target.closest('#nav')) {
+      const nav = $('#nav');
+      if (nav) nav.classList.remove('nav-open');
+    }
     if (e.target.closest('#alertPop')) return;
     const pop = $('#alertPop');
     if (pop) pop.classList.add('hidden');
