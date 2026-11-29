@@ -216,12 +216,59 @@
   // 没必要每次都重算：15 秒内复用，库有增删改时强制刷新。
   async function ensureStats(force = false) {
     if (!force && state.stats && state.statsAt && Date.now() - state.statsAt < STATS_TTL) {
+      renderAlerts(state.stats);
       return state.stats;
     }
     state.stats = await api('/web/api/stats');
     state.statsAt = Date.now();
     renderSideFoot();
+    renderAlerts(state.stats);
     return state.stats;
+  }
+
+  // 顶栏告警：有磁盘/DB/扫描/刮削异常时显示一个红点。
+  function renderAlerts(stats) {
+    const btn = $('#alertBtn');
+    if (!btn) return;
+    const alerts = (stats && stats.Alerts) || [];
+    btn.classList.toggle('hidden', alerts.length === 0);
+    btn.dataset.alerts = JSON.stringify(alerts);
+    const n = $('#alertCount');
+    if (n) n.textContent = String(alerts.length);
+    const pop = $('#alertPop');
+    if (pop && !pop.classList.contains('hidden')) {
+      if (alerts.length === 0) {
+        pop.classList.add('hidden');
+      } else {
+        pop.innerHTML = alerts.map((a) => `<div class="alert-row">${esc(a)}</div>`).join('');
+      }
+    }
+  }
+
+  function toggleAlerts() {
+    let pop = $('#alertPop');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'alertPop';
+      pop.className = 'alert-pop hidden';
+      document.body.appendChild(pop);
+    }
+    if (!pop.classList.contains('hidden')) {
+      pop.classList.add('hidden');
+      return;
+    }
+    let alerts = [];
+    try {
+      alerts = JSON.parse(($('#alertBtn') || {}).dataset?.alerts || '[]');
+    } catch {
+      alerts = [];
+    }
+    if (alerts.length === 0) return;
+    pop.innerHTML = alerts.map((a) => `<div class="alert-row">${esc(a)}</div>`).join('');
+    const r = $('#alertBtn').getBoundingClientRect();
+    pop.style.top = r.bottom + 8 + 'px';
+    pop.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+    pop.classList.remove('hidden');
   }
 
   function renderSideFoot() {
@@ -245,6 +292,8 @@
   // ---------- 路由 ----------
   async function route() {
     markActiveNav();
+    // 顶栏告警在所有页面都要刷新；有缓存时不会多发请求。
+    ensureStats().catch(() => {});
     const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
     const [name, ...rest] = raw.split('/');
     const arg = rest.join('/');
@@ -514,6 +563,16 @@
         <span>内存 ${memMB}MB</span>
         <span>已运行 ${fmtUptime(s.UptimeSec || 0)}</span>
         <span>v${esc(s.ProductVersion || '')}</span>
+      </div>
+
+      <div class="panel quick-panel">
+        <h3>常用操作</h3>
+        <div class="row">
+          <button data-action="backup-now">备份数据库</button>
+          <button data-action="cleanup-storage">清理无引用图片</button>
+          <button data-action="scan" ${scan.Running ? 'disabled' : ''}>全量扫描</button>
+          <button data-action="scrape" ${(!s.ScrapeEnabled || sc.Running) ? 'disabled' : ''}>立即刮削</button>
+        </div>
       </div>
 
       <details class="panel fold-panel">
@@ -1374,27 +1433,55 @@
   async function renderLogs() {
     $('#crumb').textContent = '日志';
     const data = await api('/web/api/logs?limit=300');
-    const rows = (data.Entries || []).map((e) => {
+    state.logs = data.Entries || [];
+
+    const levels = ['', 'DEBUG', 'INFO', 'WARN', 'ERROR'];
+    const opts = levels.map((v) =>
+      `<option value="${v}" ${(state.logLevel || '') === v ? 'selected' : ''}>${v || '全部级别'}</option>`
+    ).join('');
+
+    $('#view').innerHTML = `<div class="panel">
+      <h3>运行日志（最近 300 条）</h3>
+      <div class="row" style="margin-bottom:10px">
+        <select id="logLevel" style="max-width:130px">${opts}</select>
+        <input id="logSearch" placeholder="搜索关键词" style="max-width:220px" value="${esc(state.logQuery || '')}">
+        <button data-action="refresh-logs">刷新</button>
+        <button data-action="export-logs">导出日志</button>
+        <span class="muted" id="logCount"></span>
+      </div>
+      <table>
+        <thead><tr><th>时间</th><th>级别</th><th>内容</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+      <p class="muted" style="margin:8px 0 0">内存里只保留最近 1000 条；完整日志在 docker logs</p>
+    </div>`;
+    paintLogRows();
+  }
+
+  function paintLogRows() {
+    const tbody = $('#logBody');
+    if (!tbody) return;
+    const level = (state.logLevel || '').toUpperCase();
+    const q = (state.logQuery || '').trim().toLowerCase();
+    const all = state.logs || [];
+    const list = all.filter((e) => {
+      if (level && String(e.Level || '').toUpperCase() !== level) return false;
+      if (!q) return true;
+      const attrs = Object.entries(e.Attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ');
+      return (String(e.Message || '') + ' ' + attrs).toLowerCase().includes(q);
+    });
+
+    tbody.innerHTML = list.map((e) => {
       const attrs = Object.entries(e.Attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ');
       return `<tr>
         <td class="muted" style="white-space:nowrap">${e.Time ? new Date(e.Time).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
         <td>${esc(e.Level || '')}</td>
         <td>${esc(e.Message || '')}${attrs ? `<div class="muted" style="font-size:11px;word-break:break-all">${esc(attrs)}</div>` : ''}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="3" class="muted">还没有日志</td></tr>';
+    }).join('') || `<tr><td colspan="3" class="muted">${all.length ? '没有匹配的日志' : '还没有日志'}</td></tr>`;
 
-    $('#view').innerHTML = `<div class="panel">
-      <h3>运行日志（最近 300 条）</h3>
-      <div class="row" style="margin-bottom:10px">
-        <button data-action="refresh-logs">刷新</button>
-        <button data-action="export-logs">导出日志</button>
-        <span class="muted">内存里只保留最近 1000 条；完整日志在 docker logs</span>
-      </div>
-      <table>
-        <thead><tr><th>时间</th><th>级别</th><th>内容</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>`;
+    const counter = $('#logCount');
+    if (counter) counter.textContent = `${list.length} / ${all.length} 条`;
   }
 
   // ---------- 播放记录 ----------
@@ -1464,7 +1551,7 @@
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, update] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -1475,11 +1562,18 @@
       api('/web/api/scrape/failures?limit=1'),
       api('/web/api/tasks/history?limit=10'),
       ensureStats(),
+      api('/web/api/update-check').catch(() => null),
     ]);
     const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
+    const updateText = update
+      ? (update.Error
+        ? `检查失败（${update.Error}）`
+        : (update.HasUpdate ? `${update.Latest} · 有新版本` : `${update.Latest} · 已是最新`))
+      : '检查失败';
     const infoRows = [
       ['服务器名', info.ServerName],
       ['LiMe 版本', stats.ProductVersion || 'dev'],
+      ['最新版本', updateText],
       ['服务器 ID', info.Id],
       ['地址', info.LocalAddress],
       ['数据目录', info.ProgramDataPath],
@@ -2875,6 +2969,12 @@
       wk.classList.toggle('on');
       return;
     }
+    // 面板里的长说明默认截成一行，点一下展开／收起。
+    const hint = e.target.closest('.panel > p.muted');
+    if (hint) {
+      hint.classList.toggle('expanded');
+      return;
+    }
     const tpl = e.target.closest('[data-template]');
     if (tpl) {
       e.preventDefault();
@@ -2889,14 +2989,35 @@
   });
 
   document.addEventListener('change', (e) => {
+    if (e.target.id === 'logLevel') {
+      state.logLevel = e.target.value;
+      paintLogRows();
+      return;
+    }
     const el = e.target.closest('select[data-action="set-rating"]');
     if (!el) return;
     setUserRating(el.dataset.id, Number(el.value)).catch((err) => toast(err.message, true));
   });
 
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'logSearch') {
+      state.logQuery = e.target.value;
+      paintLogRows();
+    }
+  });
+
   window.addEventListener('hashchange', route);
 
   $('#loginForm').addEventListener('submit', doLogin);
+  $('#alertBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAlerts();
+  });
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('#alertPop')) return;
+    const pop = $('#alertPop');
+    if (pop) pop.classList.add('hidden');
+  });
   $('#themeBtn').addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });

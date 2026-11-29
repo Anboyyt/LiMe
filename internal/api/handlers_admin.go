@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"lime/internal/library"
@@ -30,8 +31,33 @@ type webStats struct {
 	Goroutines     int            `json:"Goroutines"`
 	MemAllocBytes  uint64         `json:"MemAllocBytes"`
 	MemSysBytes    uint64         `json:"MemSysBytes"`
-	Stats          *store.Stats   `json:"Stats"`
+	// Alerts 是需要用户注意的问题，前端在顶栏点一个红点展示。
+	Alerts []string     `json:"Alerts"`
+	Stats  *store.Stats `json:"Stats"`
 }
+
+// buildAlerts 汇总面板上的异常。只放「需要人处理」的，正常状态返回空数组。
+func buildAlerts(scan library.Status, scrapeStatus scrape.Status, m healthMetrics) []string {
+	alerts := make([]string, 0, 4)
+
+	if m.DiskTotalBytes > 0 {
+		freePct := float64(m.DiskFreeBytes) * 100 / float64(m.DiskTotalBytes)
+		if freePct < 5 || m.DiskFreeBytes < 10<<30 {
+			alerts = append(alerts, "磁盘剩余 "+humanBytes(m.DiskFreeBytes))
+		}
+	}
+	if m.DBLatencyMs > 1000 {
+		alerts = append(alerts, "数据库响应慢 "+strconv.FormatInt(m.DBLatencyMs, 10)+"ms")
+	}
+	if scan.LastError != "" {
+		alerts = append(alerts, "上次扫描失败")
+	}
+	if scrapeStatus.LastError != "" {
+		alerts = append(alerts, "上次刮削失败")
+	}
+	return alerts
+}
+
 
 func (h *Handler) realtimeDirs() int {
 	if h.realtime == nil {
@@ -132,6 +158,7 @@ func (h *Handler) webStatsHandler(w http.ResponseWriter, r *http.Request) {
 		Goroutines:     health.Goroutines,
 		MemAllocBytes:  alloc,
 		MemSysBytes:    sys,
+		Alerts:         buildAlerts(h.scanner.Status(), scrapeStatus, health),
 		Stats:          stats,
 	})
 }
