@@ -139,6 +139,10 @@
   }
 
   function showLogin() {
+    // 登录成功时卡片带着 leaving（opacity:0 的退场动画）被隐藏了，
+    // 退出登录时去掉这些状态类，否则重新显示出来是一块空白。
+    const card = $('#loginForm');
+    if (card) card.classList.remove('leaving', 'authing', 'shake');
     $('#app').classList.add('hidden');
     $('#login').classList.remove('hidden');
     $('#luser').focus();
