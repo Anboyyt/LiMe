@@ -161,9 +161,15 @@
   async function doLogin(ev) {
     ev.preventDefault();
     const err = $('#loginErr');
+    const btn = $('#loginBtn');
+    if (btn.disabled) return;
     err.classList.add('hidden');
     const username = $('#luser').value.trim();
     const pw = $('#lpass').value;
+    // 点了就立刻给反馈：禁用按钮 + 文案 + 转圈，避免看起来没反应又连点。
+    btn.disabled = true;
+    btn.classList.add('busy');
+    btn.textContent = '登录中…';
     try {
       const res = await fetch('/Users/AuthenticateByName', {
         method: 'POST',
@@ -184,6 +190,10 @@
     } catch (e) {
       err.textContent = e.message;
       err.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('busy');
+      btn.textContent = '登录';
     }
   }
 
@@ -1744,6 +1754,16 @@
         </div>
         <p class="muted" style="margin:8px 0 0">新 .strm 出现后立即增量解析并补刮削，等价于 Emby 的实时监控；关闭后只靠定时或手动扫描。</p>
       </div>
+      <div class="panel" data-sys="basic"><h3>搜索</h3>
+        <div class="row">
+          <label class="check-field">
+            <input type="checkbox" id="searchPersonFallback" ${settings.SearchPersonFallback ? 'checked' : ''}>
+            <span>搜索词等于演员名时一并返回其作品</span>
+          </label>
+          <button class="primary" data-action="save-settings">保存搜索</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">给没有人物搜索入口的客户端（爆米花、Infuse）用：搜索词完全等于某个演员名时，把他的作品附在结果里。这会改变搜索语义，默认关闭；Jellyfin / Emby 原生客户端能搜演员，不需要打开。</p>
+      </div>
       <div class="panel" data-sys="basic"><h3>定时任务</h3>
         <div class="kv">
           <div><b>每日增量扫描</b><span>${settings.ScanDailyAt ? esc(settings.ScanDailyAt) : '未启用'}</span></div>
@@ -2298,6 +2318,8 @@
         }
         const realtimeEl = $('#realtimeMonitor');
         if (realtimeEl) body.RealtimeMonitor = realtimeEl.checked;
+        const personFallbackEl = $('#searchPersonFallback');
+        if (personFallbackEl) body.SearchPersonFallback = personFallbackEl.checked;
         const resolveModeEl = $('#resolveMode');
         if (resolveModeEl) {
           body.ResolveMode = resolveModeEl.value;

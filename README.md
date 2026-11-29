@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.1.2** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -192,6 +192,10 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 - `/Items/Counts`、`/Items/Filters`、`/Items/{id}/Similar`、`/Studios`
 - 演员：`/Persons`、`/Persons/{name|id}`、`/Items?PersonIds=` 反查；
   `/Items/{personId}` 也能返回 Person 条目，点演员可直接跳详情
+- Emby 别名 `/People`、`/People/{name|id}`；搜索联想 `/Search/Hints`（含人物 hint），
+  `/Items?IncludeItemTypes=Person` 返回演员列表
+- 可选兜底（面板「搜索」，默认关）：搜索词精确等于演员名时，把该演员的作品一并返回，
+  给爆米花 / Infuse 这类没有人物搜索入口的客户端用
 - `/MediaSegments/{id}`、`/Items/{id}/ThemeMedia|ThemeSongs|ThemeVideos|LocalTrailers|SpecialFeatures`
 - `/DisplayPreferences/{id}`、`/System/Ping`、`/Plugins`、`/Devices`
 - `/api/danmu/{id}/raw` 返回空数组，避免弹幕插件报错
@@ -843,10 +847,11 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.8.0**。
+当前版本 **v1.9.0**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.0 | 演员搜索：新增 `/People` 别名、`/Search/Hints`、`/Items?IncludeItemTypes=Person`；面板可选「搜演员名返回作品」兜底；登录按钮加加载态和提示；修复面板说明展开后第一段重复 |
 | v1.8.0 | 背景图尺寸可选 w780 / w1280 / original，新刮削与「重新下载」都按该尺寸执行 |
 | v1.7.3 | 用户表从 8 列压到 7 列：角色与状态合并、播放限制并成一行、操作改成文字链接，不再挤成两行 |
 | v1.7.2 | 同一面板的多段说明合并成一个「展开」，短说明不再挂按钮，按钮改成主题色胶囊样式 |

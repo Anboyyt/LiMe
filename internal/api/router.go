@@ -204,6 +204,15 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Persons/{name}", h.personByName)
 	mux.HandleFunc("GET /Persons/{name}/Images/{imageType}", h.personImage)
 	mux.HandleFunc("GET /Persons/{name}/Images/{imageType}/{rest...}", h.personImage)
+	// Emby 客户端的演员接口叫 /People（VidHub、SenPlayer 搜演员会打这里，
+	// /emby/People 由前缀剥离后落到同一条路由）。
+	mux.HandleFunc("GET /People", h.persons)
+	mux.HandleFunc("GET /People/{name}", h.personByName)
+	mux.HandleFunc("GET /People/{name}/Images/{imageType}", h.personImage)
+	mux.HandleFunc("GET /People/{name}/Images/{imageType}/{rest...}", h.personImage)
+	// 搜索联想 + 人物搜索：VidHub/SenPlayer（Emby 模式）和 Android TV 都依赖。
+	// /emby/Search/Hints 同样由前缀剥离后落到这里。
+	mux.HandleFunc("GET /Search/Hints", h.searchHints)
 	mux.HandleFunc("GET /Studios", h.studios)
 	mux.HandleFunc("GET /MediaSegments/{itemId}", h.mediaSegments)
 	mux.HandleFunc("GET /Items/{itemId}/Similar", h.similarItems)

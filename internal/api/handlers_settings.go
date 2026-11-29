@@ -155,6 +155,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"SameStreamSeenPublic":    seenPublic,
 			"SameStreamEnvEntry":      h.cfg.InternalURL,
 			"SameStreamEnvHosts":      h.cfg.ProxyHosts,
+			"SearchPersonFallback":    h.searchPersonFallback(),
 			"ScanDailyAt":             scanDaily,
 			"ScrapeDailyAt":           scrapeDaily,
 			"RealtimeMonitor":         h.realtime != nil && h.realtime.Enabled(),
@@ -257,6 +258,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			ResolveMode       *string `json:"ResolveMode"`
 			DirectMode        *string `json:"DirectMode"`
 			StreamRequireAuth *bool   `json:"StreamRequireAuth"`
+
+			// 搜索兜底：搜索词等于演员名时一并返回其作品。
+			SearchPersonFallback *bool `json:"SearchPersonFallback"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -748,6 +752,17 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err := h.savePlaybackSettings(rm, dm, sa); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.SearchPersonFallback != nil {
+			v := "false"
+			if *p.SearchPersonFallback {
+				v = "true"
+			}
+			if err := h.db.SetSetting("search_person_fallback", v); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
 				return
 			}

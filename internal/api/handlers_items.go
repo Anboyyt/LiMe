@@ -679,6 +679,21 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	// 播放状态/收藏/续播筛选/播放日期排序都需要用户 ID。
 	q := parseItemQuery(r, user.ID)
 
+	// 演员不在 items 表里，转给 /Persons 的处理器（Android TV 的
+	// 「演员」分组和第三方客户端的演员搜索会发 IncludeItemTypes=Person）。
+	if onlyPersonTypes(q.Types) {
+		h.persons(w, r)
+		return
+	}
+
+	// 可选兜底：搜索词正好等于某个演员名时，把他的作品一并返回。
+	// 给没有人物 UI 的客户端（爆米花、Infuse）用，面板开关默认关闭。
+	if q.SearchTerm != "" && len(q.Persons) == 0 && h.searchPersonFallback() {
+		if p, err := h.db.PersonImageByName(strings.TrimSpace(q.SearchTerm)); err == nil && p != nil {
+			q.AlsoPerson = p.Name
+		}
+	}
+
 	// 客户端点演员时通常传 PersonIds（32 位哈希 ID），这里还原成名字再查。
 	if ids := splitCSV(r.URL.Query().Get("PersonIds")); len(ids) > 0 {
 		names, err := h.db.PersonNamesByIDs(ids)

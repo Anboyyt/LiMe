@@ -1,0 +1,168 @@
+package api
+
+import (
+	"net/http"
+	"net/url"
+	"testing"
+
+	"lime/internal/store"
+)
+
+// Emby 客户端（VidHub / SenPlayer）的演员接口是 /People，
+// 必须和 /Persons 返回同样的结构。
+func TestPeopleAlias(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+
+	var res struct {
+		Items            []map[string]any
+		TotalRecordCount int
+	}
+	getJSON(t, env, tok, "/People?SearchTerm=Tom", &res)
+	if res.TotalRecordCount != 1 || len(res.Items) != 1 {
+		t.Fatalf("people total=%d items=%d, want 1", res.TotalRecordCount, len(res.Items))
+	}
+	if res.Items[0]["Name"] != "Tom Hanks" || res.Items[0]["Type"] != "Person" {
+		t.Fatalf("person = %v", res.Items[0])
+	}
+
+	pid := store.PersonID("Tom Hanks")
+	var person map[string]any
+	getJSON(t, env, tok, "/People/"+pid, &person)
+	if person["Id"] != pid || person["Name"] != "Tom Hanks" {
+		t.Fatalf("people by id = %v", person)
+	}
+
+	getJSON(t, env, tok, "/People/"+url.PathEscape("Tom Hanks"), &person)
+	if person["Name"] != "Tom Hanks" {
+		t.Fatalf("people by name = %v", person)
+	}
+}
+
+// Android TV 的演员分组会请求 /Items?IncludeItemTypes=Person。
+// 演员不在 items 表里，必须转给 /Persons 的查询。
+func TestItemsIncludePersonType(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+
+	var res struct {
+		Items            []map[string]any
+		TotalRecordCount int
+	}
+	getJSON(t, env, tok, "/Items?IncludeItemTypes=Person&SearchTerm=Tom", &res)
+	if res.TotalRecordCount != 1 || len(res.Items) != 1 {
+		t.Fatalf("person items total=%d items=%d, want 1", res.TotalRecordCount, len(res.Items))
+	}
+	if res.Items[0]["Type"] != "Person" || res.Items[0]["Name"] != "Tom Hanks" {
+		t.Fatalf("person item = %v", res.Items[0])
+	}
+
+	// 不带搜索词时返回全部演员，不能退化成空。
+	getJSON(t, env, tok, "/Items?IncludeItemTypes=Person&Limit=10", &res)
+	if res.TotalRecordCount != 2 {
+		t.Fatalf("all persons total=%d, want 2", res.TotalRecordCount)
+	}
+}
+
+// /Search/Hints 同时承担媒体联想和人物搜索：
+// - IncludePeople=true 时带人物 hint
+// - 不传 IncludePeople 时只返回媒体（Jellyfin 默认）
+func TestSearchHints(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+
+	var res struct {
+		SearchHints      []map[string]any
+		TotalRecordCount int
+	}
+
+	// 媒体命中：「汤姆」匹配《有汤姆》《无汤姆》《汤姆的剧》。
+	getJSON(t, env, tok, "/Search/Hints?SearchTerm="+url.QueryEscape("汤姆"), &res)
+	if len(res.SearchHints) != 3 || res.TotalRecordCount != 3 {
+		t.Fatalf("media hints = %d total=%d, want 3", len(res.SearchHints), res.TotalRecordCount)
+	}
+	for _, h := range res.SearchHints {
+		if h["Type"] == "Person" {
+			t.Fatalf("unexpected person hint without IncludePeople: %v", h)
+		}
+		if h["ItemId"] == nil || h["Id"] == nil {
+			t.Fatalf("hint missing ids: %v", h)
+		}
+	}
+
+	// 人物命中：SearchTerm=Tom + IncludePeople=true。
+	res.SearchHints = nil
+	getJSON(t, env, tok, "/Search/Hints?SearchTerm=Tom&IncludePeople=true", &res)
+	if len(res.SearchHints) != 1 || res.SearchHints[0]["Type"] != "Person" {
+		t.Fatalf("person hints = %v", res.SearchHints)
+	}
+	if res.SearchHints[0]["Name"] != "Tom Hanks" {
+		t.Fatalf("person hint = %v", res.SearchHints[0])
+	}
+
+	// IncludeMedia=false 时只返回人物。
+	res.SearchHints = nil
+	getJSON(t, env, tok, "/Search/Hints?SearchTerm=Tom&IncludePeople=true&IncludeMedia=false", &res)
+	if len(res.SearchHints) != 1 || res.SearchHints[0]["Type"] != "Person" {
+		t.Fatalf("person-only hints = %v", res.SearchHints)
+	}
+
+	// 只传 IncludeItemTypes=Person 的客户端也要拿到人物，且不能混进媒体。
+	res.SearchHints = nil
+	getJSON(t, env, tok, "/Search/Hints?SearchTerm=Tom&IncludeItemTypes=Person", &res)
+	if len(res.SearchHints) != 1 || res.SearchHints[0]["Type"] != "Person" {
+		t.Fatalf("IncludeItemTypes=Person hints = %v", res.SearchHints)
+	}
+}
+
+// 搜索兜底默认关闭；打开后搜索词精确等于演员名时返回其作品。
+func TestSearchPersonFallback(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+	term := url.QueryEscape("Tom Hanks")
+	path := "/Items?Recursive=true&SearchTerm=" + term
+
+	var res struct {
+		Items            []map[string]any
+		TotalRecordCount int
+	}
+	getJSON(t, env, tok, path, &res)
+	if res.TotalRecordCount != 0 {
+		t.Fatalf("fallback off total=%d, want 0", res.TotalRecordCount)
+	}
+
+	if err := env.db.SetSetting("search_person_fallback", "true"); err != nil {
+		t.Fatal(err)
+	}
+	getJSON(t, env, tok, path, &res)
+	if res.TotalRecordCount != 2 {
+		t.Fatalf("fallback on total=%d, want 2 (movie+series)", res.TotalRecordCount)
+	}
+	for _, it := range res.Items {
+		if it["Id"] == "m2" {
+			t.Fatalf("unrelated item leaked: %v", it)
+		}
+	}
+
+	// 部分匹配不算：搜「Tom」不能把 Tom Hanks 的全部作品带出来。
+	getJSON(t, env, tok, "/Items?Recursive=true&SearchTerm=Tom", &res)
+	if res.TotalRecordCount != 0 {
+		t.Fatalf("partial term total=%d, want 0", res.TotalRecordCount)
+	}
+}
+
+// 兜底开关是面板设置，GET /web/api/settings 要把它带出来。
+func TestSettingsExposePersonFallback(t *testing.T) {
+	f := newUserFixture(t)
+
+	var settings map[string]any
+	getJSON(t, f.env, f.adminTok, "/web/api/settings", &settings)
+	if v, ok := settings["SearchPersonFallback"].(bool); !ok || v {
+		t.Fatalf("SearchPersonFallback = %v, want false", settings["SearchPersonFallback"])
+	}
+
+	rr := f.do(http.MethodPut, "/web/api/settings", map[string]any{"SearchPersonFallback": true}, f.adminTok)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("put status = %d: %s", rr.Code, rr.Body.String())
+	}
+	getJSON(t, f.env, f.adminTok, "/web/api/settings", &settings)
+	if v, _ := settings["SearchPersonFallback"].(bool); !v {
+		t.Fatalf("SearchPersonFallback after put = %v, want true", settings["SearchPersonFallback"])
+	}
+}

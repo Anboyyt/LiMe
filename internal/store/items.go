@@ -882,6 +882,8 @@ type ItemQuery struct {
 	SeasonID        string
 	ScrapeState     string   // none / unscraped / missing_poster / missing_backdrop
 	Persons         []string // 演员名，多个之间 OR
+	// AlsoPerson 用于搜索兜底：搜索词之外再按该演员名匹配作品（OR）。
+	AlsoPerson      string
 	UserID          string
 	FavoriteOnly    bool
 	PlayedOnly      bool // 只看已看完
@@ -1122,6 +1124,12 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any) {
 		if lo, hi := pinyin.PrefixRange(term); isASCIILetters(lo) {
 			cond = "(" + cond + " OR (pinyin >= ? AND pinyin < ?) OR (pinyin_abbr >= ? AND pinyin_abbr < ?))"
 			condArgs = append(condArgs, lo, hi, lo, hi)
+		}
+		// 演员名兜底：搜索词恰好是某演员名时，把他的作品也带出来。
+		// 只对完全相等生效（调用方已校验），不会把标题搜索变成模糊人物搜索。
+		if name := strings.TrimSpace(q.AlsoPerson); name != "" {
+			cond = "(" + cond + " OR items.id IN (SELECT ip.item_id FROM item_persons ip WHERE ip.name_lower = ?))"
+			condArgs = append(condArgs, strings.ToLower(name))
 		}
 		where = append(where, cond)
 		args = append(args, condArgs...)

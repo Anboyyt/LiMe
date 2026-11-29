@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LiMe · 运维面板</title>
   <link rel="icon" href="/Branding/brand-icon.png">
-  <link rel="stylesheet" href="style.css?v=34">
+  <link rel="stylesheet" href="style.css?v=35">
 </head>
 <body>
   <!-- 登录 -->
@@ -13,9 +13,10 @@
     <form class="login-card" id="loginForm">
       <div class="logo"><img class="wordmark" src="/Branding/brand-wordmark.png" alt="LiMe"></div>
       <p class="tagline">媒体服务器 · 运维面板</p>
+      <p class="login-tip">管理员账号登录后可管理媒体库、用户和播放设置；日常观看请用 Jellyfin / Emby 客户端。</p>
       <input id="luser" placeholder="用户名" autocomplete="username" required>
       <input id="lpass" type="password" placeholder="密码" autocomplete="current-password" required>
-      <button class="primary" type="submit">登录</button>
+      <button class="primary" id="loginBtn" type="submit">登录</button>
       <p id="loginErr" class="err hidden"></p>
     </form>
   </div>
@@ -169,6 +170,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="app.js?v=57"></script>
+  <script src="app.js?v=58"></script>
 </body>
 </html>
