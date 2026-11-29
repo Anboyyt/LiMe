@@ -238,6 +238,8 @@ var queryAliases = map[string]string{
 	"sortBy":                 "SortBy",
 	"sortOrder":              "SortOrder",
 	"searchTerm":             "SearchTerm",
+	"includePeople":          "IncludePeople",
+	"includeMedia":           "IncludeMedia",
 	"fields":                 "Fields",
 	"filters":                "Filters",
 	"isFavorite":             "IsFavorite",

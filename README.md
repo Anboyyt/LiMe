@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -847,10 +847,11 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.0**。
+当前版本 **v1.9.1**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.1 | `/Search/Hints` 补 `includePeople` / `includeMedia` 的 camelCase 参数别名，Jellyfin 官方客户端（Android TV 等）能正常拿到人物提示 |
 | v1.9.0 | 演员搜索：新增 `/People` 别名、`/Search/Hints`、`/Items?IncludeItemTypes=Person`；面板可选「搜演员名返回作品」兜底；登录按钮加加载态和提示；修复面板说明展开后第一段重复 |
 | v1.8.0 | 背景图尺寸可选 w780 / w1280 / original，新刮削与「重新下载」都按该尺寸执行 |
 | v1.7.3 | 用户表从 8 列压到 7 列：角色与状态合并、播放限制并成一行、操作改成文字链接，不再挤成两行 |

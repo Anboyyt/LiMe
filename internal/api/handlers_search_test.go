@@ -110,6 +110,13 @@ func TestSearchHints(t *testing.T) {
 	if len(res.SearchHints) != 1 || res.SearchHints[0]["Type"] != "Person" {
 		t.Fatalf("IncludeItemTypes=Person hints = %v", res.SearchHints)
 	}
+
+	// Jellyfin 官方客户端发 camelCase，中间件要补成 PascalCase。
+	res.SearchHints = nil
+	getJSON(t, env, tok, "/Search/Hints?searchTerm=Tom&includePeople=true", &res)
+	if len(res.SearchHints) != 1 || res.SearchHints[0]["Type"] != "Person" {
+		t.Fatalf("camelCase hints = %v", res.SearchHints)
+	}
 }
 
 // 搜索兜底默认关闭；打开后搜索词精确等于演员名时返回其作品。
