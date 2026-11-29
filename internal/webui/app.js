@@ -1296,44 +1296,59 @@
 
     const rows = users.map((u) => {
       const self = u.Id === state.user.Id;
-      const lastLogin = u.LastLoginAt
-        ? new Date(u.LastLoginAt).toLocaleString('zh-CN', { hour12: false }) : '—';
-      const ratingCell = admin && !u.IsAdmin
-        ? `<select data-action="set-rating" data-id="${esc(u.Id)}">${ratingOptions(u.MaxParentalRating)}</select>`
-        : `<span class="muted">${u.MaxParentalRating ? ratingLabel(u.MaxParentalRating) : '不限制'}</span>`;
-      const limits = admin ? `
-        <div class="muted" style="font-size:12px">并发 ${u.MaxActiveSessions ? u.MaxActiveSessions : '不限'}</div>
-        <div style="font-size:12px">
-          <span class="${u.AllowPlayback ? 'badge ok' : 'badge warn'}">${u.AllowPlayback ? '可播放' : '禁播'}</span>
-          <span class="${u.AllowDownload ? 'badge ok' : 'badge'}">${u.AllowDownload ? '可下载' : '禁下载'}</span>
-        </div>` : '<span class="muted">—</span>';
-      const deviceCell = admin && !u.IsAdmin
-        ? `<button data-action="user-devices" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">
-             ${u.DeviceCount ? `设备 ${u.DeviceCount}` : '设备'}</button>`
+
+      const last = u.LastLoginAt ? new Date(u.LastLoginAt) : null;
+      const lastCell = last
+        ? `<div>${last.toLocaleDateString('zh-CN')}</div><div class="muted mini">${last.toLocaleTimeString('zh-CN', { hour12: false })}</div>`
         : '<span class="muted">—</span>';
+
+      const ratingCell = admin && !u.IsAdmin
+        ? `<select data-action="set-rating" data-id="${esc(u.Id)}" style="max-width:128px">${ratingOptions(u.MaxParentalRating)}</select>`
+        : `<span class="muted">${u.MaxParentalRating ? ratingLabel(u.MaxParentalRating) : '不限制'}</span>`;
+
+      // 角色和状态合成一列，正常状态不再单独占一格。
+      const role = u.IsAdmin
+        ? '<span class="badge ok">管理员</span>'
+        : (u.IsDisabled
+          ? '<span class="badge warn">普通 · 已禁用</span>'
+          : '<span class="badge">普通用户</span>');
+
+      let limits = '<span class="muted">—</span>';
+      if (admin) {
+        const parts = [u.MaxActiveSessions ? `并发 ${u.MaxActiveSessions}` : '并发不限'];
+        if (!u.AllowPlayback) parts.push('禁播');
+        if (!u.AllowDownload) parts.push('禁下载');
+        const warn = !u.AllowPlayback || !u.AllowDownload;
+        limits = `<span class="${warn ? 'warn-text' : 'muted'}">${esc(parts.join(' · '))}</span>`;
+      }
+
+      const deviceCell = admin && !u.IsAdmin
+        ? `<button class="link-btn" data-action="user-devices" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">
+             ${u.DeviceCount ? `${u.DeviceCount} 台` : '管理'}</button>`
+        : '<span class="muted">—</span>';
+
       return `<tr>
         <td>${esc(u.Name)}${self ? ' <span class="badge">当前</span>' : ''}</td>
-        <td>${u.IsAdmin ? '<span class="badge ok">管理员</span>' : '<span class="badge">普通用户</span>'}</td>
-        <td>${u.IsDisabled ? '<span class="badge warn">已禁用</span>' : '<span class="badge ok">正常</span>'}</td>
+        <td>${role}</td>
         <td>${ratingCell}</td>
         <td>${limits}</td>
         <td>${deviceCell}</td>
-        <td class="muted">${esc(lastLogin)}</td>
-        <td style="white-space:nowrap">
+        <td>${lastCell}</td>
+        <td class="actions">
           ${admin && !u.IsAdmin ? `
-            <button data-action="user-ctl" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">权限</button>
-            <button data-action="user-libs" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">库</button>` : ''}
-          <button data-action="reset-pw" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">
+            <button class="link-btn" data-action="user-ctl" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">权限</button>
+            <button class="link-btn" data-action="user-libs" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">库</button>` : ''}
+          <button class="link-btn" data-action="reset-pw" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">
             ${self ? '改密' : '密码'}</button>
-          <button data-action="user-logins" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">记录</button>
-          <button data-action="rename-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">改名</button>
+          <button class="link-btn" data-action="user-logins" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">记录</button>
+          <button class="link-btn" data-action="rename-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">改名</button>
           ${admin && !self ? `
-            <button data-action="toggle-disabled" data-id="${esc(u.Id)}" data-disabled="${u.IsDisabled ? '1' : '0'}">
+            <button class="link-btn" data-action="toggle-disabled" data-id="${esc(u.Id)}" data-disabled="${u.IsDisabled ? '1' : '0'}">
               ${u.IsDisabled ? '启用' : '禁用'}</button>
-            <button data-action="delete-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">删除</button>` : ''}
+            <button class="link-btn danger" data-action="delete-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">删除</button>` : ''}
         </td>
       </tr>`;
-    }).join('') || '<tr><td colspan="8" class="muted">没有用户</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="muted">没有用户</td></tr>';
 
     const createPanel = admin ? `
       <div class="panel">
@@ -1352,8 +1367,8 @@
     $('#view').innerHTML = `${createPanel}${accessPanel}
       <div class="panel">
         <h3>用户</h3>
-        <table>
-          <thead><tr><th>用户名</th><th>权限</th><th>状态</th><th>分级限制</th><th>播放限制</th><th>设备</th><th>最后登录</th><th></th></tr></thead>
+        <table class="user-table">
+          <thead><tr><th>用户</th><th>角色</th><th>分级限制</th><th>播放限制</th><th>设备</th><th>最后登录</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;

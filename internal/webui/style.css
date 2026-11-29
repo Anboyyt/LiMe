@@ -1223,6 +1223,26 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   #nav .nav-title { display: none; }
 }
 
+/* ---------- 用户表：不换行、操作改成文字链接 ---------- */
+.user-table td { white-space: nowrap; vertical-align: middle; }
+.user-table .badge { white-space: nowrap; }
+.user-table td.actions { text-align: right; }
+.link-btn {
+  padding: 3px 7px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.4;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.link-btn:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.link-btn.danger { color: var(--danger, #e5484d); }
+.link-btn.danger:hover { background: color-mix(in srgb, var(--danger, #e5484d) 12%, transparent); }
+.warn-text { color: var(--warn, #e0a020); }
+.mini { font-size: 11px; }
+
 /* ---------- 顶栏告警 ---------- */
 .alert-btn {
   display: inline-flex;
