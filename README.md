@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.4** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.5** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -847,10 +847,11 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.4**。
+当前版本 **v1.9.5**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.5 | 详情接口固定返回 `People`（Hills 详情页不传 `Fields=People` 导致演员为空）；`Fields` 支持多个同名参数合并；请求日志记录 `Fields` |
 | v1.9.4 | 修复退出登录后面板空白：登录成功时的退场动画类没清掉，卡片保持透明；`showLogin()` 现在会重置动效状态 |
 | v1.9.3 | 登录页动效：两团缓慢漂移的青柠色背景光斑、卡片模糊升入、提交时外圈呼吸光、密码错误抖动、登录成功缩放虚化退场；全部尊重 `prefers-reduced-motion` |
 | v1.9.2 | SenPlayer 搜索会把 Person 和媒体混在同一个 `IncludeItemTypes` 里，`/Users/{id}/Items` 现在把人物条目拼进同一结果（人物在前，分页合并）；修复演员搜索不起作用 |

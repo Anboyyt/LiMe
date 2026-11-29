@@ -146,15 +146,23 @@ func providerIds(tmdb string) map[string]string {
 type itemFields map[string]bool
 
 func parseItemFields(r *http.Request) itemFields {
-	raw := strings.TrimSpace(r.URL.Query().Get("Fields"))
-	if raw == "" {
-		return nil
+	q := r.URL.Query()
+	// 有些客户端把 Fields 拆成多个同名参数（Fields=Overview&Fields=People），
+	// 只读第一个会漏字段，这里全部合并；逗号分隔的写法也一并支持。
+	raws := q["Fields"]
+	if len(raws) == 0 {
+		raws = q["fields"]
 	}
 	set := itemFields{}
-	for _, part := range strings.Split(raw, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			set[strings.ToLower(p)] = true
+	for _, raw := range raws {
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				set[strings.ToLower(p)] = true
+			}
 		}
+	}
+	if len(set) == 0 {
+		return nil
 	}
 	return set
 }
@@ -892,6 +900,11 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d := h.itemsToDto(r, user, []*store.Item{it}, parseItemFields(r))[0]
+	// 详情页总是带演员表：Hills 打开详情时不传 Fields=People，拿到空数组后
+	// 就不显示演职人员。列表接口仍按 Fields 走，避免响应变大。
+	if len(d.People) == 0 && it.People != "" {
+		d.People = parsePeople(it.People)
+	}
 	// 单集详情总是带 Emby 章节标记：SenPlayer 不传 Fields=Chapters 也要能拿到。
 	d.Chapters = h.chaptersForItem(it)
 

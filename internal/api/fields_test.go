@@ -44,6 +44,36 @@ func getItems(t *testing.T, env *testEnv, tok, query string) []map[string]any {
 	return res.Items
 }
 
+// 详情接口即使客户端没点名 People 也要带演员表：
+// Hills 打开详情不传 Fields=People，拿空数组就不显示演职人员。
+func TestItemDetailAlwaysIncludesPeople(t *testing.T) {
+	env, tok := fieldsEnv(t)
+
+	var item map[string]any
+	getJSON(t, env, tok, "/Items/m1?Fields=Overview", &item)
+	people, _ := item["People"].([]any)
+	if len(people) != 1 {
+		t.Fatalf("detail People = %v", item["People"])
+	}
+	if item["Overview"] != "一段简介" {
+		t.Fatalf("Overview = %v", item["Overview"])
+	}
+}
+
+// Fields 拆成多个同名参数时（Fields=Overview&Fields=People）要合并，不能只看第一个。
+func TestItemFieldsRepeatedParams(t *testing.T) {
+	env, tok := fieldsEnv(t)
+
+	var item map[string]any
+	getJSON(t, env, tok, "/Items/m1?Fields=Overview&Fields=People", &item)
+	if item["Overview"] != "一段简介" {
+		t.Fatalf("Overview = %v", item["Overview"])
+	}
+	if people, _ := item["People"].([]any); len(people) != 1 {
+		t.Fatalf("People = %v", item["People"])
+	}
+}
+
 // 没传 Fields 时保持历史行为，简介和演员表都返回。
 func TestItemFieldsDefaultsToFull(t *testing.T) {
 	env, tok := fieldsEnv(t)
