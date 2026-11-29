@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.2** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.3** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -847,10 +847,11 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.2**。
+当前版本 **v1.9.3**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.3 | 登录页动效：两团缓慢漂移的青柠色背景光斑、卡片模糊升入、提交时外圈呼吸光、密码错误抖动、登录成功缩放虚化退场；全部尊重 `prefers-reduced-motion` |
 | v1.9.2 | SenPlayer 搜索会把 Person 和媒体混在同一个 `IncludeItemTypes` 里，`/Users/{id}/Items` 现在把人物条目拼进同一结果（人物在前，分页合并）；修复演员搜索不起作用 |
 | v1.9.1 | `/Search/Hints` 补 `includePeople` / `includeMedia` 的 camelCase 参数别名，Jellyfin 官方客户端（Android TV 等）能正常拿到人物提示 |
 | v1.9.0 | 演员搜索：新增 `/People` 别名、`/Search/Hints`、`/Items?IncludeItemTypes=Person`；面板可选「搜演员名返回作品」兜底；登录按钮加加载态和提示；修复面板说明展开后第一段重复 |

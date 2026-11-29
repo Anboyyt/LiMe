@@ -162,6 +162,7 @@
     ev.preventDefault();
     const err = $('#loginErr');
     const btn = $('#loginBtn');
+    const card = $('#loginForm');
     if (btn.disabled) return;
     err.classList.add('hidden');
     const username = $('#luser').value.trim();
@@ -170,6 +171,7 @@
     btn.disabled = true;
     btn.classList.add('busy');
     btn.textContent = '登录中…';
+    card.classList.add('authing');
     try {
       const res = await fetch('/Users/AuthenticateByName', {
         method: 'POST',
@@ -186,10 +188,18 @@
       localStorage.setItem('lime.token', state.token);
       localStorage.setItem('lime.user', JSON.stringify(state.user));
       $('#lpass').value = '';
+      card.classList.remove('authing');
+      card.classList.add('leaving');
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        await new Promise((r) => setTimeout(r, 260));
+      }
       await enterApp();
     } catch (e) {
+      card.classList.remove('authing', 'leaving');
       err.textContent = e.message;
       err.classList.remove('hidden');
+      card.classList.add('shake');
+      setTimeout(() => card.classList.remove('shake'), 460);
     } finally {
       btn.disabled = false;
       btn.classList.remove('busy');

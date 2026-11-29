@@ -100,9 +100,46 @@ a:hover { text-decoration: underline; }
   justify-content: center;
   min-height: 100vh;
   background: var(--bg);
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* 背景光斑：两团缓慢漂移的青柠色雾，卡片保持玻璃质感。
+   只用 transform 动画，GPU 合成，不触发布局。 */
+.login::before,
+.login::after {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  width: 62vmax;
+  height: 62vmax;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(90px);
+  opacity: .5;
+  background: radial-gradient(circle at 50% 50%,
+      color-mix(in srgb, var(--accent) 34%, transparent), transparent 62%);
+  animation: lime-drift 26s ease-in-out infinite alternate;
+}
+.login::before { top: -34vmax; left: -26vmax; }
+.login::after {
+  right: -30vmax;
+  bottom: -36vmax;
+  opacity: .38;
+  background: radial-gradient(circle at 50% 50%,
+      color-mix(in srgb, var(--accent2) 26%, transparent), transparent 64%);
+  animation-duration: 34s;
+  animation-direction: alternate-reverse;
+}
+@keyframes lime-drift {
+  from { transform: translate3d(-4%, -3%, 0) scale(1); }
+  to   { transform: translate3d(6%, 5%, 0) scale(1.12); }
 }
 
 .login-card {
+  position: relative;
+  z-index: 1;
   width: 336px;
   padding: 34px 30px 30px;
   background: var(--glass-bg);
@@ -114,6 +151,32 @@ a:hover { text-decoration: underline; }
   flex-direction: column;
   gap: 12px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  animation: card-in .52s cubic-bezier(.2, .8, .2, 1) both;
+  transition: box-shadow .25s ease;
+}
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(16px) scale(.98); filter: blur(8px); }
+  to   { opacity: 1; transform: none; filter: none; }
+}
+/* 提交中：卡片外圈轻微呼吸光 */
+.login-card.authing {
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, .45),
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 0 46px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+/* 登录成功：卡片轻微放大虚化退场，再进主界面 */
+.login-card.leaving { animation: card-out .28s ease-in forwards; }
+@keyframes card-out {
+  to { opacity: 0; transform: scale(1.02); filter: blur(6px); }
+}
+/* 密码错误：左右快速抖动 */
+.login-card.shake { animation: card-shake .42s cubic-bezier(.36, .07, .19, .97); }
+@keyframes card-shake {
+  10%, 90% { transform: translateX(-2px); }
+  20%, 80% { transform: translateX(4px); }
+  30%, 50%, 70% { transform: translateX(-6px); }
+  40%, 60% { transform: translateX(6px); }
 }
 
 .logo {
