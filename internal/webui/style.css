@@ -1256,12 +1256,12 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .alert-row { padding: 4px 0; }
 .alert-row + .alert-row { border-top: 1px solid var(--line); }
 
-/* ---------- 面板说明文字：一行 + [点击查看]，展开看全文 ---------- */
-.hint { margin-top: 8px; }
+/* ---------- 面板说明：合并成一个折叠块，只留一个「展开」 ---------- */
+.hint { margin-top: 10px; }
 .hint > summary {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   list-style: none;
   cursor: pointer;
   font-size: 12px;
@@ -1269,7 +1269,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   line-height: 1.6;
 }
 .hint > summary::-webkit-details-marker { display: none; }
-.hint > summary:hover { color: var(--fg); }
+.hint > summary:hover .hint-text { color: var(--fg); }
 .hint-text {
   flex: 1;
   min-width: 0;
@@ -1280,10 +1280,29 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .hint[open] .hint-text { white-space: normal; }
 .hint-more {
   flex: none;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
+  font-size: 11px;
+  line-height: 1.5;
   white-space: nowrap;
+  transition: background .15s, border-color .15s;
 }
-.hint-text code {
+.hint > summary:hover .hint-more {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: var(--accent);
+}
+.hint-body {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.75;
+}
+.hint-body > * { margin: 0 0 6px; }
+.hint-body > *:last-child { margin-bottom: 0; }
+.hint-body code {
   padding: 0 3px;
   border-radius: 4px;
   background: var(--panel2);

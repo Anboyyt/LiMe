@@ -227,32 +227,61 @@
   }
 
   // ---------- 说明文字折叠 ----------
-  // 面板里的长说明统一收成一行，行尾给「[点击查看]」，展开后显示全文。
-  const HINT_MIN_LEN = 45;
+  // 同一个面板里连续的说明合成一个折叠块：显示第一段 + 一个「展开」，
+  // 点开才看到全部，避免每段都挂一个按钮。太短的说明保持原样。
+  const HINT_MIN_TOTAL = 80;
 
   function foldHints(root) {
     if (!root) return;
-    root.querySelectorAll('.panel > p.muted:not([data-folded])').forEach((p) => {
-      if (p.textContent.trim().length < HINT_MIN_LEN) return;
-      p.dataset.folded = '1';
+    root.querySelectorAll('.panel:not([data-hint-done])').forEach((panel) => {
+      panel.dataset.hintDone = '1';
 
-      const box = document.createElement('details');
-      box.className = 'hint';
+      // 收集直接子级里连续的 p.muted
+      const groups = [];
+      let cur = [];
+      for (const child of Array.from(panel.children)) {
+        if (child.tagName === 'P' && child.classList.contains('muted')) {
+          cur.push(child);
+        } else if (cur.length) {
+          groups.push(cur);
+          cur = [];
+        }
+      }
+      if (cur.length) groups.push(cur);
 
-      const summary = document.createElement('summary');
-      const text = document.createElement('span');
-      text.className = 'hint-text';
-      text.innerHTML = p.innerHTML;
-      const more = document.createElement('span');
-      more.className = 'hint-more';
-      more.textContent = '[点击查看]';
-      summary.append(text, more);
-      box.append(summary);
-      p.replaceWith(box);
+      for (const group of groups) {
+        const total = group.reduce((n, p) => n + p.textContent.trim().length, 0);
+        if (total < HINT_MIN_TOTAL) continue;
 
-      box.addEventListener('toggle', () => {
-        more.textContent = box.open ? '[收起]' : '[点击查看]';
-      });
+        const box = document.createElement('details');
+        box.className = 'hint';
+
+        const summary = document.createElement('summary');
+        const text = document.createElement('span');
+        text.className = 'hint-text';
+        text.innerHTML = group[0].innerHTML;
+        const more = document.createElement('span');
+        more.className = 'hint-more';
+        more.textContent = '展开';
+        summary.append(text, more);
+        box.append(summary);
+
+        const body = document.createElement('div');
+        body.className = 'hint-body';
+        for (const p of group) {
+          const line = document.createElement('div');
+          line.innerHTML = p.innerHTML;
+          body.append(line);
+        }
+        box.append(body);
+
+        group[0].replaceWith(box);
+        for (let i = 1; i < group.length; i++) group[i].remove();
+
+        box.addEventListener('toggle', () => {
+          more.textContent = box.open ? '收起' : '展开';
+        });
+      }
     });
   }
 
