@@ -119,6 +119,37 @@ func TestSearchHints(t *testing.T) {
 	}
 }
 
+// SenPlayer 搜索时把人物和媒体混在同一批 IncludeItemTypes 里，
+// 必须把 Person 条目拼进同一个结果。
+func TestItemsMixedPersonSearch(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+
+	var res struct {
+		Items            []map[string]any
+		TotalRecordCount int
+	}
+	getJSON(t, env, tok, "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Video,Person&Limit=50&SearchTerm="+
+		url.QueryEscape("Tom Hanks"), &res)
+	if res.TotalRecordCount != 1 || len(res.Items) != 1 {
+		t.Fatalf("mixed total=%d items=%d, want 1 person", res.TotalRecordCount, len(res.Items))
+	}
+	if res.Items[0]["Type"] != "Person" || res.Items[0]["Name"] != "Tom Hanks" {
+		t.Fatalf("mixed item = %v", res.Items[0])
+	}
+
+	// 搜标题时只返回媒体，不能混进人物。
+	getJSON(t, env, tok, "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Video,Person&Limit=50&SearchTerm="+
+		url.QueryEscape("汤姆"), &res)
+	if len(res.Items) != 3 {
+		t.Fatalf("title search items = %d, want 3", len(res.Items))
+	}
+	for _, it := range res.Items {
+		if it["Type"] == "Person" {
+			t.Fatalf("unexpected person in title search: %v", it)
+		}
+	}
+}
+
 // 搜索兜底默认关闭；打开后搜索词精确等于演员名时返回其作品。
 func TestSearchPersonFallback(t *testing.T) {
 	env, tok := seedPersonsEnv(t)

@@ -744,6 +744,41 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		q.Limit = maxItems
 	}
 
+	// SenPlayer 搜演员时把人物和媒体混在同一个 IncludeItemTypes 里
+	// （Movie,Series,Video,Person）。演员不在 items 表，单独查一批拼进
+	// 结果：人物在前、媒体在后，分页按合并后的顺序切。
+	reqStart := q.StartIndex
+	var personOut []*dto.BaseItemDto
+	personTotal := 0
+	if q.ParentID == "" && strings.TrimSpace(q.SearchTerm) != "" && containsFold(q.Types, "Person") {
+		q.Types = mediaTypesOnly(q.Types)
+		list, pt, perr := h.db.ListPersons(strings.TrimSpace(q.SearchTerm), q.StartIndex, q.Limit)
+		if perr != nil {
+			h.log.Error("query items persons", "err", perr)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		personTotal = pt
+		for i := range list {
+			personOut = append(personOut, h.personToDto(&list[i]))
+		}
+		if q.StartIndex < personTotal {
+			q.StartIndex = 0
+			q.Limit -= len(personOut)
+		} else {
+			q.StartIndex -= personTotal
+		}
+		if q.Limit <= 0 {
+			// 这一页已经被人物占满，不用再查媒体。
+			writeJSON(w, http.StatusOK, dto.QueryResult{
+				Items:            personOut,
+				TotalRecordCount: personTotal,
+				StartIndex:       reqStart,
+			})
+			return
+		}
+	}
+
 	// 对齐 Jellyfin：没有 ParentId 时父级是用户根目录，非递归只返回它的
 	// 子项（媒体库视图），而不是把整个库铺平。爆米花等客户端正是靠这个
 	// 请求拿首页，旧逻辑会一次吐出 26 万条（实测 15s / 179MB）。
@@ -784,11 +819,15 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := h.itemsToDto(r, user, items, parseItemFields(r))
+	if len(personOut) > 0 {
+		out = append(personOut, out...)
+		total += personTotal
+	}
 
 	writeJSON(w, http.StatusOK, dto.QueryResult{
 		Items:            out,
 		TotalRecordCount: total,
-		StartIndex:       q.StartIndex,
+		StartIndex:       reqStart,
 	})
 }
 
