@@ -56,8 +56,9 @@ type Scraper struct {
 	timeout      time.Duration
 	startAt      time.Time
 
-	// 海报/剧照尺寸和单集封面策略都由面板设置，运行时生效。
+	// 海报/背景图/剧照尺寸和单集封面策略都由面板设置，运行时生效。
 	posterSize    string
+	backdropSize  string
 	stillSize     string
 	episodeStills bool
 	pacMu         sync.Mutex
@@ -106,6 +107,12 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 			posterSize = size
 		}
 	}
+	backdropSize := tmdb.BackdropSize
+	if v, err := db.GetSetting(backdropSizeKey); err == nil {
+		if size, ok := normalizeBackdropSize(v); ok {
+			backdropSize = size
+		}
+	}
 	stillSize := tmdb.StillSize
 	if v, err := db.GetSetting(stillSizeKey); err == nil {
 		if size, ok := normalizeStillSize(v); ok {
@@ -119,7 +126,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 	s := &Scraper{
 		cfg: cfg, db: db, client: client, log: log,
 		workers: workers, paceInterval: interval, timeout: timeout,
-		posterSize: posterSize, stillSize: stillSize, episodeStills: episodeStills,
+		posterSize: posterSize, backdropSize: backdropSize, stillSize: stillSize, episodeStills: episodeStills,
 	}
 	// 面板里保存的时长上限优先于环境变量，单位是秒；0 表示不限。
 	if v, err := db.GetSetting(scrapeTimeoutKey); err == nil {
@@ -165,6 +172,7 @@ func (s *Scraper) Timeout() time.Duration {
 
 const (
 	posterSizeKey    = "poster_size"
+	backdropSizeKey  = "backdrop_size"
 	stillSizeKey     = "still_size"
 	episodeStillsKey = "episode_stills"
 )
@@ -180,6 +188,19 @@ var posterSizeChoices = map[string]bool{
 func normalizePosterSize(v string) (string, bool) {
 	v = strings.ToLower(strings.TrimSpace(v))
 	return v, posterSizeChoices[v]
+}
+
+// 背景图 TMDB 只提供这三档（外加原图）。w780 省空间，w1280 约等于 720p/1080p
+// 屏够用，original 原图最清晰但一张能到几 MB。
+var backdropSizeChoices = map[string]bool{
+	"w780":     true,
+	"w1280":    true,
+	"original": true,
+}
+
+func normalizeBackdropSize(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	return v, backdropSizeChoices[v]
 }
 
 // TMDB 的剧照只有这几档；w92 太小，只在想极限省空间时用。
@@ -216,6 +237,31 @@ func (s *Scraper) SetPosterSize(size string) error {
 	}
 	s.mu.Lock()
 	s.posterSize = v
+	s.mu.Unlock()
+	return nil
+}
+
+// BackdropSize 返回当前背景图下载尺寸。
+func (s *Scraper) BackdropSize() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.backdropSize == "" {
+		return tmdb.BackdropSize
+	}
+	return s.backdropSize
+}
+
+// SetBackdropSize 保存背景图尺寸，之后的刮削和「重新下载背景图」都会用它。
+func (s *Scraper) SetBackdropSize(size string) error {
+	v, ok := normalizeBackdropSize(size)
+	if !ok {
+		return fmt.Errorf("unsupported backdrop size: %s", size)
+	}
+	if err := s.db.SetSetting(backdropSizeKey, v); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.backdropSize = v
 	s.mu.Unlock()
 	return nil
 }
@@ -1367,7 +1413,7 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
-	backdrop, err := s.client.DownloadImage(ctx, m.BackdropPath, tmdb.BackdropSize, s.cfg.DataDir)
+	backdrop, err := s.client.DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
@@ -1432,7 +1478,7 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
-	backdrop, err := s.client.DownloadImage(ctx, tv.BackdropPath, tmdb.BackdropSize, s.cfg.DataDir)
+	backdrop, err := s.client.DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())

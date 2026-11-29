@@ -143,7 +143,7 @@ func (s *Scraper) refreshBackdrop(ctx context.Context, it store.BackdropItem) er
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		return nil
 	}
-	rel, err := s.client.DownloadImage(ctx, path, tmdb.BackdropSize, s.cfg.DataDir)
+	rel, err := s.client.DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
 		return err

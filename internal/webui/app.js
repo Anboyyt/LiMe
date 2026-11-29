@@ -1926,6 +1926,7 @@
       </div>
       <div class="panel" data-sys="scrape"><h3>背景图清晰度</h3>
         <div class="kv">
+          <div><b>下载尺寸</b><span>${esc(settings.BackdropSize || 'original')}</span></div>
           <div><b>状态</b><span>${backdrops.Running
             ? `回填中 ${backdrops.Processed || 0}/${backdrops.Total || '?'}`
             : (backdrops.LastFinished
@@ -1934,9 +1935,15 @@
           ${backdrops.LastError ? `<div><b>上次错误</b><span>${esc(backdrops.LastError)}</span></div>` : ''}
         </div>
         <div class="row" style="margin-top:12px">
-          <button data-action="refresh-backdrops" ${backdrops.Running ? 'disabled' : ''}>重新下载背景图（原图）</button>
+          <select id="backdropSize" style="max-width:200px">
+            <option value="w780" ${settings.BackdropSize === 'w780' ? 'selected' : ''}>w780 · 约 1280×720</option>
+            <option value="w1280" ${settings.BackdropSize === 'w1280' ? 'selected' : ''}>w1280 · 约 1920×1080</option>
+            <option value="original" ${(settings.BackdropSize || 'original') === 'original' ? 'selected' : ''}>original · 原图</option>
+          </select>
+          <button class="primary" data-action="save-settings">保存尺寸</button>
+          <button data-action="refresh-backdrops" ${backdrops.Running ? 'disabled' : ''}>按当前尺寸重新下载</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">按 TMDB 原图重新下载电影/剧集背景图，替换被压到 500 宽的旧图。约 2.1 万张，预计多占 15GB；小时级任务，期间可正常播放。</p>
+        <p class="muted" style="margin:8px 0 0">尺寸只影响之后的新刮削和下次重新下载，已有图不会自动替换。w780 省空间，w1280 在 1080p 屏上够用，original 最清晰。重新下载是小时级任务，期间可正常播放。</p>
       </div>
       <div class="panel" data-sys="scrape"><h3>海报清晰度</h3>
         <div class="kv">
@@ -2277,6 +2284,8 @@
         if (scrapeTimeoutEl) body.ScrapeTimeoutSeconds = parseInt(scrapeTimeoutEl.value || '21600', 10);
         const posterSizeEl = $('#posterSize');
         if (posterSizeEl) body.PosterSize = posterSizeEl.value;
+        const backdropSizeEl = $('#backdropSize');
+        if (backdropSizeEl) body.BackdropSize = backdropSizeEl.value;
         const episodeStillsEl = $('#episodeStills');
         if (episodeStillsEl) body.EpisodeStills = episodeStillsEl.value === '1';
         const stillSizeEl = $('#stillSize');

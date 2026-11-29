@@ -111,11 +111,13 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		scrapeTimeout := 6 * 3600
 		posterSize := "w780"
+		backdropSize := "original"
 		stillSize := "w185"
 		episodeStills := false
 		if h.scraper != nil {
 			scrapeTimeout = int(h.scraper.Timeout().Seconds())
 			posterSize = h.scraper.PosterSize()
+			backdropSize = h.scraper.BackdropSize()
 			stillSize = h.scraper.StillSize()
 			episodeStills = h.scraper.EpisodeStills()
 		}
@@ -137,6 +139,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"ScrapeEnabled":           h.scraper != nil && h.scraper.Enabled(),
 			"ScrapeTimeoutSeconds":    scrapeTimeout,
 			"PosterSize":              posterSize,
+			"BackdropSize":            backdropSize,
 			"StillSize":               stillSize,
 			"EpisodeStills":           episodeStills,
 			"StallAlertSeconds":       int(stallAfter.Seconds()),
@@ -208,6 +211,8 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			ScrapeTimeoutSeconds *int `json:"ScrapeTimeoutSeconds"`
 			// 海报下载尺寸：w342 / w500 / w780 / original。
 			PosterSize *string `json:"PosterSize"`
+			// 背景图下载尺寸：w780 / w1280 / original。
+			BackdropSize *string `json:"BackdropSize"`
 			// 单集剧照尺寸：w92 / w185 / w300 / original。
 			StillSize *string `json:"StillSize"`
 			// 单集是否单独刮削 TMDB 剧照；false 时封面继承剧集海报。
@@ -339,6 +344,16 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := h.scraper.SetPosterSize(*p.PosterSize); err != nil {
 				writeError(w, http.StatusBadRequest, "海报尺寸只支持 w342 / w500 / w780 / original")
+				return
+			}
+		}
+		if p.BackdropSize != nil {
+			if h.scraper == nil {
+				writeError(w, http.StatusBadRequest, "刮削未初始化")
+				return
+			}
+			if err := h.scraper.SetBackdropSize(*p.BackdropSize); err != nil {
+				writeError(w, http.StatusBadRequest, "背景图尺寸只支持 w780 / w1280 / original")
 				return
 			}
 		}
