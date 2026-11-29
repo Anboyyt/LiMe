@@ -694,8 +694,8 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 可选兜底：搜索词正好等于某个演员名时，把他的作品一并返回。
-	// 给没有人物 UI 的客户端（爆米花、Infuse）用，面板开关默认关闭。
+	// 兜底：搜索词正好等于某个演员名时，把他的作品一并返回。
+	// 给没有人物 UI 的客户端（爆米花、Infuse）用；默认开启，面板可关。
 	if q.SearchTerm != "" && len(q.Persons) == 0 && h.searchPersonFallback() {
 		if p, err := h.db.PersonImageByName(strings.TrimSpace(q.SearchTerm)); err == nil && p != nil {
 			q.AlsoPerson = p.Name

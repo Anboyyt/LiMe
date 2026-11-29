@@ -1776,7 +1776,7 @@
           </label>
           <button class="primary" data-action="save-settings">保存搜索</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">给没有人物搜索入口的客户端（爆米花、Infuse）用：搜索词完全等于某个演员名时，把他的作品附在结果里。这会改变搜索语义，默认关闭；Jellyfin / Emby 原生客户端能搜演员，不需要打开。</p>
+        <p class="muted" style="margin:8px 0 0">给没有人物搜索入口的客户端（爆米花、Infuse）用：搜索词完全等于某个演员名时，把他的作品附在结果里。默认开启；觉得搜索演员名时作品重复（SenPlayer / Hills 这类本来就有演员卡），可以在这里关掉。</p>
       </div>
       <div class="panel" data-sys="basic"><h3>定时任务</h3>
         <div class="kv">

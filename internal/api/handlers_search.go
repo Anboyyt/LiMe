@@ -144,13 +144,19 @@ func (h *Handler) itemSearchHint(it *store.Item, term string) dto.SearchHint {
 }
 
 // searchPersonFallback 读取「搜索词等于演员名时一并返回其作品」的兜底开关。
-// 默认关闭：这是偏离 Jellyfin 语义的兼容手段，只给没有人物 UI 的客户端用。
+// 默认开启：爆米花/Filmly 这类客户端搜索时不会请求人物，只能靠它把演员
+// 的作品带进普通搜索结果；面板「搜索」里可以随时关掉。
 func (h *Handler) searchPersonFallback() bool {
 	v, err := h.db.GetSetting("search_person_fallback")
 	if err != nil {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "true", "1", "on", "yes":
+		return true
+	default:
 		return false
 	}
-	return v == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
 }
 
 // mediaTypesOnly 去掉 Person，避免 /Search/Hints?IncludeItemTypes=Person

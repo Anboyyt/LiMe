@@ -123,6 +123,9 @@ func TestSearchHints(t *testing.T) {
 // 必须把 Person 条目拼进同一个结果。
 func TestItemsMixedPersonSearch(t *testing.T) {
 	env, tok := seedPersonsEnv(t)
+	if err := env.db.SetSetting("search_person_fallback", "false"); err != nil {
+		t.Fatal(err)
+	}
 
 	var res struct {
 		Items            []map[string]any
@@ -135,6 +138,16 @@ func TestItemsMixedPersonSearch(t *testing.T) {
 	}
 	if res.Items[0]["Type"] != "Person" || res.Items[0]["Name"] != "Tom Hanks" {
 		t.Fatalf("mixed item = %v", res.Items[0])
+	}
+
+	// 兜底默认开启：同一请求会额外带出他的作品（1 人物 + 2 部片）。
+	if err := env.db.SetSetting("search_person_fallback", "true"); err != nil {
+		t.Fatal(err)
+	}
+	getJSON(t, env, tok, "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Video,Person&Limit=50&SearchTerm="+
+		url.QueryEscape("Tom Hanks"), &res)
+	if res.TotalRecordCount != 3 || len(res.Items) != 3 {
+		t.Fatalf("fallback mixed total=%d items=%d, want 3", res.TotalRecordCount, len(res.Items))
 	}
 
 	// 搜标题时只返回媒体，不能混进人物。
@@ -150,7 +163,7 @@ func TestItemsMixedPersonSearch(t *testing.T) {
 	}
 }
 
-// 搜索兜底默认关闭；打开后搜索词精确等于演员名时返回其作品。
+// 搜索兜底默认开启；关掉后搜索词精确等于演员名时不再返回其作品。
 func TestSearchPersonFallback(t *testing.T) {
 	env, tok := seedPersonsEnv(t)
 	term := url.QueryEscape("Tom Hanks")
@@ -159,6 +172,9 @@ func TestSearchPersonFallback(t *testing.T) {
 	var res struct {
 		Items            []map[string]any
 		TotalRecordCount int
+	}
+	if err := env.db.SetSetting("search_person_fallback", "false"); err != nil {
+		t.Fatal(err)
 	}
 	getJSON(t, env, tok, path, &res)
 	if res.TotalRecordCount != 0 {
@@ -191,16 +207,24 @@ func TestSettingsExposePersonFallback(t *testing.T) {
 
 	var settings map[string]any
 	getJSON(t, f.env, f.adminTok, "/web/api/settings", &settings)
-	if v, ok := settings["SearchPersonFallback"].(bool); !ok || v {
-		t.Fatalf("SearchPersonFallback = %v, want false", settings["SearchPersonFallback"])
+	if v, ok := settings["SearchPersonFallback"].(bool); !ok || !v {
+		t.Fatalf("SearchPersonFallback = %v, want true by default", settings["SearchPersonFallback"])
 	}
 
-	rr := f.do(http.MethodPut, "/web/api/settings", map[string]any{"SearchPersonFallback": true}, f.adminTok)
+	rr := f.do(http.MethodPut, "/web/api/settings", map[string]any{"SearchPersonFallback": false}, f.adminTok)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("put status = %d: %s", rr.Code, rr.Body.String())
 	}
 	getJSON(t, f.env, f.adminTok, "/web/api/settings", &settings)
+	if v, _ := settings["SearchPersonFallback"].(bool); v {
+		t.Fatalf("SearchPersonFallback after put = %v, want false", settings["SearchPersonFallback"])
+	}
+	rr = f.do(http.MethodPut, "/web/api/settings", map[string]any{"SearchPersonFallback": true}, f.adminTok)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("put on status = %d: %s", rr.Code, rr.Body.String())
+	}
+	getJSON(t, f.env, f.adminTok, "/web/api/settings", &settings)
 	if v, _ := settings["SearchPersonFallback"].(bool); !v {
-		t.Fatalf("SearchPersonFallback after put = %v, want true", settings["SearchPersonFallback"])
+		t.Fatalf("SearchPersonFallback after put on = %v, want true", settings["SearchPersonFallback"])
 	}
 }
