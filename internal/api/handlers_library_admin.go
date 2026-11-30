@@ -137,6 +137,7 @@ func (h *Handler) webLibraryScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.log.Info("library scan done", "library", lib.Name, "strm", n)
+		h.notifyScanDone(lib.Name, n)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"Started": true})
 }

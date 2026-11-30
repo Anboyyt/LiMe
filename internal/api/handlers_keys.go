@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -45,11 +46,22 @@ func (h *Handler) apiKeys(w http.ResponseWriter, r *http.Request) {
 		if app == "" {
 			app = "API Key"
 		}
-		if _, err := h.db.CreateAPIToken(caller.ID, app); err != nil {
+		// 允许管理员给指定用户发 Key：mdc_ng 这类工具用管理员 Key +
+		// userId 查演员时需要按用户权限收窄，直接给该用户发 Key 更简单。
+		owner := caller
+		if uid := strings.TrimSpace(r.URL.Query().Get("UserId")); uid != "" && uid != caller.ID {
+			u, err := h.db.GetUserByID(uid)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "user not found")
+				return
+			}
+			owner = u
+		}
+		if _, err := h.db.CreateAPIToken(owner.ID, app); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		h.log.Info("api key created", "app", app, "user", caller.Name)
+		h.log.Info("api key created", "app", app, "user", owner.Name)
 		w.WriteHeader(http.StatusNoContent)
 
 	case http.MethodDelete:

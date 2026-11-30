@@ -118,21 +118,39 @@ func (d *DB) PersonNamesByIDs(ids []string) (map[string]string, error) {
 	return out, nil
 }
 
-// ListPersons 返回演员列表，供 /Persons 使用。
+// ListPersons 返回全部演员列表，供 /Persons 使用。
 func (d *DB) ListPersons(search string, start, limit int) ([]PersonImage, int, error) {
-	where := `name <> ''`
+	return d.ListPersonsInLibraries(search, start, limit, nil, true)
+}
+
+// ListPersonsInLibraries 只返回出现在指定媒体库里的演员。
+// all=true 或 libraryIDs 为空时退回全部演员。第三方工具（mdc_ng）
+// 用管理员 Key + userId 查演员时，靠它把范围缩到该用户可见的库。
+func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs []string, all bool) ([]PersonImage, int, error) {
+	where := `p.name <> ''`
 	args := []any{}
 	if s := strings.TrimSpace(search); s != "" {
-		where += ` AND name LIKE ? ESCAPE '\'`
+		where += ` AND p.name LIKE ? ESCAPE '\'`
 		args = append(args, likeContains(s))
+	}
+	if !all && len(libraryIDs) > 0 {
+		place := make([]string, 0, len(libraryIDs))
+		for _, id := range libraryIDs {
+			place = append(place, "?")
+			args = append(args, id)
+		}
+		where += ` AND EXISTS (
+			SELECT 1 FROM item_persons ip
+			JOIN items i ON i.id = ip.item_id
+			WHERE ip.name_lower = LOWER(p.name) AND i.library_id IN (` + strings.Join(place, ",") + `))`
 	}
 
 	var total int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM persons WHERE `+where, args...).Scan(&total); err != nil {
+	if err := d.QueryRow(`SELECT COUNT(*) FROM persons p WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
-	sqlText := `SELECT id, name, image_url FROM persons WHERE ` + where + ` ORDER BY name COLLATE NOCASE`
+	sqlText := `SELECT p.id, p.name, p.image_url FROM persons p WHERE ` + where + ` ORDER BY p.name COLLATE NOCASE`
 	if limit > 0 {
 		sqlText += ` LIMIT ? OFFSET ?`
 		args = append(args, limit, max0(start))

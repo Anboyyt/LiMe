@@ -679,7 +679,11 @@ func applyAggregate(ud *dto.UserItemDataDto, p store.WatchProgress) {
 }
 
 func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.requireUser(w, r)
+	caller, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	user, ok := h.actingUser(w, r, caller)
 	if !ok {
 		return
 	}

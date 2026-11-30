@@ -16,7 +16,12 @@ import (
 
 // persons 返回演员列表。客户端按演员筛选/演员页会拉这个接口。
 func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireUser(w, r); !ok {
+	caller, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	user, ok := h.actingUser(w, r, caller)
+	if !ok {
 		return
 	}
 	v := r.URL.Query()
@@ -39,7 +44,13 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	list, total, err := h.db.ListPersons(v.Get("SearchTerm"), start, limit)
+	allowed, all, aerr := h.allowedLibraries(user)
+	if aerr != nil {
+		h.log.Error("persons: load library access", "err", aerr)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	list, total, err := h.db.ListPersonsInLibraries(v.Get("SearchTerm"), start, limit, allowed, all)
 	if err != nil {
 		h.log.Error("list persons", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

@@ -130,14 +130,13 @@ func (h *Handler) processIngestNotifications() {
 	cfg := h.ingestNotifySettings()
 	now := time.Now()
 
-	// 关闭时清空队列，避免以后打开通知把历史积压一次性刷出来。
-	if !cfg.Enabled {
+	// Telegram 和 Webhook 互相独立：只开 Webhook 也要处理待通知队列。
+	tgOn := cfg.Enabled && h.ingestNotifier != nil && h.ingestNotifier.Configured()
+	hookOn := h.webhook != nil && h.webhook.EventEnabled("ingest")
+	if !tgOn && !hookOn {
 		if n, err := h.db.MarkAllPendingIngestNotified(now.Unix(), now); err == nil && n > 0 {
 			h.log.Debug("ingest notify disabled, drained", "sources", n)
 		}
-		return
-	}
-	if h.ingestNotifier == nil || !h.ingestNotifier.Configured() {
 		return
 	}
 
@@ -153,12 +152,28 @@ func (h *Handler) processIngestNotifications() {
 
 	// 初始扫描或一次新增一个库时，避免几百上千条通知刷屏。
 	if count > cfg.BulkLimit {
-		text := fmt.Sprintf("✅ <b>入库通知</b>\n本次批量入库 %d 个文件，已跳过逐条通知。", count)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{Text: text})
-		cancel()
-		if err != nil {
-			h.log.Warn("ingest bulk summary failed", "sources", count, "err", err)
+		ok := false
+		if tgOn {
+			text := fmt.Sprintf("✅ <b>入库通知</b>\n本次批量入库 %d 个文件，已跳过逐条通知。", count)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{Text: text})
+			cancel()
+			if err != nil {
+				h.log.Warn("ingest bulk summary failed", "sources", count, "err", err)
+			} else {
+				ok = true
+			}
+		}
+		if hookOn {
+			h.webhook.Notify("ingest", map[string]any{
+				"event":     "ingest",
+				"timestamp": time.Now().Format(time.RFC3339),
+				"bulk":      true,
+				"count":     count,
+			})
+			ok = true
+		}
+		if !ok {
 			return
 		}
 		if _, err := h.db.MarkAllPendingIngestNotified(cutoff, now); err != nil {
@@ -203,15 +218,26 @@ func (h *Handler) processIngestNotifications() {
 		if h.ingestShouldWait(g, now, cfg.MaxWait) {
 			continue
 		}
-		text := h.formatIngestMessage(g, seasonCounts)
-		photo, photoName := h.ingestPhoto(g)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{
-			Text: text, Photo: photo, PhotoName: photoName,
-		})
-		cancel()
-		if err != nil {
-			h.log.Warn("ingest notify failed", "item", g.itemName(), "sources", len(g.sources), "err", err)
+		ok := false
+		if tgOn {
+			text := h.formatIngestMessage(g, seasonCounts)
+			photo, photoName := h.ingestPhoto(g)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{
+				Text: text, Photo: photo, PhotoName: photoName,
+			})
+			cancel()
+			if err != nil {
+				h.log.Warn("ingest notify failed", "item", g.itemName(), "sources", len(g.sources), "err", err)
+			} else {
+				ok = true
+			}
+		}
+		if hookOn {
+			h.webhook.Notify("ingest", h.ingestWebhookPayload(g))
+			ok = true
+		}
+		if !ok {
 			continue
 		}
 		if err := h.db.MarkIngestNotified(g.sourceIDs(), now); err != nil {

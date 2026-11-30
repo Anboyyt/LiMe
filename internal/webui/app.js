@@ -1352,7 +1352,10 @@
         : '<span class="muted">—</span>';
 
       return `<tr>
-        <td>${esc(u.Name)}${self ? ' <span class="badge">当前</span>' : ''}</td>
+        <td>${esc(u.Name)}${self ? ' <span class="badge">当前</span>' : ''}
+          <div class="muted mini" style="font-family:monospace;margin-top:2px">${esc(u.Id.slice(0, 8))}…
+            <button class="link-btn" data-action="copy-user-id" data-id="${esc(u.Id)}">复制 ID</button>
+          </div></td>
         <td>${role}</td>
         <td>${ratingCell}</td>
         <td>${limits}</td>
@@ -1639,27 +1642,30 @@
     const rows = (keys || []).map((k) => `
       <tr>
         <td>${esc(k.AppName)}</td>
+        <td class="muted">${esc(k.UserName || '—')}</td>
         <td class="muted" style="font-family:monospace">${esc(String(k.AccessToken).slice(0, 8))}…</td>
         <td class="muted">${k.DateCreated ? new Date(k.DateCreated).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
         <td style="white-space:nowrap">
           <button data-action="copy-key" data-key="${esc(k.AccessToken)}">复制</button>
           <button data-action="delete-key" data-key="${esc(k.AccessToken)}">删除</button>
         </td>
-      </tr>`).join('') || '<tr><td colspan="4" class="muted">还没有 API Key</td></tr>';
+      </tr>`).join('') || '<tr><td colspan="5" class="muted">还没有 API Key</td></tr>';
 
     $('#view').innerHTML = `
       <div class="panel">
         <h3>生成 API Key</h3>
         <div class="row">
           <input id="keyApp" placeholder="用途，如 Infuse / 脚本" style="max-width:240px">
+          <input id="keyUser" placeholder="归属用户 ID（留空=自己）" style="max-width:320px">
           <button data-action="create-key">生成</button>
           <span class="muted">生成后可直接作为 <code>X-Emby-Token</code> 或 <code>?api_key=</code> 使用</span>
         </div>
+        <p class="muted" style="margin:8px 0 0">mdc_ng 这类工具会用一个 Key + <code>userId</code> 查演员；把 Key 归到只允许 AV 库的普通用户，演员范围就只包含该库。</p>
       </div>
       <div class="panel">
         <h3>现有 Key</h3>
         <table>
-          <thead><tr><th>用途</th><th>Token</th><th>创建时间</th><th></th></tr></thead>
+          <thead><tr><th>用途</th><th>归属用户</th><th>Token</th><th>创建时间</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;
@@ -2133,6 +2139,10 @@
     const tgAllOn = !settings.TGEvents || settings.TGEvents === 'all';
     const tgChecked = (e) => (tgAllOn || tgEvents.includes(e)) ? 'checked' : '';
 
+    const hookEvents = (settings.WebhookEvents || '').split(',').filter(Boolean);
+    const hookAllOn = !settings.WebhookEvents || settings.WebhookEvents === 'all';
+    const hookChecked = (e) => (hookAllOn || hookEvents.includes(e)) ? 'checked' : '';
+
     $('#view').innerHTML = `
       <div class="panel"><h3>Telegram 播放通知</h3>
         <div class="kv">
@@ -2217,6 +2227,49 @@
           <button data-action="ingest-tg-test">发送测试消息</button>
         </div>
         <p class="muted" style="margin:8px 0 0">新入库条目刮削完成后推送，剧集同季多集合并成一条，电影每部单独一条；图片优先 16:9 背景图，没有则用竖版海报。Bot 可以和播放通知共用，也可以单独配置。</p>
+      </div>
+      <div class="panel"><h3>Webhook（出站）</h3>
+        <div class="kv">
+          <div><b>状态</b><span>${settings.WebhookEnabled ? (settings.WebhookURL ? '已启用' : '已启用，但地址为空') : '已关闭'}</span></div>
+          <div><b>地址</b><span>${esc(settings.WebhookURL || '未配置')}</span></div>
+          <div><b>签名</b><span>${settings.WebhookSecretSet ? '已配置 HMAC' : '未配置（不带签名）'}</span></div>
+          <div><b>事件</b><span>${esc(settings.WebhookEvents === 'all' ? '全部' : (settings.WebhookEvents || '全部'))}</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <input id="webhookUrl" placeholder="https://example.com/lime-hook" style="max-width:420px"
+            value="${esc(settings.WebhookURL || '')}">
+          <input id="webhookSecret" type="password" placeholder="HMAC 密钥（留空不改）" autocomplete="off" style="max-width:240px">
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label class="check-field">
+            <input type="checkbox" id="webhookEnabled" ${settings.WebhookEnabled ? 'checked' : ''}>
+            <span>启用 Webhook</span>
+          </label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="start" ${hookChecked('start')}><span>开始</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="pause" ${hookChecked('pause')}><span>暂停</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="resume" ${hookChecked('resume')}><span>继续</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="stop" ${hookChecked('stop')}><span>停止</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="stall" ${hookChecked('stall')}><span>卡顿</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="health" ${hookChecked('health')}><span>健康</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="ingest" ${hookChecked('ingest')}><span>入库</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="scan_done" ${hookChecked('scan_done')}><span>扫描完成</span></label>
+          <button class="primary" data-action="save-settings">保存</button>
+          <button data-action="webhook-test">发送测试</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">JSON POST，头部带 <code>X-LiMe-Event</code>；配置密钥后附带 <code>X-LiMe-Signature: sha256=HMAC(secret, body)</code>。异步发送、失败重试 3 次，不阻塞播放。</p>
+      </div>
+      <div class="panel"><h3>入库 Webhook（入站）</h3>
+        <div class="kv">
+          <div><b>用途</b><span>给 PanSave / mdc_ng 等无法带 Jellyfin 鉴权的系统回调</span></div>
+          <div><b>地址</b><span><code>POST /api/webhook/ingest?token=...</code></span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <input id="webhookToken" style="max-width:420px" value="${esc(settings.WebhookToken || '')}" placeholder="还没有生成 token">
+          <button data-action="copy-webhook-token">复制</button>
+          <button data-action="webhook-rotate">重新生成</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">body 和 Emby 的 <code>/Library/Media/Updated</code> 一致：
+          <code>{"Updates":[{"Path":"/strm/..."}]}</code>，也接受 <code>{"paths":["..."]}</code>。重新生成后旧 token 立即失效。</p>
       </div>
       <div class="panel"><h3>消息预览</h3>
         <pre style="white-space:pre-wrap;line-height:1.7;margin:0">▶️ 开始播放
@@ -2426,6 +2479,17 @@
           body.IngestTGMaxWait = ($('#ingestTGMaxWait').value || '30m').trim();
           body.IngestTGBulkLimit = parseInt($('#ingestTGBulkLimit').value || '200', 10);
         }
+        const hookEnabledEl = $('#webhookEnabled');
+        if (hookEnabledEl) {
+          body.WebhookEnabled = hookEnabledEl.checked;
+          body.WebhookURL = ($('#webhookUrl').value || '').trim();
+          const hookSecret = ($('#webhookSecret').value || '').trim();
+          if (hookSecret) body.WebhookSecret = hookSecret;
+          const hookEv = Array.from(document.querySelectorAll('.hook-event:checked')).map((el) => el.value);
+          body.WebhookEvents = hookEv.length === 8 ? 'all' : (hookEv.length === 0 ? 'none' : hookEv.join(','));
+          const hookToken = ($('#webhookToken').value || '').trim();
+          if (hookToken) body.WebhookToken = hookToken;
+        }
         if (key) body.ApiKey = key;
         await api('/web/api/settings', { method: 'PUT', body: JSON.stringify(body) });
         toast('配置已保存');
@@ -2526,6 +2590,31 @@
         }
         break;
       }
+      case 'webhook-test': {
+        try {
+          await api('/web/api/notify/webhook-test', { method: 'POST' });
+          toast('Webhook 测试事件已发送');
+        } catch (e) {
+          toast('发送失败：' + (e.message || e));
+        }
+        break;
+      }
+      case 'webhook-rotate': {
+        if (!confirm('重新生成入库 token？旧 token 会立即失效。')) break;
+        const res = await api('/web/api/webhook/rotate', { method: 'POST' });
+        const input = $('#webhookToken');
+        if (input && res) input.value = res.Token || '';
+        toast('新的入库 token 已生成');
+        break;
+      }
+      case 'copy-webhook-token': {
+        const input = $('#webhookToken');
+        if (input && input.value) await copyText(input.value);
+        break;
+      }
+      case 'copy-user-id':
+        await copyText(el.dataset.id);
+        break;
       case 'refresh-backdrops': {
         if (!confirm('重新下载约 2.1 万张背景图，预计多占 15GB，期间会持续请求 TMDB。确定开始？')) break;
         await api('/web/api/images/backdrops', { method: 'POST' });
@@ -2827,7 +2916,10 @@
       }
       case 'create-key': {
         const app = (($('#keyApp') || {}).value || '').trim() || 'API Key';
-        await api('/Auth/Keys?App=' + encodeURIComponent(app), { method: 'POST' });
+        const owner = (($('#keyUser') || {}).value || '').trim();
+        let url = '/Auth/Keys?App=' + encodeURIComponent(app);
+        if (owner) url += '&UserId=' + encodeURIComponent(owner);
+        await api(url, { method: 'POST' });
         toast('API Key 已生成');
         await route();
         break;

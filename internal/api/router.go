@@ -110,6 +110,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/stalls", h.webStalls)
 	mux.HandleFunc("POST /web/api/notify/test", h.webNotifyTest)
 	mux.HandleFunc("POST /web/api/notify/ingest-test", h.webIngestNotifyTest)
+	mux.HandleFunc("POST /web/api/notify/webhook-test", h.webhookTest)
+	mux.HandleFunc("POST /web/api/webhook/rotate", h.webhookRotate)
 	// Jellyfin 客户端的 WebSocket（官方客户端也会连），保持握手可用
 	mux.HandleFunc("GET /socket", h.socket)
 
@@ -137,6 +139,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Branding/brand-icon.png", h.brandingIcon)
 	mux.HandleFunc("GET /Branding/brand-wordmark.png", h.brandingWordmark)
 	mux.HandleFunc("GET /api/danmu/{itemId}/raw", h.danmuRaw)
+	// 外部入库回调：token 鉴权，不需要 Jellyfin 登录态。
+	mux.HandleFunc("POST /api/webhook/ingest", h.webhookIngest)
 
 	// 认证
 	mux.HandleFunc("POST /Users/AuthenticateByName", h.authenticateByName)

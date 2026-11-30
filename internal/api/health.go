@@ -108,7 +108,9 @@ func (h *Handler) runHealthMonitor() {
 }
 
 func (h *Handler) healthAlert(kind, detail string) {
-	if h.notifier == nil || !h.notifier.EventEnabled("health") {
+	tgOn := h.notifier != nil && h.notifier.EventEnabled("health")
+	hookOn := h.webhook != nil && h.webhook.EventEnabled("health")
+	if !tgOn && !hookOn {
 		return
 	}
 	h.healthMu.Lock()
@@ -124,6 +126,17 @@ func (h *Handler) healthAlert(kind, detail string) {
 	h.healthMu.Unlock()
 
 	h.log.Warn("health alert", "kind", kind, "detail", detail)
+	if hookOn {
+		h.webhook.Notify("health", map[string]any{
+			"event":     "health",
+			"timestamp": time.Now().Format(time.RFC3339),
+			"kind":      kind,
+			"detail":    detail,
+		})
+	}
+	if !tgOn {
+		return
+	}
 	msg := "<b>⚠️ LiMe 健康告警</b>\n" + html.EscapeString(detail) +
 		"\n🕐 " + time.Now().Format("01-02 15:04")
 	h.notifier.Notify("health", msg)

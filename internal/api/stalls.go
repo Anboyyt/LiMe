@@ -278,6 +278,20 @@ func (h *Handler) sendStallAlert(user *store.User, st stallState, it *store.Item
 		h.log.Warn("save playback stall", "err", err)
 	}
 
+	if h.webhook != nil && h.webhook.EventEnabled("stall") {
+		h.webhook.Notify("stall", map[string]any{
+			"event":     "stall",
+			"timestamp": time.Now().Format(time.RFC3339),
+			"user":      map[string]any{"id": user.ID, "name": user.Name},
+			"device":    st.device,
+			"item": map[string]any{
+				"id": it.ID, "name": it.Name, "type": it.Type,
+				"year": it.ProductionYear, "series_id": it.SeriesID,
+			},
+			"position_ticks":  position,
+			"stalled_seconds": int(stalled.Seconds()),
+		})
+	}
 	if h.notifier == nil || !h.notifier.EventEnabled("stall") {
 		return
 	}

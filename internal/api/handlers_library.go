@@ -151,6 +151,7 @@ func (h *Handler) refreshLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.log.Info("library refresh done", "fast", fast, "strm", count)
+		h.notifyScanDone("", count)
 		h.scrapeAfterIngest("library refresh")
 	}()
 
@@ -183,54 +184,7 @@ func (h *Handler) mediaUpdated(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	go func() {
-		libs, err := h.db.ListLibraries()
-		if err != nil {
-			h.log.Error("media updated: list libraries", "err", err)
-			return
-		}
-		// PanSave 的 Emby 通知语义是「入库即刮削」，解析完顺手补一次元数据。
-		defer h.scrapeAfterIngest("media updated")
-
-		// 能映射到本地具体文件时只刷新这些文件，不遍历整个库。
-		localPaths := localizeNotificationPaths(libs, paths)
-		if len(localPaths) > 0 {
-			count, ids, err := h.scanner.RefreshFilesWithIDs(localPaths)
-			if err != nil {
-				h.log.Error("media updated: refresh files", "err", err)
-				return
-			}
-			h.log.Info("media updated: files refreshed",
-				"notified", len(paths), "matched", len(localPaths), "changed", count)
-			h.scrapeItems(ids)
-			return
-		}
-
-		matched := map[string]*store.Library{}
-		for _, p := range paths {
-			for _, lib := range matchLibraries(libs, p) {
-				matched[lib.ID] = lib
-			}
-		}
-		if len(matched) == 0 {
-			count, err := h.scanner.ScanAllFast()
-			if err != nil {
-				h.log.Error("media updated: full fast scan", "err", err)
-				return
-			}
-			h.log.Info("media updated: full fast scan done", "paths", len(paths), "changed", count)
-			return
-		}
-		for _, lib := range matched {
-			count, err := h.scanner.ScanLibraryFast(lib.ID)
-			if err != nil {
-				h.log.Error("media updated: fast scan", "library", lib.Name, "err", err)
-				continue
-			}
-			h.log.Info("media updated: fast scan done",
-				"library", lib.Name, "changed", count)
-		}
-	}()
+	go h.ingestNotifiedPaths(paths, "media updated")
 
 	w.WriteHeader(http.StatusNoContent)
 }

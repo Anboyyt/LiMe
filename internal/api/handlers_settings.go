@@ -91,6 +91,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		segmentPending := h.segmentPendingCached()
 		targetCounts, _ := h.db.SegmentTargetCounts()
 		tg := h.tgConfig()
+		hook := h.webhookConfig()
 		ingestTG := h.ingestTGConfig()
 		ingestCfg := h.ingestNotifySettings()
 		ingestMode, _ := h.db.GetSetting("ingest_tg_mode")
@@ -188,6 +189,12 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"TGProxy":                 tg.Proxy,
 			"TGEvents":                notify.EventsString(tg.Events),
 
+			"WebhookEnabled":   hook.Enabled,
+			"WebhookURL":       hook.URL,
+			"WebhookSecretSet": hook.Secret != "",
+			"WebhookEvents":    notify.WebhookEventsString(hook.Events),
+			"WebhookToken":     h.ingestWebhookToken(),
+
 			"IngestTGEnabled":      h.ingestEnabled(),
 			"IngestTGMode":         ingestMode,
 			"IngestTGReady":        ingestTG.Token != "" && ingestTG.ChatID != "",
@@ -239,6 +246,12 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			TGProxy                 *string `json:"TGProxy"`
 			TGEnabled               *bool   `json:"TGEnabled"`
 			TGEvents                *string `json:"TGEvents"`
+
+			WebhookEnabled *bool   `json:"WebhookEnabled"`
+			WebhookURL     *string `json:"WebhookURL"`
+			WebhookSecret  *string `json:"WebhookSecret"`
+			WebhookEvents  *string `json:"WebhookEvents"`
+			WebhookToken   *string `json:"WebhookToken"`
 
 			IngestTGEnabled   *bool   `json:"IngestTGEnabled"`
 			IngestTGMode      *string `json:"IngestTGMode"`
@@ -628,6 +641,57 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if tgChanged && h.notifier != nil {
 			h.notifier.SetConfig(h.tgConfig())
+		}
+
+		webhookChanged := false
+		if p.WebhookEnabled != nil {
+			if err := h.db.SetSetting("webhook_enabled", strconv.FormatBool(*p.WebhookEnabled)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			webhookChanged = true
+		}
+		if p.WebhookURL != nil {
+			v := strings.TrimSpace(*p.WebhookURL)
+			if v != "" && !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://") {
+				writeError(w, http.StatusBadRequest, "Webhook 地址必须以 http:// 或 https:// 开头")
+				return
+			}
+			if err := h.db.SetSetting("webhook_url", v); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			webhookChanged = true
+		}
+		if p.WebhookSecret != nil {
+			if err := h.db.SetSetting("webhook_secret", strings.TrimSpace(*p.WebhookSecret)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			webhookChanged = true
+		}
+		if p.WebhookEvents != nil {
+			raw := strings.ToLower(strings.TrimSpace(*p.WebhookEvents))
+			if raw == "" {
+				raw = "all"
+			}
+			normalized := notify.WebhookEventsString(notify.ParseWebhookEvents(raw))
+			if err := h.db.SetSetting("webhook_events", normalized); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			webhookChanged = true
+		}
+		if p.WebhookToken != nil {
+			if v := strings.TrimSpace(*p.WebhookToken); v != "" {
+				if err := h.db.SetSetting(ingestWebhookTokenKey, v); err != nil {
+					writeError(w, http.StatusInternalServerError, "save setting failed")
+					return
+				}
+			}
+		}
+		if webhookChanged && h.webhook != nil {
+			h.webhook.SetConfig(h.webhookConfig())
 		}
 
 		ingestTGChanged := false

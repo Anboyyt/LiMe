@@ -38,6 +38,8 @@ type Handler struct {
 	notifier *notify.Telegram
 	// ingestNotifier 独立于播放通知：可以复用同一个 Bot，也可以单独配置。
 	ingestNotifier *notify.Telegram
+	// webhook 把播放/入库/扫描事件 POST 到用户配置的地址。
+	webhook *notify.Webhook
 
 	// 播放通知去重：同一会话同一事件短时间内只推一次。
 	notifyMu   sync.Mutex
@@ -226,6 +228,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	}
 	h.notifier = notify.New(h.tgConfig(), log)
 	h.ingestNotifier = notify.New(h.ingestTGConfig(), log)
+	h.webhook = notify.NewWebhook(h.webhookConfig(), log)
 	go h.runIngestNotifier()
 	// 面板里保存的预热设置优先于环境变量。
 	h.prober.StartWarmup(h.warmupConfig())

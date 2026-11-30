@@ -448,6 +448,41 @@ GET /web/api/stalls?days=7&limit=200
 
 面板路径：`/web/` → 通知 → Telegram 入库通知。
 
+## Webhook
+
+**出站**：把播放（`start/pause/resume/stop/stall`）、健康告警、入库（`ingest`）、
+扫描完成（`scan_done`）作为 JSON POST 到自定义地址。
+
+- 头部：`X-LiMe-Event`；配置密钥后附带
+  `X-LiMe-Signature: sha256=HMAC-SHA256(secret, body)`
+- 异步队列发送，失败重试 3 次（1s / 3s / 9s），不阻塞播放请求
+- 面板路径：`/web/` → 通知 → Webhook（出站），可发送测试事件
+
+**入站**：给 PanSave、mdc_ng 这类不能带 Jellyfin 鉴权的系统回调：
+
+```http
+POST /api/webhook/ingest?token=<面板生成的 token>
+Content-Type: application/json
+
+{"Updates":[{"Path":"/strm/电影/..."}]}
+```
+
+也接受 `{"paths":["..."]}`。token 在面板「入库 Webhook（入站）」里生成/轮换，
+旧 token 立即失效。带 `api_key` 的系统也可以直接用 Emby 的
+`POST /Library/Media/Updated`，效果相同。
+
+## mdc_ng 对接
+
+mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
+
+1. 面板 → API Key：生成时填「归属用户 ID」，或用管理员 Key（留空）
+2. 用户 ID 在面板 → 用户 → 用户名下方「复制 ID」
+3. 把地址填 `http://<NAS>:886`，Key 填生成的 `api_key`
+
+`GET /Persons?userId=` 现在会按该用户可见的媒体库过滤演员——给 mdc_ng
+配一个只允许 AV 库的普通用户和它的 Key，就只刮该库的演员，不会把全库
+演员都拉进来。
+
 ## 本地播放器唤起
 
 媒体界面和运维面板的播放按钮可以直接拉起本机播放器，不用先复制直链：

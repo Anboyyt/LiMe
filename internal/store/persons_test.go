@@ -136,3 +136,44 @@ func TestPersonImages(t *testing.T) {
 		t.Fatalf("missing err = %v", err)
 	}
 }
+
+// 按媒体库过滤演员：mdc_ng 用 userId 查演员时只返回该用户可见库里的。
+func TestListPersonsInLibraries(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.EnsureItemPersonsIndex(); err != nil {
+		t.Fatal(err)
+	}
+	libA, _ := db.UpsertLibrary("A", "/strm/a", "movies")
+	libB, _ := db.UpsertLibrary("B", "/strm/b", "movies")
+
+	items := []*Item{
+		{ID: "a1", LibraryID: libA.ID, ParentID: libA.ID, Type: TypeMovie, Name: "a1", SortName: "a1",
+			People: `[{"Name":"演员甲","Type":"Actor"}]`},
+		{ID: "b1", LibraryID: libB.ID, ParentID: libB.ID, Type: TypeMovie, Name: "b1", SortName: "b1",
+			People: `[{"Name":"演员乙","Type":"Actor"}]`},
+	}
+	for _, it := range items {
+		if err := db.UpsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.BackfillPersonsFromItems(); err != nil {
+		t.Fatal(err)
+	}
+
+	list, total, err := db.ListPersonsInLibraries("", 0, 50, []string{libB.ID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(list) != 1 || list[0].Name != "演员乙" {
+		t.Fatalf("scoped persons = %d %v, want only 演员乙", total, list)
+	}
+
+	list, total, err = db.ListPersonsInLibraries("", 0, 50, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 {
+		t.Fatalf("unscoped total = %d, want 2", total)
+	}
+}

@@ -132,3 +132,36 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (*store.Us
 	}
 	return u, true
 }
+
+// actingUser 解析请求实际以哪个用户身份执行。
+//
+// Emby/Jellyfin 的第三方工具（mdc_ng、mdcx 等）用一个管理员 API Key，
+// 再通过 ?userId= 指定要看的用户；LiMe 之前只认 token 所属用户，导致
+// userId 被忽略、演员/条目权限缩放不了。这里统一：userId 优先，
+// 管理员可以指定任意用户，普通用户只能指定自己。
+func (h *Handler) actingUser(w http.ResponseWriter, r *http.Request, caller *store.User) (*store.User, bool) {
+	id := strings.TrimSpace(r.URL.Query().Get("userId"))
+	if id == "" {
+		id = strings.TrimSpace(r.URL.Query().Get("UserId"))
+	}
+	if id == "" {
+		id = strings.TrimSpace(r.PathValue("userId"))
+	}
+	if id == "" || id == caller.ID {
+		return caller, true
+	}
+	if !caller.IsAdmin {
+		writeError(w, http.StatusForbidden, "Forbidden")
+		return nil, false
+	}
+	u, err := h.db.GetUserByID(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return nil, false
+	}
+	if u.IsDisabled {
+		writeError(w, http.StatusForbidden, "user disabled")
+		return nil, false
+	}
+	return u, true
+}

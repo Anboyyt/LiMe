@@ -50,7 +50,7 @@ func (h *Handler) tgConfig() notify.Config {
 // notifyPlayback 根据播放事件推一条 Telegram 消息。
 // 暂停/继续靠 IsPaused 的变化判断，避免每个进度心跳都推。
 func (h *Handler) notifyPlayback(user *store.User, a authInfo, sessionID string, it *store.Item, event playbackEvent, position int64, paused, pausedBefore bool) {
-	if h.notifier == nil || it == nil {
+	if it == nil {
 		return
 	}
 
@@ -70,10 +70,15 @@ func (h *Handler) notifyPlayback(user *store.User, a authInfo, sessionID string,
 			name = "resume"
 		}
 	}
-	if name == "" || !h.notifier.EventEnabled(name) {
+	if name == "" {
 		return
 	}
 	if !h.allowNotify(sessionID, name) {
+		return
+	}
+	// Webhook 和 Telegram 互相独立：只配了 Webhook 也能收到事件。
+	h.notifyWebhookPlayback(name, user, a, it, position)
+	if h.notifier == nil || !h.notifier.EventEnabled(name) {
 		return
 	}
 	// 图片解码/缩放放到后台，不拖慢客户端的进度上报。
