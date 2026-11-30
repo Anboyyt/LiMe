@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.8** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.9** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -196,6 +196,8 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
   `/Items?IncludeItemTypes=Person` 返回演员列表
 - 演员搜索兜底（面板「搜索」，默认开）：搜索词精确等于演员名时，把该演员的作品一并返回，
   给爆米花 / Infuse 这类没有人物搜索入口的客户端用；觉得重复可以关掉
+- 「移除观看记录」：`POST|DELETE /Users/{id}/Items/{itemId}/HideFromResume`，
+  SenPlayer / VidHub / Hills / Filmly / Yamby 可用；只隐藏，不清进度，重新播放自动恢复
 - `/MediaSegments/{id}`、`/Items/{id}/ThemeMedia|ThemeSongs|ThemeVideos|LocalTrailers|SpecialFeatures`
 - `/DisplayPreferences/{id}`、`/System/Ping`、`/Plugins`、`/Devices`
 - `/api/danmu/{id}/raw` 返回空数组，避免弹幕插件报错
@@ -847,10 +849,11 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.8**。
+当前版本 **v1.9.9**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.9 | 支持客户端「移除观看记录」：新增 `POST/DELETE /Users/{id}/Items/{itemId}/HideFromResume`，SenPlayer / VidHub / Hills / Filmly / Yamby 不再报「操作未确认」；只从继续观看隐藏，不清进度，重新播放自动恢复 |
 | v1.9.8 | 播放记录可删除：面板每行「删除」、顶部「清空全部」（二次确认），只删记录不动观看进度；新增 `DELETE /web/api/playback-history/{id}` 与 `?all=1&confirm=1` |
 | v1.9.7 | 系统页首次打开不再等版本检查（GitHub 请求改为渲染后异步补）；导航分组「其他」改名「管理」 |
 | v1.9.6 | 演员搜索兜底改为默认开启（爆米花 / Filmly 搜演员名直接出作品）；面板「搜索」开关仍可关闭 |

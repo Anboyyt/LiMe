@@ -185,6 +185,9 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Users/{userId}/Items/", h.queryItems)
 	mux.HandleFunc("GET /Users/{userId}/Items/Latest", h.latestItems)
 	mux.HandleFunc("GET /Users/{userId}/Items/Resume", h.resumeItems)
+	// 「移除观看记录」：SenPlayer/VidHub/Hills/Filmly/Yamby 都发这个。
+	mux.HandleFunc("POST /Users/{userId}/Items/{itemId}/HideFromResume", h.setHideFromResume)
+	mux.HandleFunc("DELETE /Users/{userId}/Items/{itemId}/HideFromResume", h.setHideFromResume)
 	mux.HandleFunc("GET /Items/Latest", h.latestItems)
 	mux.HandleFunc("GET /Items/Resume", h.resumeItems)
 	mux.HandleFunc("GET /UserItems/Resume", h.resumeItems)

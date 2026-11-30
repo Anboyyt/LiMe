@@ -173,14 +173,29 @@ LIMIT 50`, time.Now().Add(-PlaybackSessionTTL).Unix())
 // UpsertPlaystate 写入播放进度。played 一旦为真就不再回退。
 func (d *DB) UpsertPlaystate(userID, itemID string, positionTicks int64, played bool) error {
 	_, err := d.Exec(`
-INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, updated_at)
-VALUES (?,?,?,?,0,?)
+INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, hide_from_resume, updated_at)
+VALUES (?,?,?,?,0,0,?)
 ON CONFLICT(user_id, item_id) DO UPDATE SET
   position_ticks = excluded.position_ticks,
   played         = CASE WHEN excluded.played = 1 THEN 1 ELSE playstates.played END,
+  -- 重新播放/上报进度说明用户又要看这部片了，取消「从继续观看移除」。
+  hide_from_resume = 0,
   updated_at     = excluded.updated_at`,
 		userID, itemID, positionTicks, boolInt(played), time.Now().Unix(),
 	)
+	return err
+}
+
+// SetHideFromResume 把条目从「继续观看」里隐藏/恢复。
+// 只改标记，不清 position_ticks，也不动已看和收藏。
+func (d *DB) SetHideFromResume(userID, itemID string, hide bool) error {
+	_, err := d.Exec(`
+INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, hide_from_resume, updated_at)
+VALUES (?,?,0,0,0,?,?)
+ON CONFLICT(user_id, item_id) DO UPDATE SET
+  hide_from_resume = excluded.hide_from_resume,
+  updated_at       = excluded.updated_at`,
+		userID, itemID, boolInt(hide), time.Now().Unix())
 	return err
 }
 
@@ -258,7 +273,7 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 // parentID 用变参保持旧调用兼容：库内「继续观看」必须按父级过滤，
 // 否则会把其它库的进度混进来。
 func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating, limit, start int, parentID ...string) ([]string, int, error) {
-	where := []string{"p.user_id = ?", "p.played = 0", "p.position_ticks > 0"}
+	where := []string{"p.user_id = ?", "p.played = 0", "p.position_ticks > 0", "p.hide_from_resume = 0"}
 	args := []any{userID}
 	if len(types) > 0 {
 		where = append(where, "i.type IN ("+placeholders(len(types))+")")
