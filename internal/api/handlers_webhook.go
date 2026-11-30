@@ -12,6 +12,7 @@ import (
 
 	"lime/internal/notify"
 	"lime/internal/store"
+	"lime/internal/version"
 )
 
 const ingestWebhookTokenKey = "ingest_webhook_token"
@@ -107,12 +108,8 @@ func (h *Handler) webhookTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "webhook not enabled")
 		return
 	}
-	payload := map[string]any{
-		"event":     "test",
-		"timestamp": time.Now().Format(time.RFC3339),
-		"message":   "LiMe webhook test",
-		"server":    "LiMe",
-	}
+	payload := h.webhookBase("test", "Test Notification")
+	payload["Message"] = "LiMe webhook test"
 	if err := h.webhook.SendNow(r.Context(), "test", payload); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -176,27 +173,17 @@ func (h *Handler) notifyScanDone(library string, count int) {
 	if h.webhook == nil || !h.webhook.EventEnabled("scan_done") {
 		return
 	}
-	h.webhook.Notify("scan_done", map[string]any{
-		"event":     "scan_done",
-		"timestamp": time.Now().Format(time.RFC3339),
-		"library":   library,
-		"changed":   count,
-	})
+	p := h.webhookBase("scan_done", "Library Scan Complete")
+	p["Library"] = map[string]any{"Name": library}
+	p["Changed"] = count
+	h.webhook.Notify("scan_done", p)
 }
 
-// ingestWebhookPayload 把一条入库通知组转成 Webhook payload。
+// ingestWebhookPayload 把一条入库通知组转成 Emby 兼容的 Webhook payload。
+// 顶层沿用 Emby 的 Event / Item / User / Server 结构，接收方按 Emby 格式
+// 就能解析；额外字段（Episodes / Sources）放在顶层，忽略也不影响。
 func (h *Handler) ingestWebhookPayload(g *ingestGroup) map[string]any {
 	it := g.metaItem()
-	item := map[string]any{}
-	if it != nil {
-		item = map[string]any{
-			"id":        it.ID,
-			"name":      it.Name,
-			"type":      it.Type,
-			"year":      it.ProductionYear,
-			"series_id": it.SeriesID,
-		}
-	}
 	episodes := make([]int, 0, len(g.episodes))
 	for n := range g.episodes {
 		episodes = append(episodes, n)
@@ -206,16 +193,85 @@ func (h *Handler) ingestWebhookPayload(g *ingestGroup) map[string]any {
 	if g.library != nil {
 		libName = g.library.Name
 	}
-	return map[string]any{
-		"event":      "ingest",
-		"timestamp":  time.Now().Format(time.RFC3339),
-		"library":    libName,
-		"item":       item,
-		"is_episode": g.isEpisode(),
-		"season":     g.season,
-		"episodes":   episodes,
-		"sources":    len(g.sources),
+
+	p := h.webhookBase("ingest", "New Media Added")
+	p["Library"] = map[string]any{"Name": libName}
+	p["IsEpisode"] = g.isEpisode()
+	p["Season"] = g.season
+	p["Episodes"] = episodes
+	p["Sources"] = len(g.sources)
+	if it != nil {
+		p["Item"] = map[string]any{
+			"Name":           it.Name,
+			"Id":             it.ID,
+			"Type":           it.Type,
+			"ProductionYear": it.ProductionYear,
+			"RunTimeTicks":   it.RunTimeTicks,
+			"SeriesId":       it.SeriesID,
+			"LibraryId":      it.LibraryID,
+			"MediaType":      "Video",
+		}
 	}
+	return p
+}
+
+// webhookBase 生成 Emby/Jellyfin 风格的基础字段。
+func (h *Handler) webhookBase(event, title string) map[string]any {
+	name := h.cfg.ServerName
+	if name == "" {
+		name = "LiMe"
+	}
+	return map[string]any{
+		"Title":            title,
+		"Date":             time.Now().Format(time.RFC3339),
+		"Event":            webhookEventName(event),
+		"NotificationType": webhookNotificationType(event),
+		"Server": map[string]any{
+			"Name":    name,
+			"Id":      h.serverID,
+			"Version": version.Version,
+		},
+	}
+}
+
+// webhookEventName 把内部事件名映射成 Emby 的小写点号事件名。
+func webhookEventName(event string) string {
+	switch event {
+	case "start":
+		return "playback.start"
+	case "pause":
+		return "playback.pause"
+	case "resume":
+		return "playback.unpause"
+	case "stop":
+		return "playback.stop"
+	case "stall":
+		return "playback.stall"
+	case "ingest":
+		return "library.new"
+	case "scan_done":
+		return "library.scan"
+	case "health":
+		return "system.health"
+	case "test":
+		return "system.webhooktest"
+	}
+	return event
+}
+
+// webhookNotificationType 给按 Jellyfin Webhook 插件字段解析的接收方用。
+func webhookNotificationType(event string) string {
+	switch event {
+	case "start":
+		return "PlaybackStart"
+	case "pause", "resume":
+		return "PlaybackProgress"
+	case "stop":
+		return "PlaybackStop"
+	case "ingest":
+		return "ItemAdded"
+	}
+	return ""
 }
 
 // notifyWebhookPlayback 推送播放事件，和 Telegram 互相独立。
@@ -223,30 +279,36 @@ func (h *Handler) notifyWebhookPlayback(event string, user *store.User, a authIn
 	if h.webhook == nil || !h.webhook.EventEnabled(event) || it == nil {
 		return
 	}
-	payload := map[string]any{
-		"event":     event,
-		"timestamp": time.Now().Format(time.RFC3339),
-		"user": map[string]any{
-			"id":   user.ID,
-			"name": user.Name,
-		},
-		"device": map[string]any{
-			"id":     a.DeviceID,
-			"name":   a.Device,
-			"client": a.Client,
-		},
-		"item": map[string]any{
-			"id":         it.ID,
-			"name":       it.Name,
-			"type":       it.Type,
-			"year":       it.ProductionYear,
-			"series_id":  it.SeriesID,
-			"library_id": it.LibraryID,
-		},
-		"progress": map[string]any{
-			"position_ticks": position,
-			"duration_ticks": it.RunTimeTicks,
+	title := map[string]string{
+		"start":  "Playback Start",
+		"pause":  "Playback Pause",
+		"resume": "Playback Unpause",
+		"stop":   "Playback Stop",
+	}[event]
+	if title == "" {
+		title = "Playback"
+	}
+	p := h.webhookBase(event, title)
+	p["User"] = map[string]any{"Name": user.Name, "Id": user.ID}
+	p["Session"] = map[string]any{
+		"DeviceName": a.Device,
+		"Client":     a.Client,
+		"DeviceId":   a.DeviceID,
+		"PlayState": map[string]any{
+			"PositionTicks": position,
+			"IsPaused":      event == "pause",
 		},
 	}
-	h.webhook.Notify(event, payload)
+	p["PlaybackInfo"] = map[string]any{"PositionTicks": position}
+	p["Item"] = map[string]any{
+		"Name":           it.Name,
+		"Id":             it.ID,
+		"Type":           it.Type,
+		"ProductionYear": it.ProductionYear,
+		"RunTimeTicks":   it.RunTimeTicks,
+		"SeriesId":       it.SeriesID,
+		"LibraryId":      it.LibraryID,
+		"MediaType":      "Video",
+	}
+	h.webhook.Notify(event, p)
 }

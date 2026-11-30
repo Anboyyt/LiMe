@@ -2228,49 +2228,54 @@
         </div>
         <p class="muted" style="margin:8px 0 0">新入库条目刮削完成后推送，剧集同季多集合并成一条，电影每部单独一条；图片优先 16:9 背景图，没有则用竖版海报。Bot 可以和播放通知共用，也可以单独配置。</p>
       </div>
-      <div class="panel"><h3>Webhook（出站）</h3>
-        <div class="kv">
-          <div><b>状态</b><span>${settings.WebhookEnabled ? (settings.WebhookURL ? '已启用' : '已启用，但地址为空') : '已关闭'}</span></div>
-          <div><b>地址</b><span>${esc(settings.WebhookURL || '未配置')}</span></div>
-          <div><b>签名</b><span>${settings.WebhookSecretSet ? '已配置 HMAC' : '未配置（不带签名）'}</span></div>
-          <div><b>事件</b><span>${esc(settings.WebhookEvents === 'all' ? '全部' : (settings.WebhookEvents || '全部'))}</span></div>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <input id="webhookUrl" placeholder="https://example.com/lime-hook" style="max-width:420px"
+      <details class="panel">
+        <summary style="cursor:pointer"><h3 style="display:inline">Webhook（出站）</h3>
+          <span class="muted" style="margin-left:8px">${settings.WebhookEnabled ? (settings.WebhookURL ? '已启用' : '已启用，地址为空') : '未启用'}${settings.WebhookURL ? ' · ' + esc(settings.WebhookURL) : ''}</span>
+        </summary>
+        <p class="muted" style="margin:10px 0 0">事件格式兼容 Emby：<code>Event</code> / <code>Item</code> / <code>User</code> / <code>Server</code>。异步发送，失败重试 3 次。</p>
+        <div class="row" style="margin-top:10px">
+          <input id="webhookUrl" placeholder="https://example.com/webhook" style="max-width:460px"
             value="${esc(settings.WebhookURL || '')}">
-          <input id="webhookSecret" type="password" placeholder="HMAC 密钥（留空不改）" autocomplete="off" style="max-width:240px">
-        </div>
-        <div class="row" style="margin-top:12px">
           <label class="check-field">
             <input type="checkbox" id="webhookEnabled" ${settings.WebhookEnabled ? 'checked' : ''}>
-            <span>启用 Webhook</span>
+            <span>启用</span>
           </label>
-          <label class="check-field"><input type="checkbox" class="hook-event" value="start" ${hookChecked('start')}><span>开始</span></label>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label class="check-field"><input type="checkbox" class="hook-event" value="start" ${hookChecked('start')}><span>开始播放</span></label>
           <label class="check-field"><input type="checkbox" class="hook-event" value="pause" ${hookChecked('pause')}><span>暂停</span></label>
           <label class="check-field"><input type="checkbox" class="hook-event" value="resume" ${hookChecked('resume')}><span>继续</span></label>
           <label class="check-field"><input type="checkbox" class="hook-event" value="stop" ${hookChecked('stop')}><span>停止</span></label>
           <label class="check-field"><input type="checkbox" class="hook-event" value="stall" ${hookChecked('stall')}><span>卡顿</span></label>
           <label class="check-field"><input type="checkbox" class="hook-event" value="health" ${hookChecked('health')}><span>健康</span></label>
-          <label class="check-field"><input type="checkbox" class="hook-event" value="ingest" ${hookChecked('ingest')}><span>入库</span></label>
+          <label class="check-field"><input type="checkbox" class="hook-event" value="ingest" ${hookChecked('ingest')}><span>新片入库</span></label>
           <label class="check-field"><input type="checkbox" class="hook-event" value="scan_done" ${hookChecked('scan_done')}><span>扫描完成</span></label>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <details style="width:100%">
+            <summary class="muted" style="cursor:pointer">高级：HMAC 签名密钥（可选）</summary>
+            <input id="webhookSecret" type="password" placeholder="留空不改；配置后带 X-LiMe-Signature" autocomplete="off"
+              style="max-width:380px;margin-top:8px">
+          </details>
+        </div>
+        <div class="row" style="margin-top:10px">
           <button class="primary" data-action="save-settings">保存</button>
           <button data-action="webhook-test">发送测试</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">JSON POST，头部带 <code>X-LiMe-Event</code>；配置密钥后附带 <code>X-LiMe-Signature: sha256=HMAC(secret, body)</code>。异步发送、失败重试 3 次，不阻塞播放。</p>
-      </div>
-      <div class="panel"><h3>入库 Webhook（入站）</h3>
-        <div class="kv">
-          <div><b>用途</b><span>给 PanSave / mdc_ng 等无法带 Jellyfin 鉴权的系统回调</span></div>
-          <div><b>地址</b><span><code>POST /api/webhook/ingest?token=...</code></span></div>
-        </div>
-        <div class="row" style="margin-top:12px">
+      </details>
+      <details class="panel">
+        <summary style="cursor:pointer"><h3 style="display:inline">入库 Webhook（入站）</h3>
+          <span class="muted" style="margin-left:8px">${settings.WebhookToken ? '已有 token' : '未生成'}</span>
+        </summary>
+        <p class="muted" style="margin:10px 0 0">给 PanSave / mdc_ng 这类系统回调：
+          <code>POST /api/webhook/ingest?token=…</code>，body 用
+          <code>{"Updates":[{"Path":"…"}]}</code> 或 <code>{"paths":["…"]}</code>。</p>
+        <div class="row" style="margin-top:10px">
           <input id="webhookToken" style="max-width:420px" value="${esc(settings.WebhookToken || '')}" placeholder="还没有生成 token">
           <button data-action="copy-webhook-token">复制</button>
-          <button data-action="webhook-rotate">重新生成</button>
+          <button data-action="webhook-rotate">生成 / 重置</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">body 和 Emby 的 <code>/Library/Media/Updated</code> 一致：
-          <code>{"Updates":[{"Path":"/strm/..."}]}</code>，也接受 <code>{"paths":["..."]}</code>。重新生成后旧 token 立即失效。</p>
-      </div>
+      </details>
       <div class="panel"><h3>消息预览</h3>
         <pre style="white-space:pre-wrap;line-height:1.7;margin:0">▶️ 开始播放
 👤 Lime · 客厅电视 (Android TV)

@@ -127,12 +127,10 @@ func (h *Handler) healthAlert(kind, detail string) {
 
 	h.log.Warn("health alert", "kind", kind, "detail", detail)
 	if hookOn {
-		h.webhook.Notify("health", map[string]any{
-			"event":     "health",
-			"timestamp": time.Now().Format(time.RFC3339),
-			"kind":      kind,
-			"detail":    detail,
-		})
+		p := h.webhookBase("health", "System Health Alert")
+		p["Kind"] = kind
+		p["Detail"] = detail
+		h.webhook.Notify("health", p)
 	}
 	if !tgOn {
 		return

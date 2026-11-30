@@ -453,10 +453,13 @@ GET /web/api/stalls?days=7&limit=200
 **出站**：把播放（`start/pause/resume/stop/stall`）、健康告警、入库（`ingest`）、
 扫描完成（`scan_done`）作为 JSON POST 到自定义地址。
 
+- payload 兼容 Emby/Jellyfin Webhook：顶层 `Title` / `Date` / `Event`
+  （`playback.start`、`library.new` 等）/ `Item` / `User` / `Server`，
+  同时带 `NotificationType`
 - 头部：`X-LiMe-Event`；配置密钥后附带
   `X-LiMe-Signature: sha256=HMAC-SHA256(secret, body)`
 - 异步队列发送，失败重试 3 次（1s / 3s / 9s），不阻塞播放请求
-- 面板路径：`/web/` → 通知 → Webhook（出站），可发送测试事件
+- 面板路径：`/web/` → 通知 → Webhook（出站），默认折叠；HMAC 密钥在「高级」里
 
 **入站**：给 PanSave、mdc_ng 这类不能带 Jellyfin 鉴权的系统回调：
 
