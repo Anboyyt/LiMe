@@ -100,8 +100,10 @@ type Config struct {
 	SQLiteCacheMB int
 	SQLiteMmapMB  int
 
+	// Libraries 为空时，启动阶段会按挂载点自动探测建库。
 	Libraries []LibrarySpec
-	// 面板里新建库时允许的容器内根路径，默认 /strm。
+	// 面板里新建库时允许的容器内根路径。留空表示自动：已建库路径 +
+	// 实际存在的 /strm、/media。
 	LibraryRoots []string
 
 	// 启动时是否全量扫描；大库（几十万 STRM）可以关掉，改用定时或手动刷新。
@@ -285,14 +287,9 @@ func getduration(key string, def time.Duration) time.Duration {
 }
 
 // parseLibraries 解析 "名称|路径|类型;名称|路径|类型"。
-// 类型可省略，默认 auto；留空则自动探测 /strm 或 ./strm。
+// 类型可省略，默认 auto；留空返回 nil，由启动阶段按挂载点自动探测建库。
 func parseLibraries(raw string) []LibrarySpec {
 	if strings.TrimSpace(raw) == "" {
-		for _, p := range []string{"/strm", "./strm"} {
-			if st, err := os.Stat(p); err == nil && st.IsDir() {
-				return []LibrarySpec{{Name: "媒体库", Path: p, Kind: "auto"}}
-			}
-		}
 		return nil
 	}
 
@@ -324,15 +321,14 @@ func parseLibraries(raw string) []LibrarySpec {
 	return out
 }
 
+// parseRoots 解析 LIME_LIBRARY_ROOTS。留空返回 nil，调用方会回退到
+// 已建库路径和实际存在的 /strm、/media，不再硬编码 /strm。
 func parseRoots(raw string) []string {
 	var out []string
 	for _, p := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' }) {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, filepath.Clean(p))
 		}
-	}
-	if len(out) == 0 {
-		return []string{"/strm"}
 	}
 	return out
 }

@@ -59,7 +59,7 @@ PanSave 慢或连不上时会自动回退原 302，不会把起播卡死。
 
 ### Docker Compose（推荐）
 
-新建 `docker-compose.yml` 粘贴即可，只改 STRM 路径：
+新建 `docker-compose.yml` 粘贴即可，只改密码和 STRM 路径：
 
 ```yaml
 services:
@@ -73,17 +73,13 @@ services:
       TZ: Asia/Shanghai
       LIME_ADMIN_USER: "admin"
       LIME_ADMIN_PASSWORD: "change-me"
-      LIME_LIBRARIES: "电影|/media/电影|movies;剧集|/media/剧集|tvshows"
-      LIME_LIBRARY_ROOTS: "/media"
-      # 起播加速默认 auto，不用写；需要强制/关闭时再设 true/false
-      # LIME_RESOLVE_REDIRECT: "auto"
-      # LIME_PLAYBACK_DIRECT_URL: "auto"
-      LIME_BACKUP_DIR: "/backup"        # 数据库每日备份目录
     volumes:
       - ./data:/data
-      - ./backup:/backup
-      - /path/to/your/strm:/media:ro    # ← 你的 PanSave STRM 目录
+      - /path/to/your/strm:/strm:ro    # ← 你的 PanSave STRM 目录
 ```
+
+媒体目录挂到容器内 `/strm`，LiMe 会按一级子目录（电影 / 剧集 / 动漫 …）
+自动建库，不需要写 `LIME_LIBRARIES` 或 `LIME_LIBRARY_ROOTS`。
 
 ```bash
 docker compose up -d
@@ -98,13 +94,9 @@ docker run -d --name lime \
   --restart unless-stopped \
   -p 886:886 \
   -v /path/to/data:/data \
-  -v /path/to/backup:/backup \
-  -v /path/to/strm:/media:ro \
+  -v /path/to/strm:/strm:ro \
   -e LIME_ADMIN_USER=admin \
   -e LIME_ADMIN_PASSWORD=change-me \
-  -e LIME_LIBRARIES="电影|/media/电影|movies;剧集|/media/剧集|tvshows" \
-  -e LIME_LIBRARY_ROOTS=/media \
-  -e LIME_BACKUP_DIR=/backup \
   lixxh/lime:latest
 ```
 
@@ -116,10 +108,10 @@ docker run -d --name lime \
 |---|---|---|
 | `LIME_ADMIN_USER` | 初始管理员 | `admin` |
 | `LIME_ADMIN_PASSWORD` | 初始密码（仅首次生效） | `password` |
-| `LIME_LIBRARIES` | 媒体库定义：`名称\|容器内路径\|类型` | 自动探测 `/strm` |
+| `LIME_LIBRARIES` | 媒体库定义：`名称\|容器内路径\|类型` | 自动按 `/strm`、`/media` 一级子目录建库 |
 | `LIME_BACKUP_DIR` | 数据库每日快照目录，留空写数据目录 | 空 |
 | `LIME_BACKUP_KEEP` | 备份保留份数 | `3` |
-| `LIME_LIBRARY_ROOTS` | 面板新建库允许的根路径 | `/strm` |
+| `LIME_LIBRARY_ROOTS` | 面板新建库允许的根路径 | 自动：已建库路径 + 存在的 `/strm`、`/media` |
 | `LIME_SCAN_ON_START` | 启动时全量扫描 | `true` |
 | `LIME_SCAN_DAILY_AT` | 每日增量扫描时间 `HH:MM`，留空关闭 | 空（面板默认 03:30） |
 | `LIME_REALTIME_MONITOR` | 实时监控媒体目录 | `true` |

@@ -103,7 +103,7 @@
 
 ### 方式一：Docker Compose（推荐）
 
-新建 `docker-compose.yml`，粘贴下面这段，只改 `volumes` 里的 STRM 路径：
+新建 `docker-compose.yml`，粘贴下面这段，只改密码和 `volumes` 里的 STRM 路径：
 
 ```yaml
 services:
@@ -117,17 +117,14 @@ services:
       TZ: Asia/Shanghai
       LIME_ADMIN_USER: "admin"
       LIME_ADMIN_PASSWORD: "change-me"
-      LIME_LIBRARIES: "电影|/media/电影|movies;剧集|/media/剧集|tvshows"
-      LIME_LIBRARY_ROOTS: "/media"
-      # 起播加速默认 auto，不用写；需要强制/关闭时再设 true/false
-      # LIME_RESOLVE_REDIRECT: "auto"
-      # LIME_PLAYBACK_DIRECT_URL: "auto"
-      LIME_BACKUP_DIR: "/backup"        # 数据库每日备份目录
     volumes:
       - ./data:/data
-      - ./backup:/backup
-      - /path/to/your/strm:/media:ro    # ← 你的 PanSave STRM 目录
+      - /path/to/your/strm:/strm:ro    # ← 你的 PanSave STRM 目录
 ```
+
+媒体目录挂到容器内 `/strm` 即可，LiMe 会按 `/strm` 下的一级子目录
+（电影 / 剧集 / 动漫 …）自动建库并推断类型，不需要写
+`LIME_LIBRARIES` 或 `LIME_LIBRARY_ROOTS`。
 
 ```bash
 docker compose up -d
@@ -147,13 +144,9 @@ docker run -d --name lime \
   --restart unless-stopped \
   -p 886:886 \
   -v /path/to/data:/data \
-  -v /path/to/backup:/backup \
-  -v /path/to/strm:/media:ro \
+  -v /path/to/strm:/strm:ro \
   -e LIME_ADMIN_USER=admin \
   -e LIME_ADMIN_PASSWORD=change-me \
-  -e LIME_LIBRARIES="电影|/media/电影|movies;剧集|/media/剧集|tvshows" \
-  -e LIME_LIBRARY_ROOTS=/media \
-  -e LIME_BACKUP_DIR=/backup \
   lixxh/lime:latest
 ```
 
@@ -172,7 +165,7 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 打开 `http://<服务器IP>:886` 就是媒体界面，用首次启动自动创建的账号登录；
 运维面板在 `http://<服务器IP>:886/web/`。
 
-> 首次启动会自动扫描 `LIME_LIBRARIES` 指定的目录。扫描大库时建议设置
+> 首次启动会自动扫描建好的媒体库。扫描大库时建议设置
 > `LIME_SCAN_ON_START=false`，启动后在面板里手动触发。
 
 ## 客户端兼容
@@ -286,7 +279,8 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 - 新增库只扫描这个库，不会全量重扫
 - 删除库会级联删除库内条目和播放记录，面板会二次确认
 - 库封面自动生成，见下节；还没刮削时生成渐变 + LiMe logo 封面，刮出真实海报后自动替换
-- 首次启动时用 `LIME_LIBRARIES` 建库；之后以数据库为准，环境变量不会覆盖面板里的改名/删除
+- 首次启动时按 `/strm` 一级子目录自动建库（也可用 `LIME_LIBRARIES` 显式指定）；
+  之后以数据库为准，环境变量不会覆盖面板里的改名/删除
 
 ### 库封面
 
@@ -488,8 +482,8 @@ GET /web/api/stalls?days=7&limit=200
 | `LIME_BACKUP_KEEP` | 数据库备份保留份数（1-30） | `3` |
 | `LIME_GEOIP_DIR` | ip2region 数据目录（`ip2region_v4.xdb` / `_v6.xdb`），留空用 `<数据目录>/geoip` | 空 |
 | `LIME_MAX_ITEMS` | 单次列表查询最大返回条数，防大库一次性返回；客户端传 `EnableTotalRecordCount=false` 时跳过 COUNT | `20000` |
-| `LIME_LIBRARIES` | 首次启动时的媒体库种子配置，见下 | 自动探测 `/strm` |
-| `LIME_LIBRARY_ROOTS` | 面板里新建库允许的容器内根路径 | `/strm` |
+| `LIME_LIBRARIES` | 首次启动时的媒体库种子配置，见下 | 自动按 `/strm`、`/media` 一级子目录建库 |
+| `LIME_LIBRARY_ROOTS` | 面板里新建库允许的容器内根路径 | 自动：已建库路径 + 存在的 `/strm`、`/media` |
 | `LIME_SCAN_ON_START` | 启动时是否全量扫描 | `true` |
 | `LIME_SCAN_INTERVAL` | 定时重扫间隔，如 `6h`；留空关闭 | 空 |
 | `LIME_SCAN_DAILY_AT` | 每天固定时间做增量扫描，格式 `HH:MM`；留空关闭 | 空 |

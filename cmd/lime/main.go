@@ -24,11 +24,12 @@ import (
 )
 
 // autoDetectLibraries 在没配 LIME_LIBRARIES 时按目录结构自动建库：
-// 根目录下的一级子目录视为分类，目录名用于推断类型。若识别不出任何
-// 分类名，就把根目录本身注册成一个混合库。
+// 根目录下的一级子目录视为分类，目录名用于推断类型。若识别出的分类名
+// 不到一半（含一个都认不出的情况），说明这一层是标题目录而不是分类，
+// 把根目录本身注册成一个混合库，避免每部片建一个库。
 func autoDetectLibraries(roots []string) []config.LibrarySpec {
 	if len(roots) == 0 {
-		for _, d := range []string{"/media", "/strm"} {
+		for _, d := range []string{"/strm", "/media", "./strm"} {
 			if st, err := os.Stat(d); err == nil && st.IsDir() {
 				roots = append(roots, d)
 			}
@@ -48,7 +49,7 @@ func autoDetectLibraries(roots []string) []config.LibrarySpec {
 			}
 		}
 		if len(names) == 0 {
-			out = append(out, config.LibrarySpec{Name: filepath.Base(root), Path: root, Kind: "mixed"})
+			out = append(out, config.LibrarySpec{Name: mediaLibraryName(root), Path: root, Kind: "mixed"})
 			continue
 		}
 
@@ -65,14 +66,26 @@ func autoDetectLibraries(roots []string) []config.LibrarySpec {
 				Kind: kind,
 			})
 		}
-		// 一个都认不出来，说明根目录本身就是单个媒体库。
-		if recognized == 0 {
-			out = append(out, config.LibrarySpec{Name: filepath.Base(root), Path: root, Kind: "mixed"})
+		// 分类名识别不过半，说明根目录本身就是单个媒体库；
+		// 否则只有个别标题碰巧带「电影/剧/动漫」就会把每个标题建成一个库。
+		if recognized*2 < len(names) {
+			out = append(out, config.LibrarySpec{Name: mediaLibraryName(root), Path: root, Kind: "mixed"})
 			continue
 		}
 		out = append(out, specs...)
 	}
 	return out
+}
+
+// mediaLibraryName 给「根目录本身就是库」的情况取可读名字：
+// 容器内挂载点固定叫 /strm、/media，直接用会显示成 strm / media。
+func mediaLibraryName(root string) string {
+	base := filepath.Base(filepath.Clean(root))
+	switch base {
+	case "strm", "media":
+		return "媒体库"
+	}
+	return base
 }
 
 // inferLibraryKind 按目录名猜库类型；猜不出来的留给用户配置

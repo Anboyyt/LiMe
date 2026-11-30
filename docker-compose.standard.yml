@@ -6,6 +6,8 @@
 #   1. LIME_ADMIN_PASSWORD —— 初始管理员密码
 #   2. volumes 里的 STRM 目录
 #
+# 媒体目录挂到容器内 /strm，和所有默认值对齐：自动建库、面板新建库的
+# 根路径都认它，不需要再写 LIME_LIBRARIES / LIME_LIBRARY_ROOTS。
 # 其他都有默认值，按需再往下加（见文件末尾）。
 # 可选密钥（TMDB Key、代理等）放同目录 .env，参考 .env.example。
 
@@ -32,14 +34,13 @@ services:
       LIME_ADMIN_USER: "admin"
       LIME_ADMIN_PASSWORD: "change-me"
 
-      # 媒体库：没配 LIME_LIBRARIES 时按 /media 下的一级子目录自动建库，
-      # 并按目录名猜类型：
+      # 媒体库：不配就按 /strm 下的一级子目录自动建库并猜类型：
       #   电影 / 演唱会 → movies
       #   剧集 / 动漫 / 综艺 / 纪录片 / 儿童 → tvshows
-      #   其余 → mixed
+      #   一级目录识别不出分类（标题目录）→ 整个根目录一个 mixed 库
       # 想手动指定就取消下面这行的注释，格式 "名称|路径|类型"，
       # 多个库用英文分号分隔：
-      # LIME_LIBRARIES: "电影|/media/电影|movies;剧集|/media/剧集|tvshows"
+      # LIME_LIBRARIES: "电影|/strm/电影|movies;剧集|/strm/剧集|tvshows"
 
       # 启动时是否全量扫描。大库（十万级 STRM）建议 false，
       # 首次启动后在面板里手动扫描；小库可以改成 true
@@ -61,7 +62,7 @@ services:
       # SQLite 数据库、海报/Logo 缓存、备份
       - ./data:/data
       # ← 改成你的 STRM 目录；只读即可
-      - /path/to/your/strm:/media:ro
+      - /path/to/your/strm:/strm:ro
 
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:886/health"]
@@ -92,6 +93,10 @@ services:
 #   注意：LIME_INTERNAL_URL 非空会把 PlaybackInfo 的 Path / DirectStreamUrl
 #   改成这个内网地址，外网客户端会拿到不可达地址；能用上面的
 #   RESOLVE_REDIRECT + PLAYBACK_DIRECT_URL 组合就不要开它。
+#
+# 媒体目录想挂到别的路径（例如 /media）时，必须同时告诉 LiMe
+# 允许的根路径，否则面板会报「路径不存在或容器未挂载」：
+#   LIME_LIBRARY_ROOTS: "/media"
 #
 # 其余默认值：
 #   LIME_DATA_DIR=/data  LIME_ADMIN_USER=admin  LIME_SERVER_NAME=LiMe

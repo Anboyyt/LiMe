@@ -2,11 +2,19 @@
 #
 # 用法：
 #   1. 保存为 docker-compose.yml
-#   2. 把 /path/to/your/strm 改成你的 PanSave STRM 目录
-#   3. docker compose up -d
+#   2. 改 LIME_ADMIN_PASSWORD
+#   3. 把 /path/to/your/strm 改成你的 PanSave STRM 目录
+#   4. docker compose up -d
 #
 # 媒体界面：http://<服务器IP>:886
 # 运维面板：http://<服务器IP>:886/web/ （仅管理员）
+#
+# 媒体目录请挂到容器内 /strm：
+#   这是 LiMe 的默认路径，挂这里所有默认值都对齐，不用再写
+#   LIME_LIBRARIES / LIME_LIBRARY_ROOTS。
+#   启动后按 /strm 下的一级子目录（电影/剧集/动漫…）自动建库并推断类型；
+#   一级目录是标题目录时自动合并成一个「媒体库」。
+#   注意：宿主机路径不存在时 Docker 会静默建空目录，扫完 0 条也不报错。
 
 services:
   lime:
@@ -21,20 +29,10 @@ services:
       # 首次启动创建的管理员，登录后请改密码
       LIME_ADMIN_USER: "admin"
       LIME_ADMIN_PASSWORD: "change-me"
-      # 媒体库：名称|容器内路径|类型，多个库用分号分隔
-      LIME_LIBRARIES: "电影|/media/电影|movies;剧集|/media/剧集|tvshows"
-      # 面板里新建库允许的根路径
-      LIME_LIBRARY_ROOTS: "/media"
-      # 起播加速默认 auto，不用写：
-      #   LIME_RESOLVE_REDIRECT 与 LIME_PLAYBACK_DIRECT_URL 都支持 auto/true/false
-      #   auto 会尝试服务端跟掉 PanSave 一跳，失败/超时自动回退原 302
-      # 需要强制严格解析或完全关闭时再取消注释改成 true/false
-      # LIME_RESOLVE_REDIRECT: "auto"
-      # LIME_PLAYBACK_DIRECT_URL: "auto"
-      # 数据库每日备份输出目录，默认写到 /data；放到独立挂载点更安全
-      LIME_BACKUP_DIR: "/backup"
+      # 自动建库不合适时再手动指定，分号分隔，类型 movies / tvshows / mixed：
+      # LIME_LIBRARIES: "电影|/strm/电影|movies;剧集|/strm/剧集|tvshows"
 
     volumes:
       - ./data:/data
-      - ./backup:/backup
-      - /path/to/your/strm:/media:ro
+      # ← 改成你的 PanSave STRM 目录；只读即可
+      - /path/to/your/strm:/strm:ro
