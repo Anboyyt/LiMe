@@ -75,6 +75,19 @@ func TestPersonsScopedByUserId(t *testing.T) {
 		t.Fatalf("admin unscoped = %+v", res.Items)
 	}
 
+	// 管理员 Key + userId 查 Views 也要按目标用户的库权限收缩。
+	rr = get("/Users/"+viewer.ID+"/Views?userId="+viewer.ID, adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("views status = %d", rr.Code)
+	}
+	var views struct {
+		Items []struct{ Name string } `json:"Items"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &views)
+	if len(views.Items) != 1 || views.Items[0].Name != "A" {
+		t.Fatalf("scoped views = %+v", views.Items)
+	}
+
 	// 普通用户指定别人：403。
 	rr = get("/Persons?userId="+admin.ID, viewerTok)
 	if rr.Code != http.StatusForbidden {

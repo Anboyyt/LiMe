@@ -1235,7 +1235,11 @@ func subtitleRank(m dto.MediaStreamDto) int {
 }
 
 func (h *Handler) userViews(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.requireUser(w, r)
+	caller, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	user, ok := h.actingUser(w, r, caller)
 	if !ok {
 		return
 	}
@@ -1261,7 +1265,11 @@ func (h *Handler) userViews(w http.ResponseWriter, r *http.Request) {
 // userViewGroupingOptions 是 Jellyfin 新客户端（Infuse 8.x）连接时探测的
 // 库分组选项。LiMe 不用服务端分组，返回空数组即可，但必须是 200/[] 而不是 404。
 func (h *Handler) userViewGroupingOptions(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.requireUser(w, r)
+	caller, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	user, ok := h.actingUser(w, r, caller)
 	if !ok {
 		return
 	}
