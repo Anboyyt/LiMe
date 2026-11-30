@@ -15,30 +15,45 @@ import (
 // 没有 TMDB ID 的电影按目录归并：同一目录里的多个 .strm 是同一部片的不同文件，
 // 不能因为文件名不同就各成一个条目。
 func TestMovieIdentityKeyMergesSameDir(t *testing.T) {
-	same1 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057-C.strm"), "yuj-057-c")
-	same2 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057.strm"), "yuj-057")
+	same1 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057-C.strm"), "yuj-057-c", 2)
+	same2 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057.strm"), "yuj-057", 2)
 	if same1 != same2 {
 		t.Fatalf("同目录应归并: %q != %q", same1, same2)
 	}
-	other := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-058", "YUJ-058.strm"), "yuj-058")
+	other := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-058", "YUJ-058.strm"), "yuj-058", 1)
 	if same1 == other {
 		t.Fatalf("不同目录不应归并: %q", same1)
 	}
 	// 有 TMDB ID 时仍以它为准，多版本目录照样合并。
-	withTmdb := movieIdentityKey(strm.Metadata{TmdbID: "123"}, filepath.Join("电影", "A (2020) {tmdb-123}", "1080p", "a.strm"), "a")
+	withTmdb := movieIdentityKey(strm.Metadata{TmdbID: "123"}, filepath.Join("电影", "A (2020) {tmdb-123}", "1080p", "a.strm"), "a", 2)
 	if withTmdb != "tmdb:123" {
 		t.Fatalf("tmdb key = %q", withTmdb)
 	}
 	// 库根目录下的孤立文件没有目录可用，退回标题#年份。
-	if got := movieIdentityKey(strm.Metadata{Year: 2020}, "x.strm", "x"); got != "x#2020" {
+	if got := movieIdentityKey(strm.Metadata{Year: 2020}, "x.strm", "x", 0); got != "x#2020" {
 		t.Fatalf("root fallback = %q", got)
+	}
+}
+
+// 扁平目录（一个目录几百部）不能按目录归并，否则整个目录塌缩成一个条目。
+func TestMovieIdentityKeyFlatDirSplits(t *testing.T) {
+	dir := filepath.Join("动漫", "2024")
+	a := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "A.strm"), "a", 120)
+	b := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "B.strm"), "b", 120)
+	if a == b {
+		t.Fatalf("扁平目录里的不同片不应归并: %q", a)
+	}
+	// 同一部的多版本（标题相同）仍然合并成一个条目。
+	same := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "A 1080p.strm"), "a", 120)
+	if a != same {
+		t.Fatalf("同标题多版本应归并: %q != %q", a, same)
 	}
 }
 
 // 同一番号被整理到不同演员目录时也要归并成一个条目、多个片源。
 func TestMovieIdentityKeyMergesSameCodeAcrossDirs(t *testing.T) {
-	a := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩伽", "SONE-266", "SONE-266.strm"), "sone-266")
-	b := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩花", "SONE-266", "SONE-266.strm"), "sone-266")
+	a := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩伽", "SONE-266", "SONE-266.strm"), "sone-266", 2)
+	b := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩花", "SONE-266", "SONE-266.strm"), "sone-266", 2)
 	if a != b || a != "code:SONE-266" {
 		t.Fatalf("same code should merge: %q vs %q", a, b)
 	}

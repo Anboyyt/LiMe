@@ -489,9 +489,13 @@ func (w *Watcher) refresh(paths []string) (int, bool) {
 }
 
 func isSTRM(path string) bool {
+	// macOS 的 ._xxx.strm 是资源分叉，不是真正的 STRM。
+	if strings.HasPrefix(filepath.Base(path), "._") {
+		return false
+	}
 	return strings.EqualFold(filepath.Ext(path), ".strm")
 }
 
 func skipDirName(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "@eaDir"
+	return strings.HasPrefix(name, ".") || name == "@eaDir" || name == "__MACOSX"
 }

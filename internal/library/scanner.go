@@ -40,6 +40,11 @@ type Scanner struct {
 	curLibrary  string
 	scanCurrent int
 	scanTotal   int
+
+	// 按目录统计 .strm 数量，用于决定电影是否按目录归并（同一部片多文件）。
+	// 扁平仓库（一个目录几百部）必须按标题归并，否则整个目录塌缩成一个条目。
+	dirMu     sync.Mutex
+	dirCounts map[string]int
 }
 
 // Status 是给运维面板看的扫描状态快照。
@@ -285,6 +290,11 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 	started := time.Now().Unix()
 
+	// 每轮全量扫描重新统计目录文件数，避免实时新增/删除后使用旧缓存。
+	s.dirMu.Lock()
+	s.dirCounts = nil
+	s.dirMu.Unlock()
+
 	// 快速模式先取已有片源的 mtime/size，遍历时据此跳过未变化文件。
 	var known map[uint64]store.SourceStub
 	if fast {
@@ -348,9 +358,13 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 				}
 				if d.IsDir() {
 					name := d.Name()
-					if path != root && (strings.HasPrefix(name, ".") || name == "@eaDir") {
+					if path != root && (strings.HasPrefix(name, ".") || name == "@eaDir" || name == "__MACOSX") {
 						return filepath.SkipDir
 					}
+					return nil
+				}
+				// macOS 压缩包会生成 ._xxx.strm 资源分叉，内容是二进制不是 STRM。
+				if strings.HasPrefix(d.Name(), "._") {
 					return nil
 				}
 				if !strings.EqualFold(filepath.Ext(path), ".strm") {
@@ -866,7 +880,8 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		}
 		movieSort := normalizeSort(title)
 		movieKey, moviePY, movieAbbr := pinyinKey(title, movieSort)
-		movieID := itemID(lib.ID, "movie", movieIdentityKey(meta, e.RelPath, movieSort))
+		movieID := itemID(lib.ID, "movie", movieIdentityKey(meta, e.RelPath, movieSort,
+			s.dirStrmCount(filepath.Dir(e.Path))))
 		item = &store.Item{
 			ID:             movieID,
 			LibraryID:      lib.ID,
@@ -1016,13 +1031,52 @@ func identityKey(meta strm.Metadata, fallback string) string {
 	return fallback
 }
 
+// maxDirMergeFiles 是「按目录归并多片源」的目录文件数上限。
+// 超过这个数量说明是扁平仓库（例如按年份平铺几百部），再按目录归并
+// 会把整个目录塌缩成一个条目。
+const maxDirMergeFiles = 3
+
+// dirStrmCount 统计目录下（不递归）的 .strm 数量，扫描期间按目录缓存。
+func (s *Scanner) dirStrmCount(absDir string) int {
+	s.dirMu.Lock()
+	if n, ok := s.dirCounts[absDir]; ok {
+		s.dirMu.Unlock()
+		return n
+	}
+	s.dirMu.Unlock()
+
+	entries, err := os.ReadDir(absDir)
+	n := 0
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || strings.HasPrefix(e.Name(), "._") {
+				continue
+			}
+			if strings.EqualFold(filepath.Ext(e.Name()), ".strm") {
+				n++
+			}
+		}
+	}
+
+	s.dirMu.Lock()
+	if s.dirCounts == nil {
+		s.dirCounts = make(map[string]int)
+	}
+	s.dirCounts[absDir] = n
+	s.dirMu.Unlock()
+	return n
+}
+
 // movieIdentityKey 决定同一部电影是否归并成一个条目（一个条目可以挂多个片源）。
 //
-// 有 TMDB ID 时以它为准；没有时按「所在目录」归并。一片一目录的结构里，同一目录
-// 常有两个 .strm——-C 后缀、cd1/cd2、中日文标题不同。早先按「标题#年份」算键，
-// 标题取自各自文件名，这些文件会各成一个条目；但它们又共用同目录的 poster.jpg，
-// 显示出来就是两张一模一样的卡片。
-func movieIdentityKey(meta strm.Metadata, relPath, fallback string) string {
+// 有 TMDB ID 时以它为准；没有时只在「小目录」里按目录归并：一片一目录的结构里，
+// 同一目录常有两个 .strm——-C 后缀、cd1/cd2、中日文标题不同。早先按「标题#年份」
+// 算键，标题取自各自文件名，这些文件会各成一个条目；但它们又共用同目录的
+// poster.jpg，显示出来就是两张一模一样的卡片。
+//
+// 反过来，扁平仓库里一个目录几百部片，按目录归并会把它们压成一个条目。
+// 所以目录里 .strm 超过 maxDirMergeFiles 时退回标题#年份。
+func movieIdentityKey(meta strm.Metadata, relPath, fallback string, dirFiles int) string {
 	if meta.TmdbID != "" {
 		return "tmdb:" + meta.TmdbID
 	}
@@ -1032,7 +1086,8 @@ func movieIdentityKey(meta strm.Metadata, relPath, fallback string) string {
 	if code := strm.Code(relPath); code != "" {
 		return "code:" + code
 	}
-	if dir := path.Dir(filepath.ToSlash(relPath)); dir != "" && dir != "." && dir != "/" {
+	if dir := path.Dir(filepath.ToSlash(relPath)); dir != "" && dir != "." && dir != "/" &&
+		dirFiles > 0 && dirFiles <= maxDirMergeFiles {
 		return "dir:" + dir
 	}
 	if meta.Year > 0 {

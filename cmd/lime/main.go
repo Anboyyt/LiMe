@@ -44,8 +44,9 @@ func autoDetectLibraries(roots []string) []config.LibrarySpec {
 		}
 		var names []string
 		for _, e := range entries {
-			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-				names = append(names, e.Name())
+			name := e.Name()
+			if e.IsDir() && !strings.HasPrefix(name, ".") && name != "__MACOSX" {
+				names = append(names, name)
 			}
 		}
 		if len(names) == 0 {

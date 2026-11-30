@@ -130,6 +130,14 @@ func TestParse(t *testing.T) {
 				ReleaseGroup: "Ocat",
 			},
 		},
+		{
+			name:  "开头厂牌标记",
+			input: "[DISCOVERY×Milky] 彼女×彼女×彼女 ～三姉妹とのドキドキ共同生活～ 第01話",
+			want: Metadata{
+				Title:   "彼女×彼女×彼女 ～三姉妹とのドキドキ共同生活～",
+				Episode: 1, IsEpisode: true,
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -216,7 +224,7 @@ func TestCodeExtraction(t *testing.T) {
 		"YUJ-057/whatever.mkv": "YUJ-057", // 文件名不是番号时看父目录
 		"The.Matrix.1999.mkv":  "",
 		"Some-Movie-1999.mkv":  "",
-		"普通电影.mp4":          "",
+		"普通电影.mp4":             "",
 	}
 	for in, want := range cases {
 		if got := Code(in); got != want {

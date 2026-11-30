@@ -39,6 +39,18 @@ func TestParsePath(t *testing.T) {
 			wantTmdb:   "136752",
 		},
 		{
+			name:     "裸年份目录",
+			rel:      "2024/某番 第01话.strm",
+			wantOK:   true,
+			wantYear: 2024,
+		},
+		{
+			name:      "年份区间目录不识别",
+			rel:       "1969-1989/file.strm",
+			wantOK:    false,
+			wantTitle: "",
+		},
+		{
 			name:      "无规整目录",
 			rel:       "杂项目录/file.strm",
 			wantOK:    false,

@@ -10,6 +10,9 @@ var (
 	reTmdbInPath   = regexp.MustCompile(`\{tmdb-(\d+)\}`)
 	reFolderParent = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*(?:\{tmdb-\d+\})?\s*$`)
 	reSeasonFolder = regexp.MustCompile(`(?i)^season\s*(\d+)`)
+	// 裸年份目录：<分类>/2024/xxx.strm。只认整段就是四位的目录，
+	// "1969-1989"、"2024年新番" 这类不参与。
+	reBareYear = regexp.MustCompile(`^(?:19|20)\d{2}$`)
 )
 
 // ParsePath 从相对路径的目录名推断标题、年份、TMDB ID、季号。
@@ -50,10 +53,20 @@ func ParsePath(relPath string) (Metadata, bool) {
 		}
 	}
 
-	if !found && m.Season == 0 {
+	// 没有 <标题 (年份)> 目录时，退一步识别裸年份目录（扁平仓库常见），
+	// 只用于补齐年份，不参与标题识别。
+	if m.Year == 0 {
+		for _, part := range parts[:len(parts)-1] {
+			if part = strings.TrimSpace(part); reBareYear.MatchString(part) {
+				m.Year = atoiSafe(part)
+			}
+		}
+	}
+
+	if !found && m.Season == 0 && m.Year == 0 {
 		return m, m.TmdbID != ""
 	}
-	return m, found || m.Season > 0
+	return m, found || m.Season > 0 || m.Year > 0
 }
 
 // TmdbID 从任意字符串中提取 {tmdb-xxx}。

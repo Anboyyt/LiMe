@@ -300,8 +300,18 @@ func atoiSafe(s string) int {
 	return v
 }
 
+// reLeadTag 匹配标题开头的发布组/厂牌标记，例如 "[DISCOVERY×Milky] "。
+var reLeadTag = regexp.MustCompile(`^(?:\[[^\]]*\]|【[^】]*】)\s*`)
+
 func cleanTitle(s string) string {
 	s = strings.NewReplacer("_", " ", ".", " ").Replace(s)
+	for {
+		t := reLeadTag.ReplaceAllString(s, "")
+		if t == s {
+			break
+		}
+		s = t
+	}
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.TrimFunc(s, func(r rune) bool {
 		return strings.ContainsRune(" [](){}《》·【】", r)
