@@ -1663,7 +1663,7 @@
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, update] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -1674,23 +1674,21 @@
       api('/web/api/scrape/failures?limit=1'),
       api('/web/api/tasks/history?limit=10'),
       ensureStats(),
-      api('/web/api/update-check').catch(() => null),
     ]);
     const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
-    const updateText = update
-      ? (update.Error
-        ? `检查失败（${update.Error}）`
-        : (update.HasUpdate ? `${update.Latest} · 有新版本` : `${update.Latest} · 已是最新`))
-      : '检查失败';
+    // 版本检查要请求 GitHub，首次打开会额外等一会；先渲染「检查中…」，
+    // 结果回来再补那一行，别把整个系统页卡住。
     const infoRows = [
       ['服务器名', info.ServerName],
       ['LiMe 版本', stats.ProductVersion || 'dev'],
-      ['最新版本', updateText],
+      ['最新版本', null],
       ['服务器 ID', info.Id],
       ['地址', info.LocalAddress],
       ['数据目录', info.ProgramDataPath],
       ['架构', info.SystemArchitecture],
-    ].map(([k, v]) => `<div><b>${k}</b><span>${esc(v || '—')}</span></div>`).join('');
+    ].map(([k, v]) => v === null
+      ? `<div><b>${k}</b><span id="latestVer">检查中…</span></div>`
+      : `<div><b>${k}</b><span>${esc(v || '—')}</span></div>`).join('');
 
     const cfgRows = Object.entries(cfg || {}).map(([k, v]) =>
       `<div><b>${esc(k)}</b><span>${esc(Array.isArray(v) ? v.join(', ') : v)}</span></div>`).join('');
@@ -2074,6 +2072,13 @@
       </div>`;
     applySystemTab();
     loadStoragePanel(true);
+    api('/web/api/update-check').then((u) => {
+      const el = $('#latestVer');
+      if (!el || !u) return;
+      el.textContent = u.Error
+        ? `检查失败（${u.Error}）`
+        : (u.HasUpdate ? `${u.Latest} · 有新版本` : `${u.Latest} · 已是最新`);
+    }).catch(() => {});
   }
 
   function storageRowsHTML(s) {
