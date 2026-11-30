@@ -85,7 +85,7 @@ services:
 docker compose up -d
 ```
 
-完整模板见 GitHub 仓库的 `docker-compose.example.yml`。
+完整模板见 GitHub 仓库的 `docker-compose.standard.yml`。
 
 ### docker run
 

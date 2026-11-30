@@ -133,8 +133,8 @@ docker compose up -d
 也可以直接下载模板：
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Anboyyt/LiMe/main/docker-compose.example.yml
-mv docker-compose.example.yml docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/Anboyyt/LiMe/main/docker-compose.standard.yml
+mv docker-compose.standard.yml docker-compose.yml
 ```
 
 ### 方式二：docker run

@@ -1,104 +1,54 @@
-# LiMe 标准部署模板
+# LiMe 标准部署
+#
+# 只需改两处：
+#   1. LIME_ADMIN_PASSWORD
+#   2. volumes 里的 STRM 路径
 #
 #   docker compose up -d
+#   媒体界面 http://<服务器IP>:886   面板 http://<服务器IP>:886/web/
 #
-# 只需要改两处：
-#   1. LIME_ADMIN_PASSWORD —— 初始管理员密码
-#   2. volumes 里的 STRM 目录
-#
-# 媒体目录挂到容器内 /strm，和所有默认值对齐：自动建库、面板新建库的
-# 根路径都认它，不需要再写 LIME_LIBRARIES / LIME_LIBRARY_ROOTS。
-# 其他都有默认值，按需再往下加（见文件末尾）。
-# 可选密钥（TMDB Key、代理等）放同目录 .env，参考 .env.example。
+# 媒体目录必须挂到容器内 /strm：
+#   建库和面板新建库的根路径都默认认它，不需要再配 LIME_LIBRARIES /
+#   LIME_LIBRARY_ROOTS。启动后按 /strm 一级子目录（电影/剧集/动漫…）
+#   自动建库；一级目录是标题目录时自动合并成一个「媒体库」。
+#   宿主机路径不存在时 Docker 会静默建空目录，扫完 0 条，部署前先 ls 确认。
 
 services:
   lime:
     image: lixxh/lime:latest
     container_name: lime
     restart: unless-stopped
-
     ports:
-      # 左边是宿主机端口，被占用时只改左边，例如 "1886:886"
+      # 左边宿主机端口，冲突时只改左边，例如 "1886:886"
       - "886:886"
-
     environment:
       TZ: Asia/Shanghai
-
-      # 客户端（Emby / Jellyfin App）里显示的服务器名
-      LIME_SERVER_NAME: "LiMe"
-
-      # 数据目录，对应下面 volumes 的 ./data
-      LIME_DATA_DIR: "/data"
-
-      # 初始管理员：只在首次启动创建，之后改密码不会被 .env 覆盖
-      LIME_ADMIN_USER: "admin"
+      # 初始管理员账号默认 admin，密码必须显式设置
       LIME_ADMIN_PASSWORD: "change-me"
-
-      # 媒体库：不配就按 /strm 下的一级子目录自动建库并猜类型：
-      #   电影 / 演唱会 → movies
-      #   剧集 / 动漫 / 综艺 / 纪录片 / 儿童 → tvshows
-      #   一级目录识别不出分类（标题目录）→ 整个根目录一个 mixed 库
-      # 想手动指定就取消下面这行的注释，格式 "名称|路径|类型"，
-      # 多个库用英文分号分隔：
-      # LIME_LIBRARIES: "电影|/strm/电影|movies;剧集|/strm/剧集|tvshows"
-
-      # 启动时是否全量扫描。大库（十万级 STRM）建议 false，
-      # 首次启动后在面板里手动扫描；小库可以改成 true
-      LIME_SCAN_ON_START: "false"
-
-      # 每天固定时间做增量扫描（HH:MM，容器时区），留空关闭
-      LIME_SCAN_DAILY_AT: "03:30"
-
-      # 监听媒体目录，PanSave 写入新 .strm 后自动入库
-      LIME_REALTIME_MONITOR: "true"
-
-      # 起播加速默认 auto：LiMe 会尝试在服务端跟掉 PanSave 一跳，并把最终
-      # CDN 地址写进 DirectStreamUrl；失败/超时自动回退原 302。
-      # 需要强制严格解析或完全关闭时再取消注释：
-      # LIME_RESOLVE_REDIRECT: "true"      # 或 false
-      # LIME_PLAYBACK_DIRECT_URL: "true"   # 或 false
-
     volumes:
-      # SQLite 数据库、海报/Logo 缓存、备份
+      # SQLite 数据库、海报缓存、备份
       - ./data:/data
-      # ← 改成你的 STRM 目录；只读即可
+      # ← 改成你的 PanSave STRM 目录；只读即可
       - /path/to/your/strm:/strm:ro
 
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:886/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 120s
-
 # ---------------------------------------------------------------------------
-# 按需追加，都不是必须的
+# 可选配置，用到了再取消注释，全部有默认值
 # ---------------------------------------------------------------------------
 #
-# 外网访问（打开 302 地址改写，否则客户端会去连内网 PanSave 地址）：
-#   LIME_REWRITE_ENABLED: "true"
-#   LIME_REWRITE_FROM: "192.168.1.100:16868"      # STRM 里的原始地址
-#   LIME_REWRITE_LOCAL: "192.168.1.100:16868"     # 局域网可访问的地址
-#   LIME_REWRITE_PUBLIC: "https://pansave.example.com"  # 外网地址
+# 大库（十万级 STRM）启动不自动全量扫，改在面板里手动触发：
+#   LIME_SCAN_ON_START: "false"
 #
-# 端口暴露到公网时，建议强制校验播放 token：
-#   LIME_STREAM_REQUIRE_AUTH: "true"
+# 每天增量扫描（HH:MM，容器时区，留空关闭）：
+#   LIME_SCAN_DAILY_AT: "03:30"
 #
-# TMDB 刮削（Key 和代理放 .env）：
-#   LIME_TMDB_API_KEY: "${LIME_TMDB_API_KEY:-}"
-#   LIME_TMDB_PROXY: "${LIME_TMDB_PROXY:-}"   # 容器内不能用 127.0.0.1
+# 数据库每日快照放到独立挂载点：
+#   LIME_BACKUP_DIR: "/backup"
+#   volumes: - /path/to/backup:/backup
 #
-# PanSave 只暴露反向代理端口、没有云盘直链时（另一种替代方案）：
-#   LIME_INTERNAL_URL: "http://192.168.1.100:886"
-#   注意：LIME_INTERNAL_URL 非空会把 PlaybackInfo 的 Path / DirectStreamUrl
-#   改成这个内网地址，外网客户端会拿到不可达地址；能用上面的
-#   RESOLVE_REDIRECT + PLAYBACK_DIRECT_URL 组合就不要开它。
+# 密钥类配置（TMDB Key、代理、TG、地址改写）放同目录 .env，整体注入：
+#   env_file:
+#     - .env
 #
-# 媒体目录想挂到别的路径（例如 /media）时，必须同时告诉 LiMe
-# 允许的根路径，否则面板会报「路径不存在或容器未挂载」：
-#   LIME_LIBRARY_ROOTS: "/media"
-#
-# 其余默认值：
-#   LIME_DATA_DIR=/data  LIME_ADMIN_USER=admin  LIME_SERVER_NAME=LiMe
-#   LIME_REALTIME_MONITOR=true  LIME_PROBE_ENABLED=true
-#   LIME_PROBE_WORKERS=2  LIME_SCRAPE_WORKERS=3  LIME_SCRAPE_RATE_MS=50
+# 外网播放两种模式见：
+#   docker-compose.pansave-direct.yml   PanSave 有公网地址
+#   docker-compose.pansave-public.yml   PanSave 只有内网/反代
