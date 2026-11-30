@@ -10,8 +10,12 @@ import (
 // Metadata 是从媒体文件名推断出的信息。
 // 解析失败不是错误：字段留空即可，不影响播放。
 type Metadata struct {
-	Title         string
-	Year          int
+	Title string
+	Year  int
+	// YearFromDir 表示年份来自裸年份目录（<分类>/2024/xxx.strm），
+	// 不是标题目录里的 (YYYY)。它只适合做展示年份，不参与剧集归并：
+	// 同一部剧的集数可能发布在不同年份的目录里。
+	YearFromDir   bool
 	Season        int
 	Episode       int
 	IsEpisode     bool

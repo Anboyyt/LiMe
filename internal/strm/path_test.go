@@ -2,6 +2,17 @@ package strm
 
 import "testing"
 
+func TestParsePathBareYearFlag(t *testing.T) {
+	m, ok := ParsePath("2024/某番 第01话.strm")
+	if !ok || m.Year != 2024 || !m.YearFromDir {
+		t.Fatalf("bare year: ok=%v year=%d fromDir=%v", ok, m.Year, m.YearFromDir)
+	}
+	m2, _ := ParsePath("某番 (2020) {tmdb-1}/Season 1/x.strm")
+	if m2.Year != 2020 || m2.YearFromDir {
+		t.Fatalf("title folder year should not be YearFromDir: %+v", m2)
+	}
+}
+
 func TestParsePath(t *testing.T) {
 	cases := []struct {
 		name       string

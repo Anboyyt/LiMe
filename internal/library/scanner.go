@@ -10,11 +10,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"lime/internal/nfo"
 	"lime/internal/pinyin"
@@ -41,10 +43,10 @@ type Scanner struct {
 	scanCurrent int
 	scanTotal   int
 
-	// 按目录统计 .strm 数量，用于决定电影是否按目录归并（同一部片多文件）。
-	// 扁平仓库（一个目录几百部）必须按标题归并，否则整个目录塌缩成一个条目。
-	dirMu     sync.Mutex
-	dirCounts map[string]int
+	// 判断目录是否「一部片一个目录」，决定电影能否按目录归并。
+	// 扁平仓库（按年份平铺）必须按标题归并，否则整个目录塌缩成一个条目。
+	dirMu       sync.Mutex
+	dirTitleDir map[string]bool
 }
 
 // Status 是给运维面板看的扫描状态快照。
@@ -290,9 +292,9 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 	started := time.Now().Unix()
 
-	// 每轮全量扫描重新统计目录文件数，避免实时新增/删除后使用旧缓存。
+	// 每轮全量扫描重新判断目录类型，避免实时新增/删除后使用旧缓存。
 	s.dirMu.Lock()
-	s.dirCounts = nil
+	s.dirTitleDir = nil
 	s.dirMu.Unlock()
 
 	// 快速模式先取已有片源的 mtime/size，遍历时据此跳过未变化文件。
@@ -640,6 +642,8 @@ func parseEntry(f fileRef) (entry, error) {
 		}
 		if pm.Year > 0 {
 			meta.Year = pm.Year
+			// 裸年份目录只做展示年份，剧集归并不使用。
+			meta.YearFromDir = pm.YearFromDir
 		}
 		if pm.TmdbID != "" {
 			meta.TmdbID = pm.TmdbID
@@ -881,7 +885,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		movieSort := normalizeSort(title)
 		movieKey, moviePY, movieAbbr := pinyinKey(title, movieSort)
 		movieID := itemID(lib.ID, "movie", movieIdentityKey(meta, e.RelPath, movieSort,
-			s.dirStrmCount(filepath.Dir(e.Path))))
+			s.dirIsSingleTitle(filepath.Dir(e.Path))))
 		item = &store.Item{
 			ID:             movieID,
 			LibraryID:      lib.ID,
@@ -1025,58 +1029,82 @@ func identityKey(meta strm.Metadata, fallback string) string {
 	if meta.TmdbID != "" {
 		return "tmdb:" + meta.TmdbID
 	}
-	if meta.Year > 0 {
+	// 裸年份目录只提供展示年份，不参与剧集归并：同一部剧的集数
+	// 可能发布在不同年份的目录里（第 1-3 话在 2001、4-6 话在 2002）。
+	if meta.Year > 0 && !meta.YearFromDir {
 		return fallback + "#" + strconv.Itoa(meta.Year)
 	}
 	return fallback
 }
 
-// maxDirMergeFiles 是「按目录归并多片源」的目录文件数上限。
-// 超过这个数量说明是扁平仓库（例如按年份平铺几百部），再按目录归并
-// 会把整个目录塌缩成一个条目。
-const maxDirMergeFiles = 3
-
-// dirStrmCount 统计目录下（不递归）的 .strm 数量，扫描期间按目录缓存。
-func (s *Scanner) dirStrmCount(absDir string) int {
+// dirIsSingleTitle 判断目录是不是「一部片一个目录」：
+// 目录名（去掉 {tmdb-xxx}、年份、标点后）出现在超过一半的 .strm 文件名里。
+// 这样 YUJ-057/、某番 (2020)/ 这类目录能按目录归并 cd1/cd2，
+// 而 1990/、1969-1989/ 这种扁平年份目录不会被当成同一部片。
+func (s *Scanner) dirIsSingleTitle(absDir string) bool {
 	s.dirMu.Lock()
-	if n, ok := s.dirCounts[absDir]; ok {
+	if v, ok := s.dirTitleDir[absDir]; ok {
 		s.dirMu.Unlock()
-		return n
+		return v
 	}
 	s.dirMu.Unlock()
 
-	entries, err := os.ReadDir(absDir)
-	n := 0
-	if err == nil {
-		for _, e := range entries {
-			if e.IsDir() || strings.HasPrefix(e.Name(), "._") {
-				continue
+	dirNorm := plainName(filepath.Base(absDir))
+	single := false
+	if len(dirNorm) >= 2 {
+		if entries, err := os.ReadDir(absDir); err == nil {
+			total, matched := 0, 0
+			for _, e := range entries {
+				if e.IsDir() || strings.HasPrefix(e.Name(), "._") {
+					continue
+				}
+				if !strings.EqualFold(filepath.Ext(e.Name()), ".strm") {
+					continue
+				}
+				total++
+				stem := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+				if strings.Contains(plainName(stem), dirNorm) {
+					matched++
+				}
 			}
-			if strings.EqualFold(filepath.Ext(e.Name()), ".strm") {
-				n++
-			}
+			single = total > 0 && matched*2 >= total
 		}
 	}
 
 	s.dirMu.Lock()
-	if s.dirCounts == nil {
-		s.dirCounts = make(map[string]int)
+	if s.dirTitleDir == nil {
+		s.dirTitleDir = make(map[string]bool)
 	}
-	s.dirCounts[absDir] = n
+	s.dirTitleDir[absDir] = single
 	s.dirMu.Unlock()
-	return n
+	return single
+}
+
+// reTmdbTag 用于比较前去掉目录名里的 {tmdb-xxx}。
+var reTmdbTag = regexp.MustCompile(`\{tmdb-\d+\}`)
+
+// plainName 只保留字母（含中日文），用于比较目录名和文件名。
+func plainName(s string) string {
+	s = strings.ToLower(reTmdbTag.ReplaceAllString(s, ""))
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // movieIdentityKey 决定同一部电影是否归并成一个条目（一个条目可以挂多个片源）。
 //
-// 有 TMDB ID 时以它为准；没有时只在「小目录」里按目录归并：一片一目录的结构里，
+// 有 TMDB ID 时以它为准；没有时只在「片目录」里按目录归并：一片一目录的结构里，
 // 同一目录常有两个 .strm——-C 后缀、cd1/cd2、中日文标题不同。早先按「标题#年份」
 // 算键，标题取自各自文件名，这些文件会各成一个条目；但它们又共用同目录的
 // poster.jpg，显示出来就是两张一模一样的卡片。
 //
-// 反过来，扁平仓库里一个目录几百部片，按目录归并会把它们压成一个条目。
-// 所以目录里 .strm 超过 maxDirMergeFiles 时退回标题#年份。
-func movieIdentityKey(meta strm.Metadata, relPath, fallback string, dirFiles int) string {
+// 反过来，扁平的年份目录里一个目录几百部片，按目录归并会把它们压成一个条目。
+// 只有 dirIsSingleTitle 判定为片目录时才按目录归并，否则退回标题#年份。
+func movieIdentityKey(meta strm.Metadata, relPath, fallback string, singleTitleDir bool) string {
 	if meta.TmdbID != "" {
 		return "tmdb:" + meta.TmdbID
 	}
@@ -1086,8 +1114,7 @@ func movieIdentityKey(meta strm.Metadata, relPath, fallback string, dirFiles int
 	if code := strm.Code(relPath); code != "" {
 		return "code:" + code
 	}
-	if dir := path.Dir(filepath.ToSlash(relPath)); dir != "" && dir != "." && dir != "/" &&
-		dirFiles > 0 && dirFiles <= maxDirMergeFiles {
+	if dir := path.Dir(filepath.ToSlash(relPath)); dir != "" && dir != "." && dir != "/" && singleTitleDir {
 		return "dir:" + dir
 	}
 	if meta.Year > 0 {

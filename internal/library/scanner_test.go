@@ -15,22 +15,22 @@ import (
 // 没有 TMDB ID 的电影按目录归并：同一目录里的多个 .strm 是同一部片的不同文件，
 // 不能因为文件名不同就各成一个条目。
 func TestMovieIdentityKeyMergesSameDir(t *testing.T) {
-	same1 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057-C.strm"), "yuj-057-c", 2)
-	same2 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057.strm"), "yuj-057", 2)
+	same1 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057-C.strm"), "yuj-057-c", true)
+	same2 := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-057", "YUJ-057.strm"), "yuj-057", true)
 	if same1 != same2 {
 		t.Fatalf("同目录应归并: %q != %q", same1, same2)
 	}
-	other := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-058", "YUJ-058.strm"), "yuj-058", 1)
+	other := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "演员", "YUJ-058", "YUJ-058.strm"), "yuj-058", true)
 	if same1 == other {
 		t.Fatalf("不同目录不应归并: %q", same1)
 	}
 	// 有 TMDB ID 时仍以它为准，多版本目录照样合并。
-	withTmdb := movieIdentityKey(strm.Metadata{TmdbID: "123"}, filepath.Join("电影", "A (2020) {tmdb-123}", "1080p", "a.strm"), "a", 2)
+	withTmdb := movieIdentityKey(strm.Metadata{TmdbID: "123"}, filepath.Join("电影", "A (2020) {tmdb-123}", "1080p", "a.strm"), "a", true)
 	if withTmdb != "tmdb:123" {
 		t.Fatalf("tmdb key = %q", withTmdb)
 	}
 	// 库根目录下的孤立文件没有目录可用，退回标题#年份。
-	if got := movieIdentityKey(strm.Metadata{Year: 2020}, "x.strm", "x", 0); got != "x#2020" {
+	if got := movieIdentityKey(strm.Metadata{Year: 2020}, "x.strm", "x", false); got != "x#2020" {
 		t.Fatalf("root fallback = %q", got)
 	}
 }
@@ -38,22 +38,44 @@ func TestMovieIdentityKeyMergesSameDir(t *testing.T) {
 // 扁平目录（一个目录几百部）不能按目录归并，否则整个目录塌缩成一个条目。
 func TestMovieIdentityKeyFlatDirSplits(t *testing.T) {
 	dir := filepath.Join("动漫", "2024")
-	a := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "A.strm"), "a", 120)
-	b := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "B.strm"), "b", 120)
+	a := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "A.strm"), "a", false)
+	b := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "B.strm"), "b", false)
 	if a == b {
 		t.Fatalf("扁平目录里的不同片不应归并: %q", a)
 	}
 	// 同一部的多版本（标题相同）仍然合并成一个条目。
-	same := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "A 1080p.strm"), "a", 120)
+	same := movieIdentityKey(strm.Metadata{Year: 2024}, filepath.Join(dir, "A 1080p.strm"), "a", false)
 	if a != same {
 		t.Fatalf("同标题多版本应归并: %q != %q", a, same)
 	}
 }
 
+// 小目录（只有 3 个文件）但目录名不是标题时，同样不能按目录归并。
+func TestMovieIdentityKeySmallFlatDirSplits(t *testing.T) {
+	dir := filepath.Join("动漫", "1969-1989")
+	a := movieIdentityKey(strm.Metadata{}, filepath.Join(dir, "第1部.strm"), "第1部", false)
+	b := movieIdentityKey(strm.Metadata{}, filepath.Join(dir, "第2部.strm"), "第2部", false)
+	if a == b {
+		t.Fatalf("小扁平目录里的不同片不应归并: %q", a)
+	}
+}
+
+// 裸年份目录只提供展示年份，同一部剧跨年份目录的集数仍归成一个剧。
+func TestIdentityKeyIgnoresBareDirYear(t *testing.T) {
+	a := identityKey(strm.Metadata{Year: 2001, YearFromDir: true}, "某剧")
+	b := identityKey(strm.Metadata{Year: 2002, YearFromDir: true}, "某剧")
+	if a != b {
+		t.Fatalf("裸年份不应拆分剧集: %q != %q", a, b)
+	}
+	if got := identityKey(strm.Metadata{Year: 2020}, "某剧"); got != "某剧#2020" {
+		t.Fatalf("标题目录年份仍应参与归并: %q", got)
+	}
+}
+
 // 同一番号被整理到不同演员目录时也要归并成一个条目、多个片源。
 func TestMovieIdentityKeyMergesSameCodeAcrossDirs(t *testing.T) {
-	a := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩伽", "SONE-266", "SONE-266.strm"), "sone-266", 2)
-	b := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩花", "SONE-266", "SONE-266.strm"), "sone-266", 2)
+	a := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩伽", "SONE-266", "SONE-266.strm"), "sone-266", true)
+	b := movieIdentityKey(strm.Metadata{}, filepath.Join("艺术", "河北彩花", "SONE-266", "SONE-266.strm"), "sone-266", true)
 	if a != b || a != "code:SONE-266" {
 		t.Fatalf("same code should merge: %q vs %q", a, b)
 	}
@@ -151,6 +173,65 @@ func TestScanSmallLibrary(t *testing.T) {
 					sources[0].SortRank, sources[1].SortRank)
 			}
 		}
+	}
+}
+
+// 扁平年份目录：同一部剧跨年份的集数归成一个剧，同目录的不同电影各自独立。
+func TestScanFlatYearDirs(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{
+		filepath.Join("2001", "某剧 第1话.strm"),
+		filepath.Join("2001", "某剧 第2话.strm"),
+		filepath.Join("2002", "某剧 第3话.strm"),
+		filepath.Join("2002", "某剧 第4话.strm"),
+	} {
+		writeStrm(t, filepath.Join(root, f),
+			"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=x.mp4")
+	}
+	writeStrm(t, filepath.Join(root, "1990", "甲作品.strm"),
+		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=2&size=10&file_name=a.mp4")
+	writeStrm(t, filepath.Join(root, "1990", "乙作品.strm"),
+		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=3&size=10&file_name=b.mp4")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "mixed"); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, _ := db.ListLibraries()
+	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	series, episodes, movies := 0, 0, 0
+	for _, it := range items {
+		switch it.Type {
+		case store.TypeSeries:
+			series++
+		case store.TypeEpisode:
+			episodes++
+		case store.TypeMovie:
+			movies++
+		}
+	}
+	if series != 1 || episodes != 4 || movies != 2 {
+		t.Logf("items total=%d", total)
+		for _, it := range items {
+			t.Logf("item: type=%s name=%s", it.Type, it.Name)
+		}
+		t.Fatalf("series=%d episodes=%d movies=%d, want 1/4/2", series, episodes, movies)
 	}
 }
 

@@ -54,11 +54,13 @@ func ParsePath(relPath string) (Metadata, bool) {
 	}
 
 	// 没有 <标题 (年份)> 目录时，退一步识别裸年份目录（扁平仓库常见），
-	// 只用于补齐年份，不参与标题识别。
+	// 只用于补齐展示年份。标记 YearFromDir，剧集归并不使用它——
+	// 同一部剧的集数可能发布在不同年份的目录里。
 	if m.Year == 0 {
 		for _, part := range parts[:len(parts)-1] {
 			if part = strings.TrimSpace(part); reBareYear.MatchString(part) {
 				m.Year = atoiSafe(part)
+				m.YearFromDir = true
 			}
 		}
 	}
