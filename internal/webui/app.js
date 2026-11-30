@@ -1609,12 +1609,17 @@
         <td>${esc(h.ItemName || '—')}<div class="muted" style="font-size:11px">${esc(h.ItemType || '')}</div></td>
         <td>${esc(label[h.Event] || h.Event)}</td>
         <td>${h.PositionTicks ? fmtTicks(h.PositionTicks) : '—'}</td>
-      </tr>`).join('') || '<tr><td colspan="6" class="muted">最近一周没有播放记录</td></tr>';
+        <td style="white-space:nowrap"><button data-action="delete-history" data-id="${h.Id}">删除</button></td>
+      </tr>`).join('') || '<tr><td colspan="7" class="muted">最近一周没有播放记录</td></tr>';
 
     $('#view').innerHTML = `<div class="panel">
       <h3>播放记录（最近 7 天，最多 300 条）</h3>
+      <div class="row" style="margin-bottom:10px">
+        <button class="danger" data-action="clear-history" ${list && list.length ? '' : 'disabled'}>清空全部</button>
+        <span class="muted">只删除记录，不影响观看进度和已看状态</span>
+      </div>
       <table>
-        <thead><tr><th>时间</th><th>用户</th><th>设备</th><th>条目</th><th>事件</th><th>进度</th></tr></thead>
+        <thead><tr><th>时间</th><th>用户</th><th>设备</th><th>条目</th><th>事件</th><th>进度</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
@@ -2832,6 +2837,19 @@
         toast('API Key 已删除');
         await route();
         break;
+      case 'delete-history': {
+        await api('/web/api/playback-history/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+        toast('记录已删除');
+        await route();
+        break;
+      }
+      case 'clear-history': {
+        if (!confirm('清空全部播放记录？只删除记录，不影响观看进度和已看状态。')) break;
+        await api('/web/api/playback-history?all=1&confirm=1', { method: 'DELETE' });
+        toast('播放记录已清空');
+        await route();
+        break;
+      }
       case 'copy-key':
         await copyText(el.dataset.key);
         break;

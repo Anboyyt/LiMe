@@ -105,6 +105,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/scrape", h.webScrape)
 	mux.HandleFunc("POST /web/api/scrape", h.webScrape)
 	mux.HandleFunc("GET /web/api/playback-history", h.webPlaybackHistory)
+	mux.HandleFunc("DELETE /web/api/playback-history", h.webPlaybackHistoryDelete)
+	mux.HandleFunc("DELETE /web/api/playback-history/{id}", h.webPlaybackHistoryDelete)
 	mux.HandleFunc("GET /web/api/stalls", h.webStalls)
 	mux.HandleFunc("POST /web/api/notify/test", h.webNotifyTest)
 	mux.HandleFunc("POST /web/api/notify/ingest-test", h.webIngestNotifyTest)

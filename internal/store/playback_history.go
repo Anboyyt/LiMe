@@ -87,6 +87,32 @@ LIMIT ?`, cutoff, limit)
 	return out, rows.Err()
 }
 
+// DeletePlaybackHistory 删除一条播放记录。只删事件流水，
+// 不动 playstates 里的播放进度 / 已看 / 收藏。
+func (d *DB) DeletePlaybackHistory(id int64) error {
+	res, err := d.Exec(`DELETE FROM playback_history WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClearPlaybackHistory 清空全部播放记录，返回删除条数。
+func (d *DB) ClearPlaybackHistory() (int64, error) {
+	res, err := d.Exec(`DELETE FROM playback_history`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // PlaybackSessionPaused 返回某个播放会话上一次的暂停状态。
 func (d *DB) PlaybackSessionPaused(id string) (paused bool, found bool, err error) {
 	var v int

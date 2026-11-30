@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.7** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.8** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -847,10 +847,11 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.7**。
+当前版本 **v1.9.8**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.8 | 播放记录可删除：面板每行「删除」、顶部「清空全部」（二次确认），只删记录不动观看进度；新增 `DELETE /web/api/playback-history/{id}` 与 `?all=1&confirm=1` |
 | v1.9.7 | 系统页首次打开不再等版本检查（GitHub 请求改为渲染后异步补）；导航分组「其他」改名「管理」 |
 | v1.9.6 | 演员搜索兜底改为默认开启（爆米花 / Filmly 搜演员名直接出作品）；面板「搜索」开关仍可关闭 |
 | v1.9.5 | 详情接口固定返回 `People`（Hills 详情页不传 `Fields=People` 导致演员为空）；`Fields` 支持多个同名参数合并；请求日志记录 `Fields` |
