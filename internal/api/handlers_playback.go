@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -132,6 +134,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// MediaPathStrm 生效时（走 PanSave 反代）不能给 CDN 直链：客户端拿到
 	// 直链就绕开了反代，副本分配不生效。这里必须保持反代地址。
 	if h.playbackDirect.Load() && h.resolveRedirect.Load() && len(out) > 0 && !h.mediaPathStrm(r) &&
+		preferred.Cloud != "local" &&
 		!usesRelativeStreamURL(r) && h.directURLClientAllowed(r.UserAgent()) {
 		final, err := h.resolveURL(r.Context(), preferred.URL, r.UserAgent(), autoResolveTimeout)
 		if err != nil {
@@ -146,7 +149,8 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 代理播放器（Yamby）起播前会反复读文件头/尾，这里提前预取到本地。
-	if h.cfg.ProxyYamby && usesRelativeStreamURL(r) && h.streamCacheHeadBytes() > 0 {
+	// 本地视频不需要预取，直接读磁盘。
+	if h.cfg.ProxyYamby && preferred.Cloud != "local" && usesRelativeStreamURL(r) && h.streamCacheHeadBytes() > 0 {
 		h.warmStreamCache(r, preferred, h.streamLocation(r, preferred.URL))
 	}
 
@@ -261,6 +265,10 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 	h.refreshSourceFromSTRM(src)
 	if strings.TrimSpace(src.URL) == "" {
 		writeError(w, http.StatusNotFound, "empty media url")
+		return
+	}
+	if src.Cloud == "local" {
+		h.serveLocalMedia(w, r, src.URL)
 		return
 	}
 
@@ -501,8 +509,57 @@ func resolveRedirect(ctx context.Context, raw, userAgent string) (string, error)
 // 漏掉这次写入，数据库里会留下旧地址。长剧（航海王这类）被批量重生成时
 // 会出现几百集旧 pickcode，客户端就随机播不了。播放时顺手校验并更新，
 // 保证用的是当前文件里的地址。
+// serveLocalMedia 直接读本地视频文件，交给 http.ServeContent 处理 Range。
+// 不转码、不缓存，路径必须落在已注册的媒体库目录内，防止越权读文件。
+func (h *Handler) serveLocalMedia(w http.ResponseWriter, r *http.Request, path string) {
+	if !filepath.IsAbs(path) {
+		writeError(w, http.StatusNotFound, "media source not found")
+		return
+	}
+	path = filepath.Clean(path)
+	libs, err := h.db.ListLibraries()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	allowed := false
+	for _, lib := range libs {
+		for _, root := range libraryLocations(lib) {
+			root = filepath.Clean(root)
+			if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+				allowed = true
+				break
+			}
+		}
+		if allowed {
+			break
+		}
+	}
+	if !allowed {
+		writeError(w, http.StatusNotFound, "media source not found")
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		writeError(w, http.StatusNotFound, "media source not found")
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "media source not found")
+		return
+	}
+	defer f.Close()
+	if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, filepath.Base(path), st.ModTime(), f)
+}
+
 func (h *Handler) refreshSourceFromSTRM(src *store.MediaSource) {
-	if src == nil || src.StrmPath == "" {
+	if src == nil || src.StrmPath == "" || src.Cloud == "local" {
 		return
 	}
 	info, err := strm.ParseFile(src.StrmPath)

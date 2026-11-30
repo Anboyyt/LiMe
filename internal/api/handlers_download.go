@@ -66,6 +66,11 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", attachmentHeader(name))
 	w.Header().Set("Cache-Control", "no-store")
 
+	if src.Cloud == "local" {
+		h.serveLocalMedia(w, r, src.URL)
+		return
+	}
+
 	location := h.streamLocation(r, src.URL)
 
 	// 下载器不跟 302 时用中转；正常情况仍让客户端直连 CDN。

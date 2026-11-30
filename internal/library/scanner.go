@@ -27,6 +27,19 @@ import (
 // batchSize 是一批写入的条目数。46 万个 STRM 必须合并事务，否则会慢到不可用。
 const batchSize = 500
 
+// localVideoExts 是本地视频文件扩展名。LiMe 的主体是 STRM，但 AV 库这类
+// 本地视频（mdc 整理的 mp4）也需要入库：扫描时和 .strm 同等对待，
+// 播放由 /Videos/{id}/stream 直接读文件（不转码）。
+var localVideoExts = map[string]bool{
+	".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true,
+	".flv": true, ".ts": true, ".m2ts": true, ".mpg": true, ".mpeg": true,
+	".m4v": true, ".webm": true, ".rmvb": true, ".rm": true,
+}
+
+func isLocalVideo(path string) bool {
+	return localVideoExts[strings.ToLower(filepath.Ext(path))]
+}
+
 type Scanner struct {
 	db      *store.DB
 	log     *slog.Logger
@@ -369,7 +382,7 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 				if strings.HasPrefix(d.Name(), "._") {
 					return nil
 				}
-				if !strings.EqualFold(filepath.Ext(path), ".strm") {
+				if !strings.EqualFold(filepath.Ext(path), ".strm") && !isLocalVideo(path) {
 					return nil
 				}
 				rel, relErr := filepath.Rel(root, path)
@@ -617,9 +630,22 @@ func (s *Scanner) pruneStaleItems(lib *store.Library, since int64) {
 }
 
 func parseEntry(f fileRef) (entry, error) {
-	info, err := strm.ParseFile(f.Path)
-	if err != nil {
-		return entry{}, err
+	var info *strm.Info
+	if isLocalVideo(f.Path) {
+		// 本地视频没有 STRM 内容：URL 存绝对路径，Cloud=local 让播放/探测
+		// 走本地文件分支，而不是 302。
+		info = &strm.Info{
+			RawURL:   filepath.ToSlash(f.Path),
+			Cloud:    "local",
+			FileName: filepath.Base(f.Path),
+			Size:     f.Size,
+		}
+	} else {
+		var err error
+		info, err = strm.ParseFile(f.Path)
+		if err != nil {
+			return entry{}, err
+		}
 	}
 
 	// 同时解析 .strm 文件名和 URL 里的 file_name。

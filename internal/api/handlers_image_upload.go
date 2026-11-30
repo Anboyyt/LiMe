@@ -44,6 +44,15 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	if itemErr != nil {
 		l, err := h.db.GetLibrary(id)
 		if err != nil {
+			// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
+			p, perr := h.db.PersonImageByID(id)
+			if perr != nil {
+				p, perr = h.db.PersonImageByName(id)
+			}
+			if perr == nil && p != nil {
+				h.savePersonImage(w, r, user, p, imageType)
+				return
+			}
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
@@ -159,6 +168,15 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 	if itemErr != nil {
 		l, err := h.db.GetLibrary(id)
 		if err != nil {
+			// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
+			p, perr := h.db.PersonImageByID(id)
+			if perr != nil {
+				p, perr = h.db.PersonImageByName(id)
+			}
+			if perr == nil && p != nil {
+				h.savePersonImage(w, r, user, p, imageType)
+				return
+			}
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
@@ -224,6 +242,65 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 
 // readUploadedImage 兼容两种写回方式：Emby 原始的二进制 body，
 // 以及部分工具用的 multipart/form-data 文件字段。
+// uploadPersonImage 处理 /Persons/{name}/Images/Primary 的写回。
+func (h *Handler) uploadPersonImage(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	p, err := h.lookupPerson(r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "person not found")
+		return
+	}
+	h.savePersonImage(w, r, user, p, strings.ToLower(r.PathValue("imageType")))
+}
+
+// savePersonImage 把上传的头像写到 data/persons/<id>.jpg 并更新人物记录。
+// 只允许管理员：人物是全库共享数据，和 MediaBrowser 的权限模型一致。
+func (h *Handler) savePersonImage(w http.ResponseWriter, r *http.Request, user *store.User, p *store.PersonImage, imageType string) {
+	if !user.IsAdmin {
+		writeError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if imageType != "primary" {
+		writeError(w, http.StatusNotFound, "image type not supported")
+		return
+	}
+	body, err := readUploadedImage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid image body")
+		return
+	}
+	body = normalizeImageBody(body)
+	if len(body) == 0 {
+		writeError(w, http.StatusBadRequest, "empty image body")
+		return
+	}
+	dir := filepath.Join(h.cfg.DataDir, "persons")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, "save image failed")
+		return
+	}
+	dest := filepath.Join(dir, p.ID+".jpg")
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, body, 0o644); err != nil {
+		writeError(w, http.StatusInternalServerError, "save image failed")
+		return
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		writeError(w, http.StatusInternalServerError, "save image failed")
+		return
+	}
+	if err := h.db.SetPersonImage(p.ID, "uploaded:"+p.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "save person failed")
+		return
+	}
+	h.log.Info("person image uploaded", "person", p.Name)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func readUploadedImage(r *http.Request) ([]byte, error) {
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		if err := r.ParseMultipartForm(maxUploadImage); err != nil {

@@ -84,6 +84,13 @@ func (d *DB) PersonImageByName(name string) (*PersonImage, error) {
 		`SELECT id, name, image_url FROM persons WHERE name = ? COLLATE NOCASE LIMIT 1`, name))
 }
 
+// SetPersonImage 更新演员头像地址（mdc_ng 等刮削器写回本地头像时用）。
+func (d *DB) SetPersonImage(id, imageURL string) error {
+	_, err := d.Exec(`UPDATE persons SET image_url = ?, updated_at = ? WHERE id = ?`,
+		imageURL, time.Now().Unix(), id)
+	return err
+}
+
 // PersonNamesByIDs 把客户端传来的演员 ID 批量还原成名字。
 func (d *DB) PersonNamesByIDs(ids []string) (map[string]string, error) {
 	out := make(map[string]string, len(ids))

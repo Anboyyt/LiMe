@@ -116,3 +116,14 @@ func TestLoadMissing(t *testing.T) {
 		t.Fatalf("expected nil, got %+v", m)
 	}
 }
+
+// mdc 写出的 runtime 是 01:25:24，不能因为冒号格式整份 NFO 解析失败。
+func TestParseRuntimeColon(t *testing.T) {
+	for raw, want := range map[string]int{
+		"172": 172, "85 min": 85, "01:25:24": 85, "00:45:00": 45, "": 0,
+	} {
+		if got := parseRuntimeMin(raw); got != want {
+			t.Errorf("parseRuntimeMin(%q) = %d, want %d", raw, got, want)
+		}
+	}
+}

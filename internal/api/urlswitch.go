@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 )
 
@@ -169,7 +170,9 @@ func (h *Handler) hostInProxyList(host string) bool {
 func (h *Handler) sourcePath(r *http.Request, itemID, sourceID, rawURL string, playSessionID ...string) string {
 	// Yamby / 爆米花会把服务器地址和这个字段直接拼接，绝对地址会拼成
 	// /embyhttps://... 这种非法路径，对它们保持 LiMe 的相对地址。
-	if h.mediaPathStrm(r) && strings.TrimSpace(rawURL) != "" && !usesRelativeStreamURL(r) {
+	// 本地视频的 rawURL 是绝对文件路径，不能当 STRM 地址透传。
+	if h.mediaPathStrm(r) && strings.TrimSpace(rawURL) != "" &&
+		!filepath.IsAbs(rawURL) && !usesRelativeStreamURL(r) {
 		return h.streamLocation(r, rawURL)
 	}
 	return h.mediaStreamURL(r, itemID, sourceID, playSessionID...)

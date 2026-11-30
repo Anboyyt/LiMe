@@ -483,6 +483,19 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 配一个只允许 AV 库的普通用户和它的 Key，就只刮该库的演员，不会把全库
 演员都拉进来。
 
+### 本地视频库与演员头像
+
+- LiMe 除了 `.strm`，也会索引本地视频（`.mp4/.mkv/.avi/.ts` 等）；
+  播放时 `/Videos/{id}/stream` 按 Range 直接读文件，不转码
+- 本地目录里的 `.nfo`、`poster.jpg`、`fanart.jpg` 会被直接使用；
+  NFO 的 `runtime` 支持 `01:25:24` 这种 mdc 格式
+- 演员头像写回：`POST|PUT /Items/{personId}/Images/Primary` 或
+  `/Persons/{name}/Images/Primary`，头像存到 `data/persons/<id>.jpg`
+- mdc_ng 建议：Emby 地址填 LiMe，API Key 用**管理员** Key，
+  用户 ID 填只授权该 AV 库的普通用户；这样演员列表按库收窄，
+  头像写回也有权限
+- 注意：rclone 网盘挂载上扫描大库会慢，建议先按演员/分类目录分批挂库
+
 ## 本地播放器唤起
 
 媒体界面和运维面板的播放按钮可以直接拉起本机播放器，不用先复制直链：

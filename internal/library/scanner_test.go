@@ -545,3 +545,56 @@ func writeStrm(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// 本地视频（mp4 等）也要入库，片源标记 Cloud=local，URL 存绝对路径。
+func TestScanLocalVideo(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "演员", "ABC-123")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(dir, "ABC-123.mp4")
+	if err := os.WriteFile(video, []byte("not-a-real-video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nfoXML := `<?xml version="1.0" encoding="utf-8"?>
+<movie><title>测试本地片</title><actor><name>本地演员A</name></actor></movie>`
+	if err := os.WriteFile(filepath.Join(dir, "ABC-123.nfo"), []byte(nfoXML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("本地", root, "movies"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, _ := db.ListLibraries()
+	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(items) != 1 || items[0].Type != store.TypeMovie {
+		t.Fatalf("items = %d %+v", total, items)
+	}
+	if items[0].Name != "测试本地片" {
+		t.Fatalf("name = %q", items[0].Name)
+	}
+	srcs, err := db.MediaSourcesByItem(items[0].ID)
+	if err != nil || len(srcs) != 1 {
+		t.Fatalf("sources = %v, %v", srcs, err)
+	}
+	if srcs[0].Cloud != "local" || srcs[0].URL != filepath.ToSlash(video) {
+		t.Fatalf("source = %+v", srcs[0])
+	}
+}

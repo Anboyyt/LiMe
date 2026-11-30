@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -86,7 +87,7 @@ type rawNFO struct {
 	Premiered     string        `xml:"premiered"`
 	ReleaseDate   string        `xml:"releasedate"`
 	Release       string        `xml:"release"`
-	Runtime       int           `xml:"runtime"`
+	Runtime       string        `xml:"runtime"`
 	Rating        float64       `xml:"rating"`
 	MPAA          string        `xml:"mpaa"`
 	CustomRating  string        `xml:"customrating"`
@@ -106,6 +107,39 @@ type rawNFO struct {
 }
 
 // ParseFile 读取并解析一个 .nfo 文件。
+// parseRuntimeMin 解析 NFO 里的 runtime：支持 "85"、"85 min" 和 mdc 写出的
+// "01:25:24"。以前只按整数解析，遇到冒号格式会整份 NFO 解析失败。
+func parseRuntimeMin(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if strings.Contains(s, ":") {
+		var seconds int
+		for _, part := range strings.Split(s, ":") {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || n < 0 {
+				return 0
+			}
+			seconds = seconds*60 + n
+		}
+		return (seconds + 30) / 60
+	}
+	// 取开头的数字，"85 min" / "85分钟" 都按 85 处理。
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(s[:end])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 func ParseFile(path string) (*Metadata, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -137,7 +171,7 @@ func Parse(data []byte) (*Metadata, error) {
 		Tagline:       strings.TrimSpace(raw.Tagline),
 		Year:          raw.Year,
 		Premiered:     firstNonEmpty(raw.Premiered, raw.ReleaseDate, raw.Release),
-		RuntimeMin:    raw.Runtime,
+		RuntimeMin:    parseRuntimeMin(raw.Runtime),
 		Rating:        raw.Rating,
 		OfficialRate:  firstNonEmpty(raw.MPAA, raw.CustomRating),
 		Poster:        strings.TrimSpace(raw.Poster),

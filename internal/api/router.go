@@ -213,6 +213,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Persons/{name}", h.personByName)
 	mux.HandleFunc("GET /Persons/{name}/Images/{imageType}", h.personImage)
 	mux.HandleFunc("GET /Persons/{name}/Images/{imageType}/{rest...}", h.personImage)
+	mux.HandleFunc("POST /Persons/{name}/Images/{imageType}", h.uploadPersonImage)
+	mux.HandleFunc("PUT /Persons/{name}/Images/{imageType}", h.uploadPersonImage)
 	// Emby 客户端的演员接口叫 /People（VidHub、SenPlayer 搜演员会打这里，
 	// /emby/People 由前缀剥离后落到同一条路由）。
 	mux.HandleFunc("GET /People", h.persons)
