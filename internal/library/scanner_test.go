@@ -598,3 +598,60 @@ func TestScanLocalVideo(t *testing.T) {
 		t.Fatalf("source = %+v", srcs[0])
 	}
 }
+
+// AV 库常用软链接整理；WalkDir 默认不跟目录软链接，导致大量文件扫不到。
+func TestScanFollowsSymlinkedDirs(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real", "ABC-123")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "ABC-123.mp4"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scan := func(root string) int {
+		db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := db.Migrate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.UpsertLibrary("链接库", root, "movies"); err != nil {
+			t.Fatal(err)
+		}
+		sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+		if _, err := sc.ScanAll(); err != nil {
+			t.Fatal(err)
+		}
+		libs, _ := db.ListLibraries()
+		_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return total
+	}
+
+	// 库里的子目录是软链接
+	root := filepath.Join(base, "lib")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "real"), filepath.Join(root, "linked")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if got := scan(root); got != 1 {
+		t.Fatalf("symlinked subdir items = %d, want 1", got)
+	}
+
+	// 库根本身是软链接
+	rootLink := filepath.Join(base, "lib-link")
+	if err := os.Symlink(root, rootLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if got := scan(rootLink); got != 1 {
+		t.Fatalf("symlinked root items = %d, want 1", got)
+	}
+}

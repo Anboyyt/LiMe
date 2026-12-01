@@ -32,8 +32,9 @@ const batchSize = 500
 // 播放由 /Videos/{id}/stream 直接读文件（不转码）。
 var localVideoExts = map[string]bool{
 	".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true,
-	".flv": true, ".ts": true, ".m2ts": true, ".mpg": true, ".mpeg": true,
-	".m4v": true, ".webm": true, ".rmvb": true, ".rm": true,
+	".flv": true, ".ts": true, ".m2ts": true, ".mts": true, ".mpg": true,
+	".mpeg": true, ".m4v": true, ".webm": true, ".rmvb": true, ".rm": true,
+	".asf": true, ".f4v": true, ".3gp": true, ".ogv": true, ".vob": true,
 }
 
 func isLocalVideo(path string) bool {
@@ -302,6 +303,93 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	return n, nil
 }
 
+// walkLibraryTree 遍历目录，和 filepath.WalkDir 的区别：
+//  1. 每个 entry 都先拿 FileInfo 再判断是不是目录。部分 NAS 的
+//     FUSE / 云盘挂载在 readdir 里返回 DT_UNKNOWN，DirEntry.IsDir()
+//     会把它当成普通文件，WalkDir 于是整个子目录都不进去。
+//  2. 跟随指向目录的符号链接，并用真实路径做环路保护。AV 库常用
+//     软链接整理，WalkDir 默认不跟，会漏掉大量文件。
+//
+// 回调返回 fs.SkipDir 时跳过该目录；单个目录不可读直接忽略。
+func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileInfo) error) error {
+	visited := make(map[string]bool, 64)
+	if real, err := filepath.EvalSymlinks(root); err == nil && real != "" {
+		visited[real] = true
+	}
+
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil // 单个目录不可读不影响整体
+		}
+		for _, de := range entries {
+			p := filepath.Join(dir, de.Name())
+			info, ierr := de.Info()
+			if ierr != nil {
+				continue
+			}
+			isDir := info.IsDir()
+			viaLink := info.Mode()&fs.ModeSymlink != 0
+			if viaLink {
+				// 软链接：指向文件时用目标的大小/时间，指向目录时递归。
+				if st, serr := os.Stat(p); serr == nil {
+					info = st
+					isDir = st.IsDir()
+				}
+			}
+			if !isDir {
+				if err := fn(p, false, info); err != nil {
+					if err == fs.SkipDir {
+						continue
+					}
+					return err
+				}
+				continue
+			}
+			if err := fn(p, true, info); err != nil {
+				if err == fs.SkipDir {
+					continue
+				}
+				return err
+			}
+			if viaLink {
+				real, rerr := filepath.EvalSymlinks(p)
+				if rerr != nil || real == "" || visited[real] {
+					continue
+				}
+				// 防止库里的软链接指向系统目录，把整个容器扫一遍。
+				if real == string(filepath.Separator) ||
+					strings.HasPrefix(real, "/proc/") ||
+					strings.HasPrefix(real, "/sys/") ||
+					strings.HasPrefix(real, "/dev/") {
+					continue
+				}
+				visited[real] = true
+			}
+			if err := walk(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	st, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return nil
+	}
+	if err := fn(root, true, st); err != nil {
+		if err == fs.SkipDir {
+			return nil
+		}
+		return err
+	}
+	return walk(root)
+}
+
 func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 	started := time.Now().Unix()
 
@@ -367,19 +455,16 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 	go func() {
 		defer close(jobs)
 		for _, root := range roots {
-			err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					return nil // 单个目录不可读不影响整体
-				}
-				if d.IsDir() {
-					name := d.Name()
+			err := walkLibraryTree(root, func(path string, isDir bool, info fs.FileInfo) error {
+				if isDir {
+					name := filepath.Base(path)
 					if path != root && (strings.HasPrefix(name, ".") || name == "@eaDir" || name == "__MACOSX") {
-						return filepath.SkipDir
+						return fs.SkipDir
 					}
 					return nil
 				}
 				// macOS 压缩包会生成 ._xxx.strm 资源分叉，内容是二进制不是 STRM。
-				if strings.HasPrefix(d.Name(), "._") {
+				if strings.HasPrefix(filepath.Base(path), "._") {
 					return nil
 				}
 				if !strings.EqualFold(filepath.Ext(path), ".strm") && !isLocalVideo(path) {
@@ -401,13 +486,11 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 						delete(known, h)
 					}
 				}
-				if info, ierr := d.Info(); ierr == nil {
-					ref.Mtime = info.ModTime().Unix()
-					ref.Size = info.Size()
-					if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size {
-						atomic.AddInt64(&skipped, 1)
-						return nil
-					}
+				ref.Mtime = info.ModTime().Unix()
+				ref.Size = info.Size()
+				if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size {
+					atomic.AddInt64(&skipped, 1)
+					return nil
 				}
 				jobs <- ref
 				return nil
@@ -1378,9 +1461,12 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 			continue
 		}
 		if info.IsDir() {
-			// 通知的是目录时，只扫这个目录下的 .strm。
-			_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || !strings.EqualFold(filepath.Ext(p), ".strm") {
+			// 通知的是目录时，扫这个目录下的 .strm 和本地视频。
+			_ = walkLibraryTree(path, func(p string, isDir bool, _ fs.FileInfo) error {
+				if isDir {
+					return nil
+				}
+				if !strings.EqualFold(filepath.Ext(p), ".strm") && !isLocalVideo(p) {
 					return nil
 				}
 				if id, err := s.refreshOneFile(libs, p); err == nil && id != "" {
