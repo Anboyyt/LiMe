@@ -45,6 +45,19 @@ type Handler struct {
 	notifyMu   sync.Mutex
 	notifySeen map[string]time.Time
 
+	// 入库刷新串行化：PanSave/Webhook 回调可能同时来，扫描本身很重，
+	// 并发跑多份没有意义，还容易把 SQLite 写锁打满。回调先合并进
+	// ingestPending，由单个 worker 顺序消费，避免直接回 429 丢更新。
+	ingestMu      sync.Mutex
+	ingestPending []string
+	ingestSource  string
+	ingestRunning bool
+
+	// 入站 Webhook 连续输错 token 的节流状态。
+	ingestAuthMu    sync.Mutex
+	ingestAuthFails int
+	ingestAuthAt    time.Time
+
 	// 访问控制规则：保存后整体替换指针，中间件只读。
 	accessRules atomic.Pointer[accessRules]
 	// 管理员身份缓存，避免每个请求都查一次 token。

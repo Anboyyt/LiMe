@@ -49,6 +49,8 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
+	// 响应里有入站 Webhook token 等凭据，不能进浏览器/代理缓存。
+	w.Header().Set("Cache-Control", "no-store")
 
 	switch r.Method {
 	case http.MethodGet:
@@ -92,6 +94,14 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		targetCounts, _ := h.db.SegmentTargetCounts()
 		tg := h.tgConfig()
 		hook := h.webhookConfig()
+		var hookLast notify.DeliveryStat
+		if h.webhook != nil {
+			hookLast = h.webhook.LastDelivery()
+		}
+		hookLastAt := ""
+		if !hookLast.At.IsZero() {
+			hookLastAt = hookLast.At.Format(time.RFC3339)
+		}
 		ingestTG := h.ingestTGConfig()
 		ingestCfg := h.ingestNotifySettings()
 		ingestMode, _ := h.db.GetSetting("ingest_tg_mode")
@@ -194,6 +204,11 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"WebhookSecretSet": hook.Secret != "",
 			"WebhookEvents":    notify.WebhookEventsString(hook.Events),
 			"WebhookToken":     h.ingestWebhookToken(),
+
+			"WebhookLastOK":     hookLast.OK,
+			"WebhookLastAt":     hookLastAt,
+			"WebhookLastStatus": hookLast.Status,
+			"WebhookLastError":  hookLast.Message,
 
 			"IngestTGEnabled":      h.ingestEnabled(),
 			"IngestTGMode":         ingestMode,

@@ -37,20 +37,67 @@ func (h *Handler) ingestWebhookToken() string {
 	return strings.TrimSpace(v)
 }
 
+const (
+	ingestAuthWindow    = time.Minute
+	ingestAuthFailLimit = 20
+)
+
+// ingestAuthAllowed 在连续输错 token 时暂停校验，避免公网暴露后
+// 被刷请求（也避免刷爆日志）。只要拿到正确 token 就立即恢复。
+func (h *Handler) ingestAuthAllowed() bool {
+	h.ingestAuthMu.Lock()
+	defer h.ingestAuthMu.Unlock()
+	if time.Since(h.ingestAuthAt) >= ingestAuthWindow {
+		h.ingestAuthFails = 0
+		h.ingestAuthAt = time.Now()
+	}
+	return h.ingestAuthFails < ingestAuthFailLimit
+}
+
+func (h *Handler) noteIngestAuthFail() {
+	h.ingestAuthMu.Lock()
+	h.ingestAuthFails++
+	h.ingestAuthAt = time.Now()
+	h.ingestAuthMu.Unlock()
+}
+
+func (h *Handler) resetIngestAuthFail() {
+	h.ingestAuthMu.Lock()
+	h.ingestAuthFails = 0
+	h.ingestAuthAt = time.Now()
+	h.ingestAuthMu.Unlock()
+}
+
 // webhookIngest 是给 PanSave / mdc_ng 这类没有 Jellyfin 鉴权能力的外部
 // 系统用的入站入口：token 走 URL 或 X-LiMe-Token 头，body 和 Emby 的
 // /Library/Media/Updated 一致，也接受 {"paths":[...]}。
 func (h *Handler) webhookIngest(w http.ResponseWriter, r *http.Request) {
+	if !h.ingestAuthAllowed() {
+		writeError(w, http.StatusTooManyRequests, "too many invalid tokens")
+		return
+	}
 	want := h.ingestWebhookToken()
 	got := strings.TrimSpace(r.URL.Query().Get("token"))
 	if got == "" {
 		got = strings.TrimSpace(r.Header.Get("X-LiMe-Token"))
 	}
+	if got == "" {
+		// 兼容 `Authorization: Bearer <token>`，避免 token 出现在 URL 和
+		// 反代访问日志里。
+		if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 &&
+			strings.EqualFold(auth[:7], "Bearer ") {
+			got = strings.TrimSpace(auth[7:])
+		}
+	}
 	if want == "" || got == "" ||
 		subtle.ConstantTimeCompare([]byte(want), []byte(got)) != 1 {
+		if want != "" {
+			h.noteIngestAuthFail()
+		}
 		writeError(w, http.StatusUnauthorized, "invalid webhook token")
 		return
 	}
+	h.resetIngestAuthFail()
 
 	var body struct {
 		Path    string   `json:"Path"`
@@ -75,9 +122,75 @@ func (h *Handler) webhookIngest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "no paths")
 		return
 	}
+	if len(paths) > 5000 {
+		writeError(w, http.StatusBadRequest, "too many paths")
+		return
+	}
 
-	go h.ingestNotifiedPaths(paths, "webhook")
+	if !h.startIngest(paths, "webhook") {
+		writeError(w, http.StatusTooManyRequests, "ingest queue full")
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// startIngest 把回调路径合并进队列，由单个 worker 顺序刷新。
+// 回调系统往往在整理完一批文件后连续打多个请求，直接并发扫描只会
+// 互相抢 SQLite 写锁；但直接回 429 又会让 PanSave 丢掉更新，所以
+// 这里先排队，同一个 worker 处理完一批再接着处理下一批。
+func (h *Handler) startIngest(paths []string, source string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	h.ingestMu.Lock()
+	if len(h.ingestPending)+len(paths) > 50000 {
+		h.ingestMu.Unlock()
+		return false
+	}
+	h.ingestPending = append(h.ingestPending, paths...)
+	if h.ingestSource == "" {
+		h.ingestSource = source
+	}
+	if h.ingestRunning {
+		h.ingestMu.Unlock()
+		return true
+	}
+	h.ingestRunning = true
+	h.ingestMu.Unlock()
+
+	go h.runIngestQueue()
+	return true
+}
+
+func (h *Handler) runIngestQueue() {
+	defer func() {
+		h.ingestMu.Lock()
+		// 处理途中新排进来的路径如果还在，丢掉并告警：panic 多半来自
+		// 同一条坏路径，马上重启 worker 只会反复崩。
+		if r := recover(); r != nil {
+			h.log.Error("ingest queue panic", "err", r, "dropped", len(h.ingestPending))
+			h.ingestPending = nil
+		}
+		h.ingestRunning = false
+		h.ingestSource = ""
+		h.ingestMu.Unlock()
+	}()
+	for {
+		h.ingestMu.Lock()
+		if len(h.ingestPending) == 0 {
+			h.ingestRunning = false
+			h.ingestSource = ""
+			h.ingestMu.Unlock()
+			return
+		}
+		paths := h.ingestPending
+		source := h.ingestSource
+		h.ingestPending = nil
+		h.ingestSource = ""
+		h.ingestMu.Unlock()
+
+		h.ingestNotifiedPaths(paths, source)
+	}
 }
 
 // webhookRotate 生成新的入站 token，旧 token 立即失效。
@@ -85,6 +198,7 @@ func (h *Handler) webhookRotate(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -99,7 +213,9 @@ func (h *Handler) webhookRotate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"Token": token})
 }
 
-// webhookTest 同步发送一条测试事件。
+// webhookTest 同步发送一条测试事件，并把接收方的状态码和响应体带回面板。
+// 有些接收方（比如 NGi 的 actor-webhook）会返回 200 但标记 ignored，
+// 只显示“成功/失败”无法判断到底发生了什么。
 func (h *Handler) webhookTest(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
@@ -108,13 +224,19 @@ func (h *Handler) webhookTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "webhook not enabled")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	payload := h.webhookBase("test", "Test Notification")
 	payload["Message"] = "LiMe webhook test"
-	if err := h.webhook.SendNow(r.Context(), "test", payload); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+	result, err := h.webhook.SendNowResult(r.Context(), "test", payload)
+	out := map[string]any{"OK": err == nil, "Error": ""}
+	if result != nil {
+		out["Status"] = result.Status
+		out["Body"] = result.Body
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if err != nil {
+		out["Error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ingestNotifiedPaths 把外部通知里的路径映射到本地库并增量刷新。

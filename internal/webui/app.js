@@ -2233,6 +2233,7 @@
           <span class="muted" style="margin-left:8px">${settings.WebhookEnabled ? (settings.WebhookURL ? '已启用' : '已启用，地址为空') : '未启用'}${settings.WebhookURL ? ' · ' + esc(settings.WebhookURL) : ''}</span>
         </summary>
         <p class="muted" style="margin:10px 0 0">事件格式兼容 Emby：<code>Event</code> / <code>Item</code> / <code>User</code> / <code>Server</code>。异步发送，失败重试 3 次。</p>
+        ${settings.WebhookLastAt ? `<p class="muted" style="margin:6px 0 0">最近投递：${settings.WebhookLastOK ? '成功' : '失败'}${settings.WebhookLastStatus ? ' · HTTP ' + settings.WebhookLastStatus : ''} · ${esc(settings.WebhookLastAt)}${settings.WebhookLastError ? ' · ' + esc(String(settings.WebhookLastError).slice(0, 160)) : ''}</p>` : ''}
         <div class="row" style="margin-top:10px">
           <input id="webhookUrl" placeholder="https://example.com/webhook" style="max-width:460px"
             value="${esc(settings.WebhookURL || '')}">
@@ -2597,8 +2598,14 @@
       }
       case 'webhook-test': {
         try {
-          await api('/web/api/notify/webhook-test', { method: 'POST' });
-          toast('Webhook 测试事件已发送');
+          const res = await api('/web/api/notify/webhook-test', { method: 'POST' });
+          const status = res && res.Status ? `HTTP ${res.Status}` : '';
+          const body = res && res.Body ? String(res.Body).slice(0, 240) : '';
+          if (res && res.OK === false) {
+            toast('发送失败：' + (res.Error || body || '接收方未接受事件'));
+          } else {
+            toast(`接收方返回 ${status || '成功'}${body ? '：' + body : ''}`);
+          }
         } catch (e) {
           toast('发送失败：' + (e.message || e));
         }

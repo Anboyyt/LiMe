@@ -442,8 +442,11 @@ GET /web/api/stalls?days=7&limit=200
 - 同一部剧同一季的多集合并成一条，例如 `S02 E01-E10`
 - 电影逐部单独通知，方便确认哪一部已经整理入库
 - 优先用 16:9 背景图，没有则退回竖版海报
-- 大量入库（默认超过 200 条）只发一条汇总，避免初始扫描刷屏
+- 大量入库（默认超过 200 条）只发一条汇总，避免初始扫描刷屏；
+  配了出站 Webhook 时会改为逐条发送 `library.new`（每轮最多 200 条，
+  剩余下一轮继续），超过 5000 条则仍只发汇总
 - 通知失败不会丢：发送成功后才标记 `notified_at`，下次继续重试
+- 只开 Webhook 时不等刮削、也不吃 3 分钟延迟，入库后约 30 秒内就会推送
 - Bot 可以复用播放通知，也可以单独配置 Token / Chat ID / 代理
 
 面板路径：`/web/` → 通知 → Telegram 入库通知。
@@ -456,9 +459,15 @@ GET /web/api/stalls?days=7&limit=200
 - payload 兼容 Emby/Jellyfin Webhook：顶层 `Title` / `Date` / `Event`
   （`playback.start`、`library.new` 等）/ `Item` / `User` / `Server`，
   同时带 `NotificationType`
-- 头部：`X-LiMe-Event`；配置密钥后附带
-  `X-LiMe-Signature: sha256=HMAC-SHA256(secret, body)`
-- 异步队列发送，失败重试 3 次（1s / 3s / 9s），不阻塞播放请求
+- 头部：`X-LiMe-Event`、`X-LiMe-Delivery`（同一次投递的重试共用一个 ID，可用于去重）、
+  `User-Agent: LiMe/<version>`；配置密钥后附带
+  `X-LiMe-Signature: sha256=HMAC-SHA256(secret, body)`（兼容旧接收方），
+  以及 `X-LiMe-Timestamp`、`X-LiMe-Nonce` +
+  `X-LiMe-Signature-V2: sha256=HMAC-SHA256(secret, timestamp + "." + nonce + "." + body)`
+- 异步队列发送，4 个 worker；网络错误/5xx/408/429 最多重试 3 次
+  （1s / 2s），4xx 不重试；不跟随重定向，不阻塞播放请求
+- 入库事件会等投递成功后再标记已通知，接收方暂时不可用时自动留到下一轮
+- 面板「发送测试」会显示接收方返回的 HTTP 状态码和响应体
 - 面板路径：`/web/` → 通知 → Webhook（出站），默认折叠；HMAC 密钥在「高级」里
 
 **入站**：给 PanSave、mdc_ng 这类不能带 Jellyfin 鉴权的系统回调：
@@ -471,7 +480,11 @@ Content-Type: application/json
 ```
 
 也接受 `{"paths":["..."]}`。token 在面板「入库 Webhook（入站）」里生成/轮换，
-旧 token 立即失效。带 `api_key` 的系统也可以直接用 Emby 的
+旧 token 立即失效。token 可以放在 URL 参数、`X-LiMe-Token` 头或
+`Authorization: Bearer <token>`；公网环境建议用头部，避免 token 进访问日志。
+单次最多 5000 条路径；回调会先排队再由单个 worker 顺序刷新（队列上限 5 万条），
+既不会并发抢 SQLite 写锁，也不会因为忙就把更新丢掉。连续输错 token 超过
+20 次/分钟会暂时返回 429。带 `api_key` 的系统也可以直接用 Emby 的
 `POST /Library/Media/Updated`，效果相同。
 
 ## mdc_ng 对接

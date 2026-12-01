@@ -183,8 +183,18 @@ func (h *Handler) mediaUpdated(w http.ResponseWriter, r *http.Request) {
 			paths = append(paths, u.Path)
 		}
 	}
-
-	go h.ingestNotifiedPaths(paths, "media updated")
+	if len(paths) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if len(paths) > 5000 {
+		writeError(w, http.StatusBadRequest, "too many paths")
+		return
+	}
+	if !h.startIngest(paths, "media updated") {
+		writeError(w, http.StatusTooManyRequests, "ingest queue full")
+		return
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -299,23 +309,30 @@ func localizeNotificationPaths(libs []*store.Library, paths []string) []string {
 }
 
 func localizeOne(libs []*store.Library, p string) string {
+	// 通知来自外部系统，路径里可能带 ../。先规范化再做前缀判断，
+	// 否则 /strm/电影/../../etc 会被当成库内路径。
+	p = filepath.Clean(filepath.FromSlash(strings.TrimSpace(p)))
+	inRoot := func(root string) bool {
+		return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
+	}
+
 	// 已经是本地路径
 	for _, lib := range libs {
 		for _, root := range libraryLocations(lib) {
-			r := strings.TrimRight(filepath.ToSlash(root), "/")
-			if p == r || strings.HasPrefix(p, r+"/") {
+			r := filepath.Clean(filepath.FromSlash(root))
+			if inRoot(r) {
 				return p
 			}
 		}
 	}
 
 	// 按库目录名匹配通知路径里的分类段
-	segments := strings.Split(strings.Trim(p, "/"), "/")
+	segments := strings.Split(filepath.ToSlash(strings.Trim(p, string(filepath.Separator))), "/")
 	for _, lib := range libs {
 		for _, root := range libraryLocations(lib) {
-			r := strings.TrimRight(filepath.ToSlash(root), "/")
+			r := filepath.Clean(filepath.FromSlash(root))
 			base := filepath.Base(r)
-			if base == "" || base == "." || base == "/" {
+			if base == "" || base == "." || base == string(filepath.Separator) {
 				continue
 			}
 			for i, seg := range segments {
@@ -326,7 +343,11 @@ func localizeOne(libs []*store.Library, p string) string {
 				if rest == "" {
 					return r
 				}
-				return r + "/" + rest
+				candidate := filepath.Clean(filepath.Join(r, filepath.FromSlash(rest)))
+				if candidate == r || strings.HasPrefix(candidate, r+string(filepath.Separator)) {
+					return candidate
+				}
+				return ""
 			}
 		}
 	}

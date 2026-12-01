@@ -19,6 +19,9 @@ const (
 	ingestNotifyDefaultDelay    = 3 * time.Minute
 	ingestNotifyDefaultMaxWait  = 30 * time.Minute
 	ingestNotifyDefaultBulkSize = 200
+	// 超过这个量级只发汇总，不再逐条打 Webhook：
+	// 首次扫 29 万 STRM 时逐条发几十万次请求没有意义。
+	ingestWebhookBulkHardLimit = 5000
 )
 
 type ingestNotifySettings struct {
@@ -140,7 +143,13 @@ func (h *Handler) processIngestNotifications() {
 		return
 	}
 
-	cutoff := now.Add(-cfg.Delay).Unix()
+	// Delay 是为了等刮削补海报再发 Telegram；只开 Webhook 时没有图片
+	// 需求，立即处理，NGi 能早两三分钟拿到新片开始补演员。
+	delay := cfg.Delay
+	if !tgOn {
+		delay = 0
+	}
+	cutoff := now.Add(-delay).Unix()
 	count, err := h.db.CountPendingIngest(cutoff)
 	if err != nil {
 		h.log.Warn("ingest notify count", "err", err)
@@ -151,35 +160,51 @@ func (h *Handler) processIngestNotifications() {
 	}
 
 	// 初始扫描或一次新增一个库时，避免几百上千条通知刷屏。
+	// Webhook 不能像 Telegram 那样只发一条汇总：NGi 的 actor-webhook
+	// 只认带 Item.Id 的 library.new，汇总消息会被直接忽略。所以只要
+	// 配了 Webhook，就按条目逐条发；每轮最多处理 BulkLimit 组，剩下的
+	// 下一轮继续，避免一次几万条把接收方队列打满。
 	if count > cfg.BulkLimit {
-		ok := false
-		if tgOn {
-			text := fmt.Sprintf("✅ <b>入库通知</b>\n本次批量入库 %d 个文件，已跳过逐条通知。", count)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{Text: text})
-			cancel()
-			if err != nil {
-				h.log.Warn("ingest bulk summary failed", "sources", count, "err", err)
-			} else {
-				ok = true
+		if !hookOn {
+			ok := false
+			if tgOn {
+				text := fmt.Sprintf("✅ <b>入库通知</b>\n本次批量入库 %d 个文件，已跳过逐条通知。", count)
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{Text: text})
+				cancel()
+				if err != nil {
+					h.log.Warn("ingest bulk summary failed", "sources", count, "err", err)
+				} else {
+					ok = true
+				}
 			}
-		}
-		if hookOn {
-			h.webhook.Notify("ingest", map[string]any{
-				"event":     "ingest",
-				"timestamp": time.Now().Format(time.RFC3339),
-				"bulk":      true,
-				"count":     count,
-			})
-			ok = true
-		}
-		if !ok {
+			if !ok {
+				return
+			}
+			if _, err := h.db.MarkAllPendingIngestNotified(cutoff, now); err != nil {
+				h.log.Warn("mark bulk ingest notified", "err", err)
+			}
 			return
 		}
-		if _, err := h.db.MarkAllPendingIngestNotified(cutoff, now); err != nil {
-			h.log.Warn("mark bulk ingest notified", "err", err)
+		// 几万条级别（首次扫大库）不适合逐条打 Webhook，仍只发 Telegram 汇总。
+		// 这类全量导入本来就不应该触发几万次演员刮削。
+		if count > ingestWebhookBulkHardLimit {
+			h.log.Warn("ingest bulk too large for webhook, skip per-item events", "pending", count)
+			if tgOn {
+				text := fmt.Sprintf("✅ <b>入库通知</b>\n本次批量入库 %d 个文件，已跳过逐条通知。", count)
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := h.ingestNotifier.SendMessageNow(ctx, "ingest", notify.Message{Text: text})
+				cancel()
+				if err != nil {
+					h.log.Warn("ingest bulk summary failed", "sources", count, "err", err)
+					return
+				}
+			}
+			if _, err := h.db.MarkAllPendingIngestNotified(cutoff, now); err != nil {
+				h.log.Warn("mark bulk ingest notified", "err", err)
+			}
+			return
 		}
-		return
 	}
 
 	pending, err := h.db.PendingIngestSources(cutoff, cfg.BulkLimit+1)
@@ -215,11 +240,15 @@ func (h *Handler) processIngestNotifications() {
 	}
 
 	for _, g := range groups {
-		if h.ingestShouldWait(g, now, cfg.MaxWait) {
+		// 等刮削只是为了 Telegram 消息能带上海报；Webhook 的 payload
+		// 不带图片，没必要跟着等。AV 这类刮削不到 TMDB 的条目如果
+		// 一起等，会硬拖满 MaxWait（默认 30 分钟）才通知 NGi。
+		if tgOn && h.ingestShouldWait(g, now, cfg.MaxWait) {
 			continue
 		}
-		ok := false
+		ok := true
 		if tgOn {
+			ok = false
 			text := h.formatIngestMessage(g, seasonCounts)
 			photo, photoName := h.ingestPhoto(g)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -234,8 +263,17 @@ func (h *Handler) processIngestNotifications() {
 			}
 		}
 		if hookOn {
-			h.webhook.Notify("ingest", h.ingestWebhookPayload(g))
-			ok = true
+			// 入库事件必须等投递结果再标记，否则接收方重启/超时的时候
+			// 源记录会被标记成已通知，头像就永远补不上了。
+			ctx, cancel := context.WithTimeout(context.Background(), 32*time.Second)
+			err := h.webhook.NotifySync(ctx, "ingest", h.ingestWebhookPayload(g))
+			cancel()
+			if err != nil {
+				h.log.Warn("ingest webhook failed, will retry next cycle",
+					"item", g.itemName(), "sources", len(g.sources), "err", err)
+				// 接收方不可用时停止本轮，避免把后面几百条全部打一遍再失败。
+				break
+			}
 		}
 		if !ok {
 			continue
