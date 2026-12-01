@@ -2,7 +2,72 @@ package store
 
 import "strings"
 
-const itemPersonsBackfillKey = "item_persons_backfill"
+const (
+	itemPersonsBackfillKey      = "item_persons_backfill"
+	itemPersonsActorBackfillKey = "item_persons_actor_backfill_v1"
+)
+
+// BackfillItemPersonActors 给老库补 is_actor 标记。
+// 迁移只能把已有行默认成 1，这里按 items.people 的 Type 重新算一遍：
+// 导演/编剧等非演员行置 0，演员行置 1，/Persons 随后只返回演员。
+func (d *DB) BackfillItemPersonActors() (int, error) {
+	if v, err := d.GetSetting(itemPersonsActorBackfillKey); err == nil && v == "done" {
+		return 0, nil
+	}
+	total := 0
+	lastID := ""
+	for {
+		ids, err := d.itemIDsWithPeopleAfter(lastID, 400)
+		if err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		lastID = ids[len(ids)-1]
+		args := make([]any, 0, len(ids))
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		in := placeholders(len(ids))
+
+		tx, err := d.Begin()
+		if err != nil {
+			return total, err
+		}
+		if _, err := tx.Exec(`UPDATE item_persons SET is_actor = 0 WHERE item_id IN (`+in+`)`, args...); err != nil {
+			_ = tx.Rollback()
+			return total, err
+		}
+		res, err := tx.Exec(`
+INSERT INTO item_persons (item_id, name, name_lower, is_actor)
+SELECT i.id,
+       MIN(TRIM(json_extract(p.value, '$.Name'))),
+       LOWER(TRIM(json_extract(p.value, '$.Name'))),
+       1
+FROM items i, json_each(CASE WHEN json_valid(i.people) THEN i.people ELSE '[]' END) p
+WHERE i.id IN (`+in+`)
+  AND TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''
+  AND LOWER(TRIM(COALESCE(json_extract(p.value, '$.Type'), 'Actor')))
+      IN ('actor', 'gueststar', 'guest star')
+GROUP BY 1, 3
+ON CONFLICT(item_id, name_lower) DO UPDATE SET is_actor = 1`, args...)
+		if err != nil {
+			_ = tx.Rollback()
+			return total, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+		if err := tx.Commit(); err != nil {
+			return total, err
+		}
+	}
+	if err := d.SetSetting(itemPersonsActorBackfillKey, "done"); err != nil {
+		return total, err
+	}
+	return total, nil
+}
 
 // EnsureItemPersonsIndex 创建维护 item_persons 的触发器。
 // 迁移文件按分号切分，BEGIN...END 里的分号会被切坏，所以触发器必须单独 Exec。
@@ -17,10 +82,12 @@ func (d *DB) EnsureItemPersonsIndex() error {
 		`CREATE TRIGGER item_persons_ai AFTER INSERT ON items
 WHEN new.people <> ''
 BEGIN
-    INSERT OR IGNORE INTO item_persons (item_id, name, name_lower)
+    INSERT OR IGNORE INTO item_persons (item_id, name, name_lower, is_actor)
     SELECT new.id,
            MIN(TRIM(json_extract(p.value, '$.Name'))),
-           LOWER(TRIM(json_extract(p.value, '$.Name')))
+           LOWER(TRIM(json_extract(p.value, '$.Name'))),
+           MAX(CASE WHEN LOWER(TRIM(COALESCE(json_extract(p.value, '$.Type'), 'Actor')))
+                     IN ('actor', 'gueststar', 'guest star') THEN 1 ELSE 0 END)
     FROM json_each(CASE WHEN json_valid(new.people) THEN new.people ELSE '[]' END) p
     WHERE TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''
     GROUP BY 3;
@@ -30,10 +97,12 @@ END`,
 WHEN old.people IS NOT new.people
 BEGIN
     DELETE FROM item_persons WHERE item_id = old.id;
-    INSERT OR IGNORE INTO item_persons (item_id, name, name_lower)
+    INSERT OR IGNORE INTO item_persons (item_id, name, name_lower, is_actor)
     SELECT new.id,
            MIN(TRIM(json_extract(p.value, '$.Name'))),
-           LOWER(TRIM(json_extract(p.value, '$.Name')))
+           LOWER(TRIM(json_extract(p.value, '$.Name'))),
+           MAX(CASE WHEN LOWER(TRIM(COALESCE(json_extract(p.value, '$.Type'), 'Actor')))
+                     IN ('actor', 'gueststar', 'guest star') THEN 1 ELSE 0 END)
     FROM json_each(CASE WHEN json_valid(new.people) THEN new.people ELSE '[]' END) p
     WHERE TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''
     GROUP BY 3;

@@ -198,6 +198,11 @@ func main() {
 		} else if n > 0 {
 			logger.Info("item persons index built", "rows", n, "dur", time.Since(start).String())
 		}
+		if n, err := db.BackfillItemPersonActors(); err != nil {
+			logger.Warn("backfill item person actors", "err", err)
+		} else if n > 0 {
+			logger.Info("item person actor flags built", "rows", n, "dur", time.Since(start).String())
+		}
 		if n, err := db.BackfillItemGenres(); err != nil {
 			logger.Warn("backfill item genres", "err", err)
 		} else if n > 0 {

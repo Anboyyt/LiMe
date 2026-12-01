@@ -134,7 +134,11 @@ func (d *DB) ListPersons(search string, start, limit int) ([]PersonImage, int, e
 // all=true 或 libraryIDs 为空时退回全部演员。第三方工具（mdc_ng）
 // 用管理员 Key + userId 查演员时，靠它把范围缩到该用户可见的库。
 func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs []string, all bool) ([]PersonImage, int, error) {
-	where := `p.name <> ''`
+	// 只列有演员署名的条目。导演、编剧、片商也在 people 里，
+	// 但不应该出现在演员列表（NGi 会逐个去补头像并报“演员已不在媒体库”）。
+	where := `p.name <> '' AND EXISTS (
+		SELECT 1 FROM item_persons ip
+		WHERE ip.name_lower = LOWER(p.name) AND ip.is_actor = 1)`
 	args := []any{}
 	if s := strings.TrimSpace(search); s != "" {
 		where += ` AND p.name LIKE ? ESCAPE '\'`

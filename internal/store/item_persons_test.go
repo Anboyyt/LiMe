@@ -84,6 +84,86 @@ func TestItemPersonsIndexDedupesCaseVariants(t *testing.T) {
 	}
 }
 
+func TestListPersonsOnlyActors(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	for id, people := range map[string]string{
+		"m1": `[{"Name":"演员甲","Type":"Actor"},{"Name":"导演乙","Type":"Director"}]`,
+		"m2": `[{"Name":"导演乙","Type":"Actor"}]`,
+	} {
+		if err := db.UpsertItem(&Item{
+			ID: id, LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+			Name: id, SortName: id, People: people, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.UpsertPersons([]PersonImage{
+		{ID: PersonID("演员甲"), Name: "演员甲"},
+		{ID: PersonID("导演乙"), Name: "导演乙"},
+		{ID: PersonID("纯导演"), Name: "纯导演"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "m3", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+		Name: "m3", SortName: "m3", People: `[{"Name":"纯导演","Type":"Director"}]`, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	list, total, err := db.ListPersons("", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, p := range list {
+		got[p.Name] = true
+	}
+	if !got["演员甲"] || !got["导演乙"] {
+		t.Fatalf("actor credits missing: %v", got)
+	}
+	if got["纯导演"] {
+		t.Fatalf("director-only person should be hidden: %v", got)
+	}
+	if total != 2 {
+		t.Fatalf("total = %d, want 2", total)
+	}
+}
+
+func TestBackfillItemPersonActors(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	if err := db.UpsertItem(&Item{
+		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+		Name: "m1", SortName: "m1",
+		People:    `[{"Name":"演员甲","Type":"Actor"},{"Name":"导演乙","Type":"Director"}]`,
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟老库：迁移把已有行默认成演员。
+	if _, err := db.Exec(`UPDATE item_persons SET is_actor = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(itemPersonsActorBackfillKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BackfillItemPersonActors(); err != nil {
+		t.Fatal(err)
+	}
+	var actor, director int
+	if err := db.QueryRow(`SELECT is_actor FROM item_persons WHERE item_id='m1' AND name_lower='演员甲'`).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT is_actor FROM item_persons WHERE item_id='m1' AND name_lower='导演乙'`).Scan(&director); err != nil {
+		t.Fatal(err)
+	}
+	if actor != 1 || director != 0 {
+		t.Fatalf("actor=%d director=%d", actor, director)
+	}
+}
+
 func TestBackfillItemPersons(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)

@@ -54,6 +54,18 @@ func TestPersonsFavoriteReturnsEmpty(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// /Persons 只列有演员署名的条目，这里补一条带演员的媒体。
+	lib, err := f.env.db.CreateLibrary("person-test", []string{t.TempDir()}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(&store.Item{
+		ID: "person-test-movie", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
+		Name: "person test", SortName: "person test",
+		People: `[{"Name":"Actor A","Type":"Actor"},{"Name":"Actor B","Type":"Actor"}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	rr := f.do(http.MethodGet, "/Persons?IsFavorite=true", nil, f.adminTok)
 	if rr.Code != http.StatusOK {
