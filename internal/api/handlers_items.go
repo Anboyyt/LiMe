@@ -657,6 +657,15 @@ func (h *Handler) fillPeopleImages(dtos []*dto.BaseItemDto) {
 		for i := range d.People {
 			u := urls[d.People[i].Id]
 			if u == "" {
+				// 导演头像没有来源（TMDB / mdc-ngi 都不抓），统一给占位图，
+				// 避免客户端渲染成灰块。演员没图保持空白，不额外发请求。
+				if strings.EqualFold(d.People[i].Type, "Director") {
+					if d.People[i].ImageTags == nil {
+						d.People[i].ImageTags = map[string]string{}
+					}
+					d.People[i].ImageTags["Primary"] = "default"
+					d.People[i].PrimaryImageTag = "default"
+				}
 				continue
 			}
 			tag := imageTag(u)

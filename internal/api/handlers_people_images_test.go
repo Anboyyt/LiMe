@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"lime/internal/dto"
@@ -40,12 +42,47 @@ func TestFillPeopleImagesSkipsPersonWithoutImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d := &dto.BaseItemDto{People: []dto.PersonDto{{Name: "无头像", Id: id}}}
+	d := &dto.BaseItemDto{People: []dto.PersonDto{{Name: "无头像", Id: id, Type: "Actor"}}}
 	env.api.fillPeopleImages([]*dto.BaseItemDto{d})
 	if d.People[0].ImageTags != nil && d.People[0].ImageTags["Primary"] != "" {
 		t.Fatalf("unexpected image tag: %#v", d.People[0].ImageTags)
 	}
 	if d.People[0].PrimaryImageTag != "" {
 		t.Fatalf("unexpected primary image tag: %q", d.People[0].PrimaryImageTag)
+	}
+}
+
+// 导演头像没有来源，返回 default tag，客户端请求后拿到统一剪影。
+func TestFillPeopleImagesDirectorPlaceholder(t *testing.T) {
+	env := newTestEnv(t)
+	id := store.PersonID("无图导演")
+	if err := env.db.UpsertPersons([]store.PersonImage{{ID: id, Name: "无图导演"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &dto.BaseItemDto{People: []dto.PersonDto{{Name: "无图导演", Id: id, Type: "Director"}}}
+	env.api.fillPeopleImages([]*dto.BaseItemDto{d})
+	if got := d.People[0].ImageTags["Primary"]; got != "default" {
+		t.Fatalf("ImageTags.Primary = %q, want default", got)
+	}
+	if got := d.People[0].PrimaryImageTag; got != "default" {
+		t.Fatalf("PrimaryImageTag = %q, want default", got)
+	}
+}
+
+// 无头像的人物图片端点返回占位剪影，而不是 404。
+func TestServePersonPlaceholder(t *testing.T) {
+	h := &Handler{}
+	rr := httptest.NewRecorder()
+	h.servePersonImageFile(rr, httptest.NewRequest(http.MethodGet, "/", nil),
+		&store.PersonImage{ID: "abcdef0123456789abcdef0123456789", Name: "无图"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("content type = %q", ct)
+	}
+	if rr.Body.Len() == 0 {
+		t.Fatal("empty placeholder body")
 	}
 }

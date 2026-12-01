@@ -154,9 +154,16 @@ func (h *Handler) personToDto(p *store.PersonImage) *dto.BaseItemDto {
 }
 
 // servePersonImageFile 优先读本地缓存，没有就从 TMDB 下载一次。
+// 完全没有头像的演职人员返回统一占位剪影（导演通常拿不到头像）。
 func (h *Handler) servePersonImageFile(w http.ResponseWriter, r *http.Request, p *store.PersonImage) {
-	if p == nil || p.ImageURL == "" || p.ID == "" {
+	if p == nil || p.ID == "" {
 		writeError(w, http.StatusNotFound, "image not found")
+		return
+	}
+	if p.ImageURL == "" {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = w.Write(personPlaceholder())
 		return
 	}
 
