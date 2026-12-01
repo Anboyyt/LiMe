@@ -82,6 +82,41 @@ func (d *DB) PersonImageByID(id string) (*PersonImage, error) {
 		`SELECT id, name, image_url FROM persons WHERE id = ?`, id))
 }
 
+// PersonImageURLsByIDs 批量取演员头像地址（只返回有头像的），
+// 供详情/列表接口给 People 补 ImageTag，避免逐条查询。
+func (d *DB) PersonImageURLsByIDs(ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	const chunk = 400
+	for start := 0; start < len(ids); start += chunk {
+		end := start + chunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		part := ids[start:end]
+		rows, err := d.Query(
+			`SELECT id, image_url FROM persons WHERE id IN (`+placeholders(len(part))+`) AND image_url <> ''`,
+			toAnyArgs(part)...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, url string
+			if err := rows.Scan(&id, &url); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = url
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (d *DB) PersonImageByName(name string) (*PersonImage, error) {
 	return scanPersonImage(d.QueryRow(
 		`SELECT id, name, image_url FROM persons WHERE name = ? COLLATE NOCASE LIMIT 1`, name))

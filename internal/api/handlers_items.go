@@ -623,7 +623,50 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		d.CanDownload = h.downloadEnabled() && user != nil && user.AllowDownload && d.MediaSourceCount > 0
 		out = append(out, d)
 	}
+	h.fillPeopleImages(out)
 	return out
+}
+
+// fillPeopleImages 用 persons 表里的头像地址给 People 补 ImageTag。
+// 本地 NFO 库（如艺术库）的 people 只有名字，没有 ImageTag；不补的话
+// Jellyfin 客户端看到 ImageTags.Primary 为空就不会请求头像。
+func (h *Handler) fillPeopleImages(dtos []*dto.BaseItemDto) {
+	ids := make([]string, 0, 32)
+	seen := make(map[string]struct{}, 32)
+	for _, d := range dtos {
+		for _, p := range d.People {
+			if p.Id == "" {
+				continue
+			}
+			if _, ok := seen[p.Id]; ok {
+				continue
+			}
+			seen[p.Id] = struct{}{}
+			ids = append(ids, p.Id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	urls, err := h.db.PersonImageURLsByIDs(ids)
+	if err != nil {
+		h.log.Warn("load person images", "err", err)
+		return
+	}
+	for _, d := range dtos {
+		for i := range d.People {
+			u := urls[d.People[i].Id]
+			if u == "" {
+				continue
+			}
+			tag := imageTag(u)
+			if d.People[i].ImageTags == nil {
+				d.People[i].ImageTags = map[string]string{}
+			}
+			d.People[i].ImageTags["Primary"] = tag
+			d.People[i].PrimaryImageTag = tag
+		}
+	}
 }
 
 // favoriteItems 返回收藏列表。Jellyfin/Emby 客户端的「收藏」页走这个 GET，
@@ -908,6 +951,7 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	// 就不显示演职人员。列表接口仍按 Fields 走，避免响应变大。
 	if len(d.People) == 0 && it.People != "" {
 		d.People = parsePeople(it.People)
+		h.fillPeopleImages([]*dto.BaseItemDto{d})
 	}
 	// 单集详情总是带 Emby 章节标记：SenPlayer 不传 Fields=Chapters 也要能拿到。
 	d.Chapters = h.chaptersForItem(it)
