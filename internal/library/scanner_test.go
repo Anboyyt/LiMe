@@ -655,3 +655,44 @@ func TestScanFollowsSymlinkedDirs(t *testing.T) {
 		t.Fatalf("symlinked root items = %d, want 1", got)
 	}
 }
+
+// 预告片/花絮目录里的视频不能当正片入库，否则所有 trailer.mp4 会归成一个条目。
+func TestScanSkipsExtrasDirs(t *testing.T) {
+	root := t.TempDir()
+	code := filepath.Join(root, "演员", "ABC-123")
+	for _, f := range []string{
+		filepath.Join(code, "ABC-123.mp4"),
+		filepath.Join(code, "trailers", "trailer.mp4"),
+		filepath.Join(code, "extras", "making.mp4"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("extras", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 {
+		t.Fatalf("items = %d, want 1 (trailers/extras should be skipped)", total)
+	}
+}

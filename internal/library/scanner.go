@@ -30,6 +30,15 @@ const batchSize = 500
 // localVideoExts 是本地视频文件扩展名。LiMe 的主体是 STRM，但 AV 库这类
 // 本地视频（mdc 整理的 mp4）也需要入库：扫描时和 .strm 同等对待，
 // 播放由 /Videos/{id}/stream 直接读文件（不转码）。
+// extraDirNames 是 Kodi/Jellyfin 约定的「附加内容」目录。里面的视频
+// 是预告片、花絮，不是正片；AV 整理工具会在每部片下面放 trailers/trailer.mp4，
+// 不跳过的话会全部归成一个叫 trailer 的条目，看起来像大量文件丢失。
+var extraDirNames = map[string]bool{
+	"trailers": true, "trailer": true, "extras": true, "extrafanart": true,
+	"featurettes": true, "behind the scenes": true, "deleted scenes": true,
+	"interviews": true, "shorts": true, "samples": true, "sample": true,
+}
+
 var localVideoExts = map[string]bool{
 	".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true,
 	".flv": true, ".ts": true, ".m2ts": true, ".mts": true, ".mpg": true,
@@ -458,8 +467,13 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 			err := walkLibraryTree(root, func(path string, isDir bool, info fs.FileInfo) error {
 				if isDir {
 					name := filepath.Base(path)
-					if path != root && (strings.HasPrefix(name, ".") || name == "@eaDir" || name == "__MACOSX") {
-						return fs.SkipDir
+					if path != root {
+						if strings.HasPrefix(name, ".") || name == "@eaDir" || name == "__MACOSX" {
+							return fs.SkipDir
+						}
+						if extraDirNames[strings.ToLower(name)] {
+							return fs.SkipDir
+						}
 					}
 					return nil
 				}
@@ -1464,6 +1478,11 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 			// 通知的是目录时，扫这个目录下的 .strm 和本地视频。
 			_ = walkLibraryTree(path, func(p string, isDir bool, _ fs.FileInfo) error {
 				if isDir {
+					name := filepath.Base(p)
+					if strings.HasPrefix(name, ".") || name == "@eaDir" || name == "__MACOSX" ||
+						extraDirNames[strings.ToLower(name)] {
+						return fs.SkipDir
+					}
 					return nil
 				}
 				if !strings.EqualFold(filepath.Ext(p), ".strm") && !isLocalVideo(p) {
