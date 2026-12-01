@@ -3,26 +3,34 @@ package store
 const itemGenresBackfillKey = "item_genres_backfill"
 
 // EnsureItemGenresIndex 创建 items.genres -> item_genres 的同步触发器。
+// 和 item_persons 一样每次启动重建，并按 genre 去重：UPSERT 触发的
+// INSERT OR IGNORE ... SELECT 遇到同一条 SELECT 里的重复行仍可能报
+// UNIQUE 错误。
 func (d *DB) EnsureItemGenresIndex() error {
 	stmts := []string{
-		`CREATE TRIGGER IF NOT EXISTS item_genres_ai AFTER INSERT ON items
+		`DROP TRIGGER IF EXISTS item_genres_ai`,
+		`CREATE TRIGGER item_genres_ai AFTER INSERT ON items
 WHEN new.genres <> ''
 BEGIN
     INSERT OR IGNORE INTO item_genres (item_id, genre)
     SELECT new.id, TRIM(CAST(g.value AS TEXT))
     FROM json_each(CASE WHEN json_valid(new.genres) THEN new.genres ELSE '[]' END) g
-    WHERE TRIM(COALESCE(CAST(g.value AS TEXT), '')) <> '';
+    WHERE TRIM(COALESCE(CAST(g.value AS TEXT), '')) <> ''
+    GROUP BY 2;
 END`,
-		`CREATE TRIGGER IF NOT EXISTS item_genres_au AFTER UPDATE OF genres ON items
+		`DROP TRIGGER IF EXISTS item_genres_au`,
+		`CREATE TRIGGER item_genres_au AFTER UPDATE OF genres ON items
 WHEN old.genres IS NOT new.genres
 BEGIN
     DELETE FROM item_genres WHERE item_id = old.id;
     INSERT OR IGNORE INTO item_genres (item_id, genre)
     SELECT new.id, TRIM(CAST(g.value AS TEXT))
     FROM json_each(CASE WHEN json_valid(new.genres) THEN new.genres ELSE '[]' END) g
-    WHERE TRIM(COALESCE(CAST(g.value AS TEXT), '')) <> '';
+    WHERE TRIM(COALESCE(CAST(g.value AS TEXT), '')) <> ''
+    GROUP BY 2;
 END`,
-		`CREATE TRIGGER IF NOT EXISTS item_genres_ad AFTER DELETE ON items
+		`DROP TRIGGER IF EXISTS item_genres_ad`,
+		`CREATE TRIGGER item_genres_ad AFTER DELETE ON items
 BEGIN
     DELETE FROM item_genres WHERE item_id = old.id;
 END`,

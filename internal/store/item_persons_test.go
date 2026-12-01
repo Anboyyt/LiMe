@@ -55,6 +55,35 @@ func TestItemPersonsIndexAndFilter(t *testing.T) {
 	}
 }
 
+// 演员 JSON 里出现大小写不同的同名条目时，UPSERT 触发的触发器曾报
+// UNIQUE constraint failed，导致整个条目写入失败、演员索引缺失。
+func TestItemPersonsIndexDedupesCaseVariants(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	if err := db.EnsureItemPersonsIndex(); err != nil {
+		t.Fatal(err)
+	}
+	for i, people := range []string{
+		`[{"Name":"X"},{"Name":"x"}]`,
+		`[{"Name":"X"},{"Name":"y"}]`,
+		`[{"Name":"X"},{"Name":"x"}]`,
+	} {
+		if err := db.UpsertItem(&Item{
+			ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+			Name: "m1", SortName: "m1", People: people, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("upsert %d: %v", i, err)
+		}
+	}
+	var got int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM item_persons WHERE item_id='m1'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != 1 {
+		t.Fatalf("item_persons rows = %d, want 1", got)
+	}
+}
+
 func TestBackfillItemPersons(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)

@@ -6,30 +6,40 @@ const itemPersonsBackfillKey = "item_persons_backfill"
 
 // EnsureItemPersonsIndex 创建维护 item_persons 的触发器。
 // 迁移文件按分号切分，BEGIN...END 里的分号会被切坏，所以触发器必须单独 Exec。
+//
+// 触发器每次启动都重建：老库里的定义可能是旧版本，IF NOT EXISTS 不会更新。
+// SELECT 里按 name_lower 聚合，是因为 SQLite 的 UPSERT 触发 AFTER UPDATE 时，
+// 同一条 INSERT OR IGNORE ... SELECT 里的重复行仍可能报 UNIQUE 错误
+// （people 里存在同名但大小写不同的演员时就会触发）。
 func (d *DB) EnsureItemPersonsIndex() error {
 	stmts := []string{
-		`CREATE TRIGGER IF NOT EXISTS item_persons_ai AFTER INSERT ON items
+		`DROP TRIGGER IF EXISTS item_persons_ai`,
+		`CREATE TRIGGER item_persons_ai AFTER INSERT ON items
 WHEN new.people <> ''
 BEGIN
     INSERT OR IGNORE INTO item_persons (item_id, name, name_lower)
     SELECT new.id,
-           TRIM(json_extract(p.value, '$.Name')),
+           MIN(TRIM(json_extract(p.value, '$.Name'))),
            LOWER(TRIM(json_extract(p.value, '$.Name')))
     FROM json_each(CASE WHEN json_valid(new.people) THEN new.people ELSE '[]' END) p
-    WHERE TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> '';
+    WHERE TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''
+    GROUP BY 3;
 END`,
-		`CREATE TRIGGER IF NOT EXISTS item_persons_au AFTER UPDATE OF people ON items
+		`DROP TRIGGER IF EXISTS item_persons_au`,
+		`CREATE TRIGGER item_persons_au AFTER UPDATE OF people ON items
 WHEN old.people IS NOT new.people
 BEGIN
     DELETE FROM item_persons WHERE item_id = old.id;
     INSERT OR IGNORE INTO item_persons (item_id, name, name_lower)
     SELECT new.id,
-           TRIM(json_extract(p.value, '$.Name')),
+           MIN(TRIM(json_extract(p.value, '$.Name'))),
            LOWER(TRIM(json_extract(p.value, '$.Name')))
     FROM json_each(CASE WHEN json_valid(new.people) THEN new.people ELSE '[]' END) p
-    WHERE TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> '';
+    WHERE TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''
+    GROUP BY 3;
 END`,
-		`CREATE TRIGGER IF NOT EXISTS item_persons_ad AFTER DELETE ON items
+		`DROP TRIGGER IF EXISTS item_persons_ad`,
+		`CREATE TRIGGER item_persons_ad AFTER DELETE ON items
 BEGIN
     DELETE FROM item_persons WHERE item_id = old.id;
 END`,

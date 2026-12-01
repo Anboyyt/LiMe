@@ -34,6 +34,33 @@ func TestItemGenresIndexAndFilter(t *testing.T) {
 	}
 }
 
+func TestItemGenresIndexDedupes(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	if err := db.EnsureItemGenresIndex(); err != nil {
+		t.Fatal(err)
+	}
+	for i, genres := range []string{
+		`["动作","动作"]`,
+		`["动作","动画"]`,
+		`["动作","动作"]`,
+	} {
+		if err := db.UpsertItem(&Item{
+			ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+			Name: "m1", SortName: "m1", Genres: genres, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("upsert %d: %v", i, err)
+		}
+	}
+	var got int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM item_genres WHERE item_id='m1'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != 1 {
+		t.Fatalf("item_genres rows = %d, want 1", got)
+	}
+}
+
 func TestBackfillItemGenres(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
