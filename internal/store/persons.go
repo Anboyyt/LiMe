@@ -13,6 +13,9 @@ type PersonImage struct {
 	ID       string
 	Name     string
 	ImageURL string
+	// CreatedAt 是这个人最早一条演员署名的入库时间，供 Emby 客户端
+	// （以及 NGi）按时间排序演员。0 表示没有可用时间。
+	CreatedAt int64
 }
 
 // personsBackfillSetting 标记 items.people 已经展开进 persons 表。
@@ -161,7 +164,11 @@ func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs 
 		return nil, 0, err
 	}
 
-	sqlText := `SELECT p.id, p.name, p.image_url FROM persons p WHERE ` + where + ` ORDER BY p.name COLLATE NOCASE`
+	sqlText := `SELECT p.id, p.name, p.image_url,
+		COALESCE((SELECT MIN(i.created_at) FROM item_persons ip
+			JOIN items i ON i.id = ip.item_id
+			WHERE ip.name_lower = LOWER(p.name) AND ip.is_actor = 1), 0)
+		FROM persons p WHERE ` + where + ` ORDER BY p.name COLLATE NOCASE`
 	if limit > 0 {
 		sqlText += ` LIMIT ? OFFSET ?`
 		args = append(args, limit, max0(start))
@@ -179,7 +186,7 @@ func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs 
 	out := make([]PersonImage, 0, 32)
 	for rows.Next() {
 		var p PersonImage
-		if err := rows.Scan(&p.ID, &p.Name, &p.ImageURL); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.ImageURL, &p.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, p)

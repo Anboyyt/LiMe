@@ -46,6 +46,56 @@ func TestPersonImageDownloadAndServe(t *testing.T) {
 
 // 收藏页会请求 /Persons?IsFavorite=true。LiMe 没有人物收藏数据，
 // 必须返回空，不能把全部演员当成收藏。
+// NGi 会带 ParentId 只取单个媒体库的演员；不带时会把全站演员都取走，
+// 大库超过 NGi 的 10 万分页上限就会报“分页结果不完整”。
+func TestPersonsScopedByParentId(t *testing.T) {
+	f := newUserFixture(t)
+	libA, err := f.env.db.CreateLibrary("库A", []string{t.TempDir()}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libB, err := f.env.db.CreateLibrary("库B", []string{t.TempDir()}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		lib  string
+		id   string
+		name string
+	}{
+		{libA.ID, "parent-a", "演员A"},
+		{libB.ID, "parent-b", "演员B"},
+	} {
+		if err := f.env.db.UpsertPersons([]store.PersonImage{
+			{ID: store.PersonID(x.name), Name: x.name},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.env.db.UpsertItem(&store.Item{
+			ID: x.id, LibraryID: x.lib, ParentID: x.lib, Type: store.TypeMovie,
+			Name: x.name, SortName: x.name,
+			People: `[{"Name":"` + x.name + `","Type":"Actor"}]`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rr := f.do(http.MethodGet, "/Persons?ParentId="+libA.ID, nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	var res dto.QueryResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalRecordCount != 1 || len(res.Items) != 1 || res.Items[0].Name != "演员A" {
+		t.Fatalf("parent scoped persons = %+v", res)
+	}
+	if res.Items[0].DateCreated == "" {
+		t.Fatal("DateCreated should be set for NGi recent ordering")
+	}
+}
+
 func TestPersonsFavoriteReturnsEmpty(t *testing.T) {
 	f := newUserFixture(t)
 	if err := f.env.db.UpsertPersons([]store.PersonImage{

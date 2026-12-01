@@ -50,6 +50,20 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// Emby 客户端（以及 NGi）会带 ParentId 把演员缩到单个媒体库。
+	// 不处理的话大库会把全站演员都返回，NGi 的分页上限（10 万）
+	// 会直接报“分页结果不完整”。
+	parentID := strings.TrimSpace(v.Get("ParentId"))
+	if parentID == "" {
+		parentID = strings.TrimSpace(v.Get("parentId"))
+	}
+	if parentID != "" {
+		if !h.canAccessLibrary(user, parentID) {
+			writeError(w, http.StatusForbidden, "Forbidden")
+			return
+		}
+		allowed, all = []string{parentID}, false
+	}
 	list, total, err := h.db.ListPersonsInLibraries(v.Get("SearchTerm"), start, limit, allowed, all)
 	if err != nil {
 		h.log.Error("list persons", "err", err)
@@ -132,6 +146,9 @@ func (h *Handler) personToDto(p *store.PersonImage) *dto.BaseItemDto {
 	}
 	if tags["Primary"] != "" {
 		d.PrimaryImageAspectRatio = 2.0 / 3.0
+	}
+	if p.CreatedAt > 0 {
+		d.DateCreated = time.Unix(p.CreatedAt, 0).UTC().Format(time.RFC3339)
 	}
 	return d
 }
