@@ -1,9 +1,12 @@
 package scrape
 
 import (
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
+
+	"lime/internal/tmdb"
 )
 
 // pace 是全局限流：多个 worker 并发调用时，两次请求之间仍至少间隔 paceInterval。
@@ -72,5 +75,26 @@ func TestNormalizeStillSize(t *testing.T) {
 	}
 	if v, ok := normalizeStillSize(" W300 "); !ok || v != "w300" {
 		t.Fatalf("normalizeStillSize = %q, %v; want w300", v, ok)
+	}
+}
+
+func TestGenresJSONNormalizesAliases(t *testing.T) {
+	raw := genresJSON([]tmdb.Genre{
+		{Name: "War & Politics"},
+		{Name: "Sci-Fi & Fantasy"},
+		{Name: "纪录"},
+	})
+	var got []string
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"战争", "科幻", "奇幻", "纪录片"}
+	if len(got) != len(want) {
+		t.Fatalf("genres = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("genres = %v, want %v", got, want)
+		}
 	}
 }

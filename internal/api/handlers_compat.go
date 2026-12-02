@@ -80,6 +80,56 @@ func (h *Handler) itemFilters(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// genreID 生成类型条目的稳定 ID。客户端拿 /Genres 或 /Items/Filters2
+// 返回的 Id 再请求 /Items?GenreIds=... 时，靠它反查类型名。
+func genreID(name string) string {
+	sum := sha1.Sum([]byte("genre:" + name))
+	return hex.EncodeToString(sum[:])
+}
+
+type nameIDPair struct {
+	Name string `json:"Name"`
+	Id   string `json:"Id"`
+}
+
+type nameValuePair struct {
+	Name  string `json:"Name"`
+	Value string `json:"Value"`
+}
+
+// itemFilters2 实现 Jellyfin 的新版筛选接口。老版 /Items/Filters 返回
+// 字符串数组，新版返回 {Id, Name}，jellyfin-web 用它生成 GenreIds。
+func (h *Handler) itemFilters2(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	allowed, all, aerr := h.allowedLibraries(user)
+	if aerr != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	var libIDs []string
+	if !all {
+		libIDs = allowed
+	}
+	opts, err := h.filterOptionsFor(libIDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	genres := make([]nameIDPair, 0, len(opts.Genres))
+	for _, name := range opts.Genres {
+		genres = append(genres, nameIDPair{Name: name, Id: genreID(name)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"Genres":            genres,
+		"Tags":              []string{},
+		"AudioLanguages":    []nameValuePair{},
+		"SubtitleLanguages": []nameValuePair{},
+	})
+}
+
 // genres 返回类型列表，部分客户端会单独请求。
 func (h *Handler) genres(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireUser(w, r)
@@ -103,11 +153,10 @@ func (h *Handler) genres(w http.ResponseWriter, r *http.Request) {
 	names := opts.Genres
 	items := make([]*dto.BaseItemDto, 0, len(names))
 	for _, name := range names {
-		sum := sha1.Sum([]byte("genre:" + name))
 		items = append(items, &dto.BaseItemDto{
 			Name:              name,
 			ServerId:          h.serverID,
-			Id:                hex.EncodeToString(sum[:]),
+			Id:                genreID(name),
 			Type:              "Genre",
 			IsFolder:          true,
 			ImageTags:         map[string]string{},

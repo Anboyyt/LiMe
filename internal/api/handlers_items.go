@@ -690,7 +690,7 @@ func (h *Handler) favoriteItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := parseItemQuery(r, user.ID)
+	q := h.parseItemQuery(r, user.ID)
 	q.FavoriteOnly = true
 	q.Limit = h.clampListLimit(q.Limit, 100)
 
@@ -741,7 +741,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 播放状态/收藏/续播筛选/播放日期排序都需要用户 ID。
-	q := parseItemQuery(r, user.ID)
+	q := h.parseItemQuery(r, user.ID)
 
 	// 演员不在 items 表里，转给 /Persons 的处理器（Android TV 的
 	// 「演员」分组和第三方客户端的演员搜索会发 IncludeItemTypes=Person）。
@@ -1665,10 +1665,10 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func parseItemQuery(r *http.Request, userID string) store.ItemQuery {
+func (h *Handler) parseItemQuery(r *http.Request, userID string) store.ItemQuery {
 	v := r.URL.Query()
 	filters := splitCSV(v.Get("Filters"))
-	return store.ItemQuery{
+	q := store.ItemQuery{
 		UserID:          userID,
 		IDs:             splitCSV(v.Get("Ids")),
 		NameStartsWith:  v.Get("NameStartsWith"),
@@ -1676,7 +1676,7 @@ func parseItemQuery(r *http.Request, userID string) store.ItemQuery {
 		Recursive:       strings.EqualFold(v.Get("Recursive"), "true"),
 		Types:           normalizeTypes(splitCSV(v.Get("IncludeItemTypes"))),
 		ExcludeTypes:    normalizeTypes(splitCSV(v.Get("ExcludeItemTypes"))),
-		Genres:          splitCSV(v.Get("Genres")),
+		Genres:          splitList(v.Get("Genres")),
 		Years:           parseInts(v.Get("Years")),
 		OfficialRatings: splitCSV(v.Get("OfficialRatings")),
 		SeasonID:        v.Get("SeasonId"),
@@ -1699,6 +1699,52 @@ func parseItemQuery(r *http.Request, userID string) store.ItemQuery {
 		// Jellyfin 客户端可以明确表示不需要总数，跳过 COUNT(*)。
 		SkipTotal: strings.EqualFold(v.Get("EnableTotalRecordCount"), "false"),
 	}
+	// GenreIds 是 /Genres 或 /Items/Filters2 返回的 ID，先还原成名字，
+	// 再交给 store 和 Genres 走同一套 item_genres 过滤。
+	if ids := splitList(v.Get("GenreIds")); len(ids) > 0 {
+		h.resolveGenreIDs(&q, ids)
+	}
+	return q
+}
+
+// resolveGenreIDs 把客户端传来的类型 ID 还原成类型名。
+// 一个都解析不出来时置 NoResults，避免忽略筛选退化成整库返回。
+func (h *Handler) resolveGenreIDs(q *store.ItemQuery, ids []string) {
+	opts, err := h.filterOptionsFor(nil)
+	if err != nil {
+		h.log.Error("resolve genre ids", "err", err)
+		q.NoResults = true
+		return
+	}
+	byID := make(map[string]string, len(opts.Genres))
+	for _, name := range opts.Genres {
+		byID[genreID(name)] = name
+	}
+	resolved := 0
+	for _, id := range ids {
+		if name := byID[strings.ToLower(strings.TrimSpace(id))]; name != "" {
+			q.GenreIDs = append(q.GenreIDs, name)
+			resolved++
+		}
+	}
+	if resolved == 0 {
+		q.NoResults = true
+	}
+}
+
+// splitList 同时接受 Jellyfin 的管道分隔（Genres）和逗号分隔（多数参数）。
+func splitList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '|' })
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func parseInts(s string) []int {

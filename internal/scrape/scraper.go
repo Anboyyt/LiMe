@@ -1176,6 +1176,9 @@ func genresJSON(gs []tmdb.Genre) string {
 			names = append(names, g.Name)
 		}
 	}
+	// TMDB 剧集会把类型合并成 "Sci-Fi & Fantasy"、"War & Politics"，
+	// 与电影里的「科幻」「战争」分裂成两个筛选值；写入时统一成中文常用名。
+	names = store.CanonicalGenres(names)
 	if len(names) == 0 {
 		return ""
 	}

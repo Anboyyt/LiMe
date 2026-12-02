@@ -246,6 +246,7 @@ var queryAliases = map[string]string{
 	"isPlayed":               "IsPlayed",
 	"isResumable":            "IsResumable",
 	"genres":                 "Genres",
+	"genreIds":               "GenreIds",
 	"years":                  "Years",
 	"officialRatings":        "OfficialRatings",
 	"person":                 "Person",

@@ -214,6 +214,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Items", h.queryItems)
 	mux.HandleFunc("GET /Items/Counts", h.itemCounts)
 	mux.HandleFunc("GET /Items/Filters", h.itemFilters)
+	mux.HandleFunc("GET /Items/Filters2", h.itemFilters2)
 	mux.HandleFunc("GET /Genres", h.genres)
 	mux.HandleFunc("GET /Persons", h.persons)
 	mux.HandleFunc("GET /Persons/{name}", h.personByName)

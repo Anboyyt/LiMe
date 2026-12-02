@@ -34,7 +34,7 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 	includeMedia := queryBoolDefault(v.Get("IncludeMedia"), true)
 	includePeople := queryBoolDefault(v.Get("IncludePeople"), false)
 
-	q := parseItemQuery(r, user.ID)
+	q := h.parseItemQuery(r, user.ID)
 	mediaTypes := mediaTypesOnly(q.Types)
 	// IncludeItemTypes=Person 也表示要人物（部分 Emby 客户端只传这一项）。
 	if containsFold(q.Types, "Person") {

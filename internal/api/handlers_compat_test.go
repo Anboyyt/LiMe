@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"lime/internal/dto"
@@ -53,6 +54,67 @@ func TestGenresFiltersAndItemMetadata(t *testing.T) {
 	}
 	if genres.TotalRecordCount != 2 || len(genres.Items) != 2 || genres.Items[0].Type != "Genre" {
 		t.Fatalf("genres = %+v", genres)
+	}
+
+	// 新版筛选接口：{Id, Name}，客户端拿 Id 走 GenreIds。
+	rr = f.do(http.MethodGet, "/Items/Filters2", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("filters2 = %d: %s", rr.Code, rr.Body.String())
+	}
+	var filters2 struct {
+		Genres []struct {
+			Name string
+			Id   string
+		}
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &filters2); err != nil {
+		t.Fatal(err)
+	}
+	if len(filters2.Genres) != 2 || filters2.Genres[0].Id == "" {
+		t.Fatalf("filters2 = %+v", filters2)
+	}
+	genreID := ""
+	for _, g := range filters2.Genres {
+		if g.Name == "动画" {
+			genreID = g.Id
+		}
+	}
+	if genreID == "" {
+		t.Fatalf("filters2 missing 动画: %+v", filters2.Genres)
+	}
+
+	// GenreIds、管道分隔的 Genres、camelCase 别名和搜索词类型匹配
+	// 都应该返回同一部片。
+	for _, path := range []string{
+		"/Items?Recursive=true&GenreIds=" + genreID,
+		"/Items?Recursive=true&genreIds=" + genreID,
+		"/Items?Recursive=true&Genres=" + url.QueryEscape("动画|奇幻"),
+		"/Items?Recursive=true&SearchTerm=" + url.QueryEscape("动画"),
+	} {
+		rr = f.do(http.MethodGet, path, nil, f.adminTok)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rr.Code, rr.Body.String())
+		}
+		var res dto.QueryResult
+		if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.TotalRecordCount != 1 || len(res.Items) != 1 || res.Items[0].Id != "m1" {
+			t.Fatalf("%s = total %d items %+v", path, res.TotalRecordCount, res.Items)
+		}
+	}
+
+	// 解析不出来的 GenreId 必须返回空，不能退化成整库。
+	rr = f.do(http.MethodGet, "/Items?Recursive=true&GenreIds=deadbeef", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("bad genre id = %d: %s", rr.Code, rr.Body.String())
+	}
+	var empty dto.QueryResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty.TotalRecordCount != 0 || len(empty.Items) != 0 {
+		t.Fatalf("bad genre id returned %d items", len(empty.Items))
 	}
 
 	rr = f.do(http.MethodGet, "/Items/m1", nil, f.adminTok)

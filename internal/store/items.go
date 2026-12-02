@@ -889,13 +889,18 @@ type ItemQuery struct {
 	LibraryID  string
 	LibraryIDs []string
 	// IDs 对应客户端的 ?Ids=a,b,c，按 ID 批取时不能退化成整库。
-	IDs             []string
-	NameStartsWith  string
-	ParentID        string
-	Recursive       bool
-	Types           []string
-	ExcludeTypes    []string
-	Genres          []string
+	IDs            []string
+	NameStartsWith string
+	ParentID       string
+	Recursive      bool
+	Types          []string
+	ExcludeTypes   []string
+	Genres         []string
+	// GenreIDs 是客户端 GenreIds 解析后的类型名。和 Genres 分开保存，
+	// 两个参数同时出现时按 AND 处理，与 Jellyfin 的两组条件一致。
+	GenreIDs []string
+	// NoResults 用于客户端传了无法解析的筛选 ID：返回空，不能退化成整库。
+	NoResults       bool
 	Years           []int
 	OfficialRatings []string
 	MaxRating       int // >0 时只返回 rating_score 0（未分级）或不高于该值的条目
@@ -919,9 +924,17 @@ type ItemQuery struct {
 }
 
 func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
-	where, args := d.buildItemWhere(q)
+	where, args, genreSearch := d.buildItemWhere(q)
 
 	order, orderArgs := buildOrderBy(q)
+	// 搜索词本身是一个类型名时，标题/原名命中排在类型命中前面，
+	// 否则搜「爱情」会被两千多条类型结果把标题匹配挤到后面。
+	if genreSearch && q.SearchTerm != "" {
+		like := "%" + strings.TrimSpace(q.SearchTerm) + "%"
+		order = `CASE WHEN items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ?
+THEN 0 ELSE 1 END, ` + order
+		orderArgs = append([]any{like, like, like}, orderArgs...)
+	}
 
 	// 随机排序要先知道总数才能算出随机窗口；SkipTotal 只负责普通分页，
 	// 这里必须补 COUNT，否则 total=0 会让 offset 恒为 0，每次都返回
@@ -999,9 +1012,22 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	return items, total, rows.Err()
 }
 
-func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any) {
+func (d *DB) genreExists(name string) bool {
+	var one int
+	err := d.QueryRow(`SELECT 1 FROM item_genres WHERE genre = ? LIMIT 1`, name).Scan(&one)
+	return err == nil
+}
+
+// buildItemWhere 返回 WHERE 条件、参数，以及本次搜索是否命中了类型名。
+// 最后一个返回值用于把标题命中排在类型命中前面。
+func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 	var where []string
 	var args []any
+	genreSearch := false
+
+	if q.NoResults {
+		where = append(where, "1 = 0")
+	}
 
 	if len(q.IDs) > 0 {
 		where = append(where, "id IN ("+placeholders(len(q.IDs))+")")
@@ -1151,6 +1177,14 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any) {
 			cond = "(" + cond + " OR items.id IN (SELECT ip.item_id FROM item_persons ip WHERE ip.name_lower = ?))"
 			condArgs = append(condArgs, strings.ToLower(name))
 		}
+		// 搜索词正好是某个类型名时，把该类型的片子也带出来。只做精确
+		// 匹配：类型只有几十个，精确匹配能走 item_genres(genre, item_id)
+		// 索引，也不会把「战」这种单字误当类型前缀污染结果。
+		if d.genreExists(term) {
+			cond = "(" + cond + " OR items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre = ?))"
+			condArgs = append(condArgs, term)
+			genreSearch = true
+		}
 		where = append(where, cond)
 		args = append(args, condArgs...)
 	}
@@ -1160,6 +1194,16 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any) {
 			"items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre IN ("+
 				placeholders(len(q.Genres))+"))")
 		for _, g := range q.Genres {
+			args = append(args, g)
+		}
+	}
+	if len(q.GenreIDs) > 0 {
+		// GenreIds 是客户端从 /Genres 拿到的 ID，已还原成类型名。
+		// 和 Genres 分开成两个条件，同时传时取交集。
+		where = append(where,
+			"items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre IN ("+
+				placeholders(len(q.GenreIDs))+"))")
+		for _, g := range q.GenreIDs {
 			args = append(args, g)
 		}
 	}
@@ -1181,7 +1225,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any) {
 		args = append(args, q.MaxRating)
 	}
 
-	return where, args
+	return where, args, genreSearch
 }
 
 // sortKeyExpr 与迁移 0020 里的表达式索引必须逐字一致，否则索引不生效。
