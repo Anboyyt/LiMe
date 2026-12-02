@@ -1452,6 +1452,49 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .play-bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
 .play-time { font-size: 11px; margin-top: 4px; }
 
+/* 后台任务 */
+.task-list { display: flex; flex-direction: column; gap: 2px; }
+.task-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--panel2);
+}
+.task-row:last-child { border-bottom: 0; }
+.task-row .dot { margin-top: 6px; flex: none; }
+.task-main { min-width: 0; flex: 1; }
+.task-title { font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-state {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--muted);
+}
+.task-state.state-running { color: var(--warn); }
+.task-state.state-error { color: var(--danger); }
+.task-state.state-partial { color: var(--warn); }
+.task-state.state-off { color: var(--muted); }
+.task-meta { font-size: 11px; margin-top: 3px; word-break: break-all; }
+.task-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+.task-bar .play-bar { flex: 1; max-width: 320px; }
+.task-running-tag {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--warn);
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--panel2);
+}
+
 .health-line {
   display: flex;
   flex-wrap: wrap;

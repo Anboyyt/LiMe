@@ -92,6 +92,20 @@
     return `${m} 分`;
   }
 
+  // 定时任务下次运行：显示「今天/明天 HH:MM（约 x 小时后）」。
+  function fmtNextRun(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    const now = new Date();
+    const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const sameDay = d.toDateString() === now.toDateString();
+    const mins = Math.round((ts * 1000 - Date.now()) / 60000);
+    let rel = '';
+    if (mins >= 0 && mins < 60) rel = `${mins} 分钟后`;
+    else if (mins >= 60 && mins < 1440) rel = `${Math.round(mins / 60)} 小时后`;
+    return `${sameDay ? '今天' : '明天'} ${hhmm}${rel ? `（${rel}）` : ''}`;
+  }
+
   let toastTimer = 0;
   function toast(msg, isErr = false) {
     const el = $('#toast');
@@ -508,7 +522,7 @@
         <td>${esc(TYPE_LABEL[it.Type] || it.Type)}${it.ProductionYear ? ' · ' + it.ProductionYear : ''}</td>
         <td class="muted" style="max-width:520px;word-break:break-all">${esc(it.Path || '')}</td>
         <td><a class="btn" href="/#/item/${encodeURIComponent(it.Id)}" target="_blank">去识别</a></td>
-      </tr>`).join('') || '<tr><td colspan="4" class="muted">全部条目都有 TMDB ID</td></tr>';
+      </tr>`).join('') || '<tr><td colspan="4" class="muted">没有待识别的条目；已有本地 .nfo 元数据的条目不会列在这里</td></tr>';
       body = `<table><thead><tr><th>名称</th><th>类型</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
     }
 
@@ -519,7 +533,7 @@
         <div class="row" style="margin:10px 0">
           ${canRetry ? '<button class="primary" data-action="retry-selected">重试选中</button>' : ''}
           <button data-action="attention-refresh">刷新</button>
-          <span class="muted">重试会在后台重新刮削，完成后刷新列表；识别请打开详情页使用「手动识别」。</span>
+          <span class="muted">重试会在后台重新刮削，完成后刷新列表；识别请打开详情页使用「手动识别」。已有本地 .nfo 元数据的条目不算待识别。</span>
         </div>
         ${body}
       </div>`;
@@ -542,10 +556,11 @@
 
   // ---------- 概览 ----------
   async function renderOverview() {
-    const [s, sessions, attention] = await Promise.all([
+    const [s, sessions, attention, taskAct] = await Promise.all([
       ensureStats(),
       api('/Sessions').catch(() => []),
       api('/web/api/attention').catch(() => null),
+      api('/web/api/tasks/active').catch(() => null),
     ]);
     renderSideFoot();
     $('#crumb').textContent = '概览';
@@ -617,6 +632,43 @@
     const diskPct = s.DiskTotalBytes > 0
       ? Math.round(((s.DiskTotalBytes - s.DiskFreeBytes) * 100) / s.DiskTotalBytes) : 0;
 
+    // 后台任务：在跑的带进度条，空闲的显示上次结果，定时任务显示下次运行时间。
+    const TASK_STATE_LABEL = {
+      running: '运行中', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
+    };
+    const taskDot = (st) =>
+      st === 'running' ? 'running'
+        : st === 'error' ? 'fail'
+          : st === 'partial' ? 'partial'
+            : st === 'off' ? '' : 'done';
+    const taskRows = ((taskAct && taskAct.Tasks) || []).map((t) => {
+      const pct = t.Total > 0 ? Math.min(100, Math.round((t.Processed * 100) / t.Total)) : 0;
+      const meta = [];
+      if (t.Detail) meta.push(esc(t.Detail));
+      if (t.Schedule) {
+        meta.push(`定时 ${esc(t.Schedule)}${t.NextRunAt ? `，下次 ${esc(fmtNextRun(t.NextRunAt))}` : ''}`);
+      } else if (t.State !== 'running' && t.LastFinished) {
+        meta.push(`上次 ${esc(fmtUnix(t.LastFinished))}`);
+      }
+      return `<div class="task-row">
+        <span class="dot ${taskDot(t.State)}"></span>
+        <div class="task-main">
+          <div class="task-title">${esc(t.Title)}
+            <span class="task-state state-${esc(t.State)}">${esc(TASK_STATE_LABEL[t.State] || t.State)}</span></div>
+          <div class="task-meta muted">${meta.join(' · ') || '—'}</div>
+          ${t.State === 'running' && t.Total > 0
+            ? `<div class="task-bar"><div class="play-bar"><i style="width:${pct}%"></i></div>
+                 <span class="muted">${t.Processed || 0}/${t.Total}（${pct}%）</span></div>`
+            : ''}
+        </div>
+      </div>`;
+    }).join('') || '<p class="muted" style="margin:0">没有后台任务</p>';
+    const taskPanel = `<div class="panel">
+        <h3>后台任务 ${taskAct && taskAct.Running
+          ? `<span class="task-running-tag">${taskAct.Running} 个进行中</span>` : ''}</h3>
+        <div class="task-list">${taskRows}</div>
+      </div>`;
+
     $('#view').innerHTML = `
       <div class="cards">
         <div class="card"><div class="k">媒体库</div><div class="v">${(st.Libraries || []).length}</div></div>
@@ -634,6 +686,8 @@
         <h3>正在播放</h3>
         ${playingRows}
       </div>
+
+      ${taskPanel}
 
       <div class="panel">
         <h3>扫描</h3>
@@ -680,11 +734,12 @@
         </table>
       </details>`;
 
-    // 扫描/刮削进行中时自动刷新进度
-    if (scan.Running || sc.Running) {
+    // 扫描/刮削变化快，3 秒刷；其它后台任务（探测、分析、回填）8 秒刷。
+    const fastRunning = scan.Running || sc.Running;
+    if (fastRunning || (taskAct && taskAct.Running > 0)) {
       setTimeout(() => {
         if ((location.hash || '#/overview') === '#/overview') route();
-      }, 3000);
+      }, fastRunning ? 3000 : 8000);
     }
   }
 
@@ -2470,8 +2525,9 @@
           body.TGProxy = ($('#tgProxy').value || '').trim();
           const tgToken = ($('#tgToken').value || '').trim();
           if (tgToken) body.TGBotToken = tgToken;
-          const events = Array.from(document.querySelectorAll('.tg-event:checked')).map((el) => el.value);
-          body.TGEvents = events.length === 4 ? 'all' : (events.length === 0 ? 'none' : events.join(','));
+          const tgAllEvents = document.querySelectorAll('.tg-event');
+          const events = Array.from(tgAllEvents).filter((el) => el.checked).map((el) => el.value);
+          body.TGEvents = events.length === tgAllEvents.length ? 'all' : (events.length === 0 ? 'none' : events.join(','));
         }
         const ingestEnabledEl = $('#ingestTGEnabled');
         if (ingestEnabledEl) {
@@ -2491,8 +2547,9 @@
           body.WebhookURL = ($('#webhookUrl').value || '').trim();
           const hookSecret = ($('#webhookSecret').value || '').trim();
           if (hookSecret) body.WebhookSecret = hookSecret;
-          const hookEv = Array.from(document.querySelectorAll('.hook-event:checked')).map((el) => el.value);
-          body.WebhookEvents = hookEv.length === 8 ? 'all' : (hookEv.length === 0 ? 'none' : hookEv.join(','));
+          const hookAllEvents = document.querySelectorAll('.hook-event');
+          const hookEv = Array.from(hookAllEvents).filter((el) => el.checked).map((el) => el.value);
+          body.WebhookEvents = hookEv.length === hookAllEvents.length ? 'all' : (hookEv.length === 0 ? 'none' : hookEv.join(','));
           const hookToken = ($('#webhookToken').value || '').trim();
           if (hookToken) body.WebhookToken = hookToken;
         }
@@ -2628,9 +2685,15 @@
         await copyText(el.dataset.id);
         break;
       case 'refresh-backdrops': {
-        if (!confirm('重新下载约 2.1 万张背景图，预计多占 15GB，期间会持续请求 TMDB。确定开始？')) break;
+        const sizeEl = $('#backdropSize');
+        const size = sizeEl ? sizeEl.value : 'original';
+        if (!confirm(`按 ${size} 重新下载约 2.1 万张背景图，预计多占 15GB，期间会持续请求 TMDB。确定开始？`)) break;
+        // 下拉框改了但没点保存时，以这次选择为准一起存下去。
+        if (sizeEl) {
+          await api('/web/api/settings', { method: 'PUT', body: JSON.stringify({ BackdropSize: size }) });
+        }
         await api('/web/api/images/backdrops', { method: 'POST' });
-        toast('已开始回填背景图，稍后刷新本页查看进度');
+        toast(`已开始按 ${size} 回填背景图，稍后刷新本页查看进度`);
         setTimeout(route, 1500);
         break;
       }
@@ -3107,7 +3170,7 @@
   async function pollGeoDownload() {
     for (let i = 0; i < 240; i++) {
       await new Promise((r) => setTimeout(r, 5000));
-      if (!location.hash.startsWith('#users')) return;
+      if (!location.hash.startsWith('#/users')) return;
       let st;
       try {
         st = await api('/web/api/access-control');
@@ -3144,8 +3207,11 @@
     if (!libAccessUser) return;
     const boxes = Array.from(document.querySelectorAll('#libAccessList input[type=checkbox]'));
     const checked = boxes.filter((b) => b.checked).map((b) => b.value);
-    // 全部勾选等价于不限制，后端用空数组表示默认全部。
-    const ids = boxes.length && checked.length === boxes.length ? [] : checked;
+    // 全选和全不选都等于「不限制」（后端用空数组表示默认全部）；
+    // 全不选容易被误当成「禁止访问」，保存前说明清楚。
+    if (boxes.length && checked.length === 0 &&
+      !confirm('全部取消勾选等于「不限制」，该用户能看到所有媒体库。\n\n确定保存？')) return;
+    const ids = boxes.length && (checked.length === 0 || checked.length === boxes.length) ? [] : checked;
     await api(`/web/api/users/${encodeURIComponent(libAccessUser.id)}/libraries`, {
       method: 'PUT',
       body: JSON.stringify({ LibraryIds: ids }),

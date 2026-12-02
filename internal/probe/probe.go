@@ -30,6 +30,7 @@ type Prober struct {
 	log        *slog.Logger
 	timeout    time.Duration
 	queue      chan probeJob
+	workers    int
 
 	// 指纹分析的默认参数；面板设置（segment_concurrency /
 	// segment_prefer_low_bitrate）运行时优先。
@@ -103,6 +104,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	if workers > 8 {
 		workers = 8
 	}
+	p.workers = workers
 	for i := 0; i < workers; i++ {
 		go p.worker()
 	}
@@ -117,6 +119,27 @@ func ffprobeAvailable() bool {
 
 // Enabled 表示 ffprobe 可用且配置打开了探测。
 func (p *Prober) Enabled() bool { return p != nil && p.enabled }
+
+// QueueStats 给运维面板展示探测队列的积压与在跑数量。
+type QueueStats struct {
+	Enabled  bool `json:"Enabled"`
+	Pending  int  `json:"Pending"`
+	Inflight int  `json:"Inflight"`
+	Workers  int  `json:"Workers"`
+}
+
+// QueueStats 返回队列快照。Pending 是还没被 worker 取走的任务，
+// Inflight 是已经取出、正在探测或分析的片源。
+func (p *Prober) QueueStats() QueueStats {
+	if p == nil {
+		return QueueStats{}
+	}
+	st := QueueStats{Enabled: p.enabled, Pending: len(p.queue), Workers: p.workers}
+	p.mu.Lock()
+	st.Inflight = len(p.inflight)
+	p.mu.Unlock()
+	return st
+}
 
 // Enqueue 把片源加入探测队列，返回一个完成信号（已在探测中则返回现有的）。
 func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {

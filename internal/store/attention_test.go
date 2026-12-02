@@ -12,6 +12,21 @@ func TestAttentionLists(t *testing.T) {
 		t.Fatalf("missing tmdb = %+v %v", noTmdb, err)
 	}
 
+	// 本地 .nfo 已写元数据的条目（scraped_at>0）不算待识别。
+	local := &Item{ID: "m-local", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+		Name: "本地元数据电影", SortName: "本地元数据电影", ScrapedAt: 123}
+	if err := db.UpsertItem(local); err != nil {
+		t.Fatal(err)
+	}
+	noTmdb, err = db.ItemsMissingTmdbID(50)
+	if err != nil || len(noTmdb) != 2 {
+		t.Fatalf("local metadata should be excluded, got %+v %v", noTmdb, err)
+	}
+	health, err := db.ScrapeHealth()
+	if err != nil || health.NoTmdbID != 2 {
+		t.Fatalf("health no tmdb = %d %v, want 2", health.NoTmdbID, err)
+	}
+
 	// 造两个同 TMDB ID 的电影，应该被识别为重复。
 	m1, _ := db.GetItem("m1")
 	m1.TmdbID = "999"

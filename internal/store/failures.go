@@ -129,7 +129,7 @@ func (d *DB) ScrapeHealth() (ScrapeHealth, error) {
 	var h ScrapeHealth
 	err := d.QueryRow(`
 		SELECT
-		  COALESCE(SUM(CASE WHEN (tmdb_id IS NULL OR tmdb_id = '') THEN 1 ELSE 0 END), 0),
+		  COALESCE(SUM(CASE WHEN (tmdb_id IS NULL OR tmdb_id = '') AND scraped_at = 0 THEN 1 ELSE 0 END), 0),
 		  COALESCE(SUM(CASE WHEN tmdb_id <> '' AND scraped_at = 0 THEN 1 ELSE 0 END), 0),
 		  COALESCE(SUM(CASE WHEN (image_path IS NULL OR image_path = '') THEN 1 ELSE 0 END), 0),
 		  COALESCE(SUM(CASE WHEN (backdrop_path IS NULL OR backdrop_path = '') THEN 1 ELSE 0 END), 0),

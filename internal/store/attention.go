@@ -39,7 +39,10 @@ func scanAttentionItem(row interface {
 	return it, nil
 }
 
-// ItemsMissingTmdbID 返回没有 TMDB ID 的电影/剧集。
+// ItemsMissingTmdbID 返回既没有 TMDB ID、也没有本地元数据的电影/剧集。
+// 本地 .nfo 解析成功时 applyLocalMeta 会写 scraped_at>0，这类条目
+// 使用本地元数据即可，不算「待识别」，否则艺术库这类无 TMDB 的库
+// 会把整库都当成待处理。
 func (d *DB) ItemsMissingTmdbID(limit int) ([]AttentionItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
@@ -48,6 +51,7 @@ func (d *DB) ItemsMissingTmdbID(limit int) ([]AttentionItem, error) {
 SELECT `+attentionColumns+`
 FROM items i
 WHERE i.type IN (?, ?) AND (i.tmdb_id IS NULL OR i.tmdb_id = '')
+  AND i.scraped_at = 0
 ORDER BY i.sort_name, i.id
 LIMIT ?`, TypeMovie, TypeSeries, limit)
 	if err != nil {
