@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"lime/internal/config"
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -31,6 +32,8 @@ type Prober struct {
 	timeout    time.Duration
 	queue      chan probeJob
 	workers    int
+	ingestMax  int
+	recentDays int
 
 	// 指纹分析的默认参数；面板设置（segment_concurrency /
 	// segment_prefer_low_bitrate）运行时优先。
@@ -48,8 +51,9 @@ type Prober struct {
 	segTrigMu   sync.Mutex
 	segTriggers map[string]time.Time
 
-	paused    atomic.Bool
-	fpRunning atomic.Bool
+	paused        atomic.Bool
+	fpRunning     atomic.Bool
+	fullRequested atomic.Bool
 	// fpSeasonLast 记录每季上次指纹分析时间，避免新集连续入库时反复扫同一季。
 	// fpSeasonFocus 记录上次分析覆盖的集；同一季里又来了新集时放行，
 	// 否则连续入库的第二集会因为 30 分钟去重被永久跳过。
@@ -70,7 +74,9 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		db:             db,
 		log:            log,
 		timeout:        cfg.ProbeTimeout,
-		queue:          make(chan probeJob, 256),
+		queue:          make(chan probeJob, 4096),
+		ingestMax:      cfg.ProbeIngestMax,
+		recentDays:     cfg.ProbeRecentDays,
 		inflight:       make(map[string]chan struct{}),
 		segTriggers:    make(map[string]time.Time),
 		fpSeasonLast:   make(map[string]time.Time),
@@ -102,8 +108,8 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	if workers <= 0 {
 		workers = 2
 	}
-	if workers > 8 {
-		workers = 8
+	if workers > 32 {
+		workers = 32
 	}
 	p.workers = workers
 	for i := 0; i < workers; i++ {
@@ -161,6 +167,108 @@ func (p *Prober) QueueStats() QueueStats {
 	return st
 }
 
+// FullRequested 表示用户点了「全量探测」，夜间探测会强制 scope=all。
+func (p *Prober) FullRequested() bool {
+	return p != nil && p.fullRequested.Load()
+}
+
+// FullProgress 返回全量探测的已处理/总数，用于面板进度条。
+func (p *Prober) FullProgress() (int, int) {
+	if p == nil || !p.fullRequested.Load() {
+		return 0, 0
+	}
+	var total int
+	if v, err := p.db.GetSetting("probe_full_total"); err == nil && v != "" {
+		total, _ = strconv.Atoi(v)
+	}
+	if total <= 0 {
+		return 0, 0
+	}
+	pending, _, _ := p.db.ProbePendingCounts()
+	done := total - pending
+	if done < 0 {
+		done = 0
+	}
+	if done > total {
+		done = total
+	}
+	return done, total
+}
+
+// RequestFullProbe 登记全量探测；实际执行仍受夜间时间窗限制。
+func (p *Prober) RequestFullProbe() error {
+	if p == nil || !p.enabled {
+		return fmt.Errorf("probe disabled")
+	}
+	p.fullRequested.Store(true)
+	if err := p.db.SetSetting("probe_full_requested", "true"); err != nil {
+		return err
+	}
+	total, _, _ := p.db.ProbePendingCounts()
+	_ = p.db.SetSetting("probe_full_total", strconv.Itoa(total))
+	p.log.Info("nightly probe full requested", "pending", total)
+	return nil
+}
+
+// CancelFullProbe 取消已登记的全量探测。
+func (p *Prober) CancelFullProbe() error {
+	if p == nil {
+		return nil
+	}
+	p.fullRequested.Store(false)
+	if err := p.db.SetSetting("probe_full_requested", "false"); err != nil {
+		return err
+	}
+	_ = p.db.SetSetting("probe_full_total", "0")
+	p.log.Info("nightly probe full cancelled")
+	return nil
+}
+
+// NightlyOpen 表示当前是否在夜间探测时间窗内。
+func (p *Prober) NightlyOpen() bool {
+	return p != nil && p.warmupConfig().open(time.Now())
+}
+
+func (p *Prober) finishFullProbeIfDone() {
+	if p == nil || !p.fullRequested.Load() {
+		return
+	}
+	total, _, _ := p.db.ProbePendingCounts()
+	if total > 0 {
+		return
+	}
+	p.fullRequested.Store(false)
+	_ = p.db.SetSetting("probe_full_requested", "false")
+	_ = p.db.SetSetting("probe_full_total", "0")
+	p.log.Info("nightly probe full done")
+}
+
+func (p *Prober) ingestLimit() int {
+	n := p.ingestMax
+	if v, err := p.db.GetSetting("probe_ingest_max"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil && x >= 0 {
+			n = x
+		}
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n
+}
+
+func (p *Prober) recentDaysValue() int {
+	n := p.recentDays
+	if v, err := p.db.GetSetting("probe_recent_days"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil && x > 0 {
+			n = x
+		}
+	}
+	if n <= 0 {
+		n = 30
+	}
+	return n
+}
+
 // Enqueue 把片源加入探测队列，返回一个完成信号（已在探测中则返回现有的）。
 func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || src == nil {
@@ -215,10 +323,13 @@ func WaitAll(chans []<-chan struct{}, d time.Duration) {
 	}
 }
 
-// WarmupConfig 控制后台预热探测的时机和范围。
+// DefaultNightlyWindow 是夜间探测默认时间窗。
+const DefaultNightlyWindow = "03:00-09:00"
+
+// WarmupConfig 控制后台夜间探测的时机和范围。
 type WarmupConfig struct {
 	Enabled bool
-	// Scope: favorites（收藏的电影/剧集单集）/ recent（最近 7 天+进度）/ all（全库）
+	// Scope: favorites（收藏）/ watching（收藏+在追）/ recent（最近 N 天+进度）/ all（全库）
 	Scope string
 	// StartMin/EndMin 是每天允许运行的时间窗（本地时区，-1 表示不限）。
 	StartMin int
@@ -276,7 +387,7 @@ func (c WarmupConfig) open(t time.Time) bool {
 	return m >= c.StartMin || m < c.EndMin // 跨午夜
 }
 
-// StartWarmup 设置预热参数并启动后台调度（调度协程只启动一次）。
+// StartWarmup 设置夜间探测参数并启动后台调度（调度协程只启动一次）。
 // 之后可以通过 SetWarmupConfig 在运行中修改范围/时间窗，无需重启。
 func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	if p == nil || !p.enabled {
@@ -289,6 +400,9 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 		p.log.Warn("reset stale segment targets failed", "err", err)
 	}
 	p.SetWarmupConfig(cfg)
+	if v, err := p.db.GetSetting("probe_full_requested"); err == nil && (v == "true" || v == "1") {
+		p.fullRequested.Store(true)
+	}
 
 	p.warmupMu.Lock()
 	already := p.warmupOn
@@ -297,13 +411,13 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	if already {
 		return
 	}
-	go p.runWarmup()
+	go p.runNightly()
 	go p.runFingerprintBackfill()
 	go p.runSegmentTargets()
 	go p.runRuntimeBackfill()
 }
 
-// runFingerprintBackfill 在预热时间窗内慢速补齐「整季都没有片头片尾」的收藏/在追剧。
+// runFingerprintBackfill 在夜间探测时间窗内慢速补齐「整季都没有片头片尾」的收藏/在追剧。
 // 一次只跑一季，避免和播放、刮削抢带宽；没有候选时每 5 分钟再看一次。
 func (p *Prober) runFingerprintBackfill() {
 	time.Sleep(5 * time.Minute)
@@ -322,8 +436,8 @@ func (p *Prober) runFingerprintBackfill() {
 }
 
 // runRuntimeBackfill 低速补齐「条目没有时长」的冷门片源。这些条目
-// 从来没人点开，warmup 的 favorites/watching scope 覆盖不到，时长会
-// 一直是 0，影响已看判定和进度条。只在预热时间窗内跑，每轮最多 5 条，
+// 从来没人点开，夜间探测的 favorites/watching scope 覆盖不到，时长会
+// 一直是 0，影响已看判定和进度条。只在夜间探测时间窗内跑，每轮最多 5 条，
 // 间隔 30 秒，避免和播放抢 PanSave / CDN。
 func (p *Prober) runRuntimeBackfill() {
 	time.Sleep(10 * time.Minute)
@@ -424,13 +538,13 @@ func (p *Prober) segmentPreferLowBitrate() bool {
 	return p.segPreferLow
 }
 
-// SetWarmupConfig 运行中更新预热参数，下一轮调度生效。
+// SetWarmupConfig 运行中更新夜间探测参数，下一轮调度生效。
 func (p *Prober) SetWarmupConfig(cfg WarmupConfig) {
 	if p == nil || !p.enabled {
 		return
 	}
 	if cfg.Batch <= 0 {
-		cfg.Batch = 50
+		cfg.Batch = 200
 	}
 	if cfg.MaxRun < 0 {
 		cfg.MaxRun = 0
@@ -444,7 +558,7 @@ func (p *Prober) SetWarmupConfig(cfg WarmupConfig) {
 		window = fmt.Sprintf("%02d:%02d-%02d:%02d",
 			cfg.StartMin/60, cfg.StartMin%60, cfg.EndMin/60, cfg.EndMin%60)
 	}
-	p.log.Info("probe warmup scheduled",
+	p.log.Info("nightly probe scheduled",
 		"enabled", cfg.Enabled, "scope", cfg.Scope, "window", window,
 		"max_run", cfg.MaxRun.String(), "batch", cfg.Batch)
 }
@@ -455,9 +569,9 @@ func (p *Prober) warmupConfig() WarmupConfig {
 	return p.warmupCfg
 }
 
-// runWarmup 是常驻调度：只在时间窗内跑，每次激活最多跑 MaxRun。
-func (p *Prober) runWarmup() {
-	// 启动后先让扫描/刮削忙完，再开始预热。
+// runNightly 是常驻调度：只在时间窗内跑，每次激活最多跑 MaxRun。
+func (p *Prober) runNightly() {
+	// 启动后先让扫描/刮削忙完，再开始夜间探测。
 	time.Sleep(2 * time.Minute)
 	for {
 		cfg := p.warmupConfig()
@@ -467,7 +581,7 @@ func (p *Prober) runWarmup() {
 		}
 
 		var deadline time.Time
-		if cfg.MaxRun > 0 {
+		if cfg.MaxRun > 0 && !p.FullRequested() {
 			deadline = time.Now().Add(cfg.MaxRun)
 		}
 		for {
@@ -475,25 +589,46 @@ func (p *Prober) runWarmup() {
 			if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
 				break
 			}
-			if !deadline.IsZero() && time.Now().After(deadline) {
-				p.log.Info("probe warmup run limit reached", "max_run", cfg.MaxRun.String())
+			// 全量探测不受单次 MaxRun 限制，只在夜间窗口结束时停。
+			// 全量探测中途被取消后，恢复普通夜间探测的 MaxRun。
+			if !p.FullRequested() && cfg.MaxRun > 0 && deadline.IsZero() {
+				deadline = time.Now().Add(cfg.MaxRun)
+			}
+			if !deadline.IsZero() && time.Now().After(deadline) && !p.FullRequested() {
+				p.log.Info("nightly probe run limit reached", "max_run", cfg.MaxRun.String())
 				break
 			}
-			n := p.warmupOnce(cfg.Batch, cfg.Scope)
+			// 夜间维护任务共用一把锁：扫描/备份/刮削/封面没结束时先等。
+			if !nightly.Mu.TryLock() {
+				time.Sleep(time.Second)
+				continue
+			}
+			scope := cfg.Scope
+			if p.FullRequested() {
+				scope = "all"
+			}
+			n := p.warmupOnce(cfg.Batch, scope)
 			m := 0
 			if cfg.Segments {
 				m = p.warmupSegmentsOnce(cfg.Batch, cfg.SegmentScope)
 			}
+			nightly.Mu.Unlock()
 			if n == 0 && m == 0 {
+				p.finishFullProbeIfDone()
 				break
 			}
-			time.Sleep(5 * time.Second)
+			// 正常批间只等 200ms；没取到活时等 1 秒再试。
+			delay := 200 * time.Millisecond
+			if n == 0 {
+				delay = time.Second
+			}
+			time.Sleep(delay)
 		}
 		time.Sleep(time.Minute)
 	}
 }
 
-// WarmSeries 立即把某部剧里未探测的单集加入队列。
+// WarmSeries 立即把某部剧里未探测的单集加入队列（即时探测）。
 // 播放开始时只传很小的 limit（当前是 2），避免一集起播就压几十集给 PanSave；
 // 整剧补探测交给看到 10 分钟后的 WarmSeriesSegments / 夜间回填。
 func (p *Prober) WarmSeries(seriesID string, limit int) {
@@ -515,7 +650,7 @@ func (p *Prober) WarmSeries(seriesID string, limit int) {
 				n++
 			}
 		}
-		p.log.Info("series warm queued", "series", seriesID, "sources", len(srcs), "queued", n)
+		p.log.Info("instant probe queued (series)", "series", seriesID, "sources", len(srcs), "queued", n)
 	}()
 }
 
@@ -599,7 +734,7 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 	}()
 }
 
-// WarmIngestedItems 实时监控发现新增/变更条目后立即排队，不等夜间预热窗口。
+// WarmIngestedItems 实时监控发现新增/变更条目后立即排队（即时探测）。
 // 未探测过的片源走完整探测（章节在同一次 ffprobe 里顺带取），
 // 已探测过的只补片段分析。
 func (p *Prober) WarmIngestedItems(itemIDs []string) int {
@@ -609,6 +744,11 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 	srcs, err := p.db.PrimarySourcesForItems(itemIDs)
 	if err != nil {
 		p.log.Warn("ingest source query failed", "items", len(itemIDs), "err", err)
+		return 0
+	}
+	if limit := p.ingestLimit(); limit > 0 && len(srcs) > limit {
+		p.log.Warn("instant probe skipped: batch too large",
+			"items", len(itemIDs), "sources", len(srcs), "max", limit)
 		return 0
 	}
 	queued := 0
@@ -626,7 +766,7 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 		}
 	}
 	if queued > 0 {
-		p.log.Info("ingest probe queued", "items", len(itemIDs), "sources", len(srcs), "queued", queued)
+		p.log.Info("instant probe queued", "items", len(itemIDs), "sources", len(srcs), "queued", queued)
 	}
 	// 章节扫描完成后如果一条片段都没有，再用音频指纹补这一季。
 	if len(chans) > 0 && p.segmentsOn.Load() {
@@ -676,7 +816,8 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 	switch mode {
 	case "all":
 	case "recent":
-		since = time.Now().Add(-7 * 24 * time.Hour).Unix()
+		days := p.recentDaysValue()
+		since = time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
 	case "watching":
 	default:
 		mode = "favorites"
@@ -684,10 +825,11 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 
 	srcs, err := p.db.SourcesForProbeWarmup(since, limit, mode)
 	if err != nil {
-		p.log.Warn("probe warmup query failed", "err", err)
+		p.log.Warn("nightly probe query failed", "err", err)
 		return 0
 	}
 	if len(srcs) == 0 {
+		p.finishFullProbeIfDone()
 		return 0
 	}
 
@@ -699,11 +841,15 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 	}
 	// 单批最多等 10 分钟，超时的继续在 worker 里跑。
 	WaitAll(chans, 10*time.Minute)
-	p.log.Info("probe warmup batch", "scope", scope, "queued", len(chans))
+	p.log.Info("nightly probe batch", "scope", scope, "queued", len(chans))
+	// 只有最后一批不满时才查一次剩余量，避免每批都做全表 COUNT。
+	if len(srcs) < limit {
+		p.finishFullProbeIfDone()
+	}
 	return len(chans)
 }
 
-// warmupSegmentsOnce 在预热窗口内补一批片头片尾。
+// warmupSegmentsOnce 在夜间探测窗口内补一批片头片尾。
 // QueueSegmentBackfill 手动把一批待分析条目排进队列（面板按钮/测试用）。
 func (p *Prober) QueueSegmentBackfill(limit int) int {
 	if p == nil || !p.enabled || !p.segmentsOn.Load() {
@@ -764,7 +910,8 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 	switch mode {
 	case "all":
 	case "recent":
-		since = time.Now().Add(-7 * 24 * time.Hour).Unix()
+		days := p.recentDaysValue()
+		since = time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
 	case "active", "watching", "favorites":
 	default:
 		mode = "active"
@@ -772,7 +919,7 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 
 	srcs, err := p.db.SourcesForSegmentWarmup(since, limit, mode)
 	if err != nil {
-		p.log.Warn("segment warmup query failed", "err", err)
+		p.log.Warn("nightly segment query failed", "err", err)
 		return 0
 	}
 	if len(srcs) == 0 {
@@ -785,14 +932,14 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 		}
 	}
 	WaitAll(chans, 10*time.Minute)
-	p.log.Info("segment warmup batch", "scope", mode, "queued", len(chans))
+	p.log.Info("nightly segment batch", "scope", mode, "queued", len(chans))
 	return len(chans)
 }
 
 func (p *Prober) worker() {
 	for job := range p.queue {
 		// 暂停后把已排队的任务直接跳过：片源仍是待探测，
-		// 恢复后预热/播放触发会重新排队，不会丢数据。
+		// 恢复后夜间探测/播放触发会重新排队，不会丢数据。
 		if p.paused.Load() {
 			p.finishJob(job.key)
 			continue
@@ -841,23 +988,12 @@ func (p *Prober) probeOne(id string) {
 		p.log.Warn("probe returned no streams", "item", src.ItemID)
 		return
 	}
-	if err := p.db.ReplaceMediaStreams(id, streams); err != nil {
-		_ = p.db.SetProbeResult(id, "failed", 0)
-		p.log.Warn("save probed streams failed", "item", src.ItemID, "err", err)
-		return
-	}
-
 	ticks := secondsToTicks(parseFloat(res.Format.Duration))
-	if err := p.db.SetProbeResult(id, "done", ticks); err != nil {
-		p.log.Warn("save probe status failed", "item", src.ItemID, "err", err)
+	// 轨道、探测状态和条目时长一次事务写入，减少并发探测时的写锁竞争。
+	if err := p.db.SaveProbeSuccess(id, src.ItemID, streams, ticks); err != nil {
+		_ = p.db.SetProbeResult(id, "failed", 0)
+		p.log.Warn("save probe result failed", "item", src.ItemID, "err", err)
 		return
-	}
-	// 把真实时长回填到条目：客户端靠 items.run_time_ticks 画进度条，
-	// 缺了它 /Items/Resume 里的条目看起来就像「没有播放记录」。
-	if ticks > 0 {
-		if err := p.db.FillItemRuntimeFromSources(src.ItemID); err != nil {
-			p.log.Warn("fill item runtime failed", "item", src.ItemID, "err", err)
-		}
 	}
 	// 章节和轨道是同一次 ffprobe 拿回来的：顺手把片头片尾落库，零额外流量。
 	if p.segmentsOn.Load() {

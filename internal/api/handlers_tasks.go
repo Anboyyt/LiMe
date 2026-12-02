@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"lime/internal/probe"
 	"lime/internal/scrape"
 	"lime/internal/store"
 )
@@ -150,8 +151,8 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			case st.Processed > 0:
 				detail = fmt.Sprintf("上次处理 %d 条", st.Processed)
 			}
-			at := ""
-			if v, err := h.db.GetSetting("scrape_daily_at"); err == nil {
+			at := h.cfg.ScrapeDailyAt
+			if v, err := h.db.GetSetting("scrape_daily_at"); err == nil && v != "" {
 				at = v
 			}
 			var actions []taskAction
@@ -221,6 +222,16 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			state = "running"
 		}
 		detail := strings.Join(parts, " · ")
+		full := h.prober.FullRequested()
+		if full {
+			if !h.prober.NightlyOpen() {
+				detail = "全量探测 · 等待夜间窗口"
+			} else if detail == "" {
+				detail = "全量探测 · 即将开始"
+			} else {
+				detail = "全量探测 · " + detail
+			}
+		}
 		if qs.Paused {
 			if detail == "" {
 				detail = "已暂停"
@@ -234,10 +245,20 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		if qs.Paused {
 			action = taskAction{Key: "resume", Label: "继续"}
 		}
+		actions := []taskAction{action}
+		if full {
+			actions = append(actions, taskAction{Key: "probe-full-cancel", Label: "取消全量"})
+		} else {
+			actions = append(actions, taskAction{Key: "probe-full-start", Label: "全量探测"})
+		}
+		schedule, next := nightlyProbeSchedule(h.warmupConfig())
+		processed, total := h.prober.FullProgress()
 		tasks = append(tasks, taskActivity{
 			Key: "probe", Title: "片源探测", Category: "task",
 			State: state, Detail: detail,
-			Actions: []taskAction{action},
+			Processed: processed, Total: total,
+			Schedule: schedule, NextRunAt: next,
+			Actions: actions,
 		})
 	}
 
@@ -392,6 +413,16 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func nightlyProbeSchedule(c probe.WarmupConfig) (string, int64) {
+	if c.StartMin < 0 || c.EndMin < 0 || c.StartMin == c.EndMin {
+		return "全天", 0
+	}
+	label := fmt.Sprintf("夜间 %02d:%02d-%02d:%02d",
+		c.StartMin/60, c.StartMin%60, c.EndMin/60, c.EndMin%60)
+	at := fmt.Sprintf("%02d:%02d", c.StartMin/60, c.StartMin%60)
+	return label, nextDailyUnix(at, time.Now())
+}
+
 // webTaskAction 从概览页「后台任务」直接控制任务：
 // 停止扫描/刮削、暂停/恢复探测、开关定时备份/封面和实时监控。
 func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
@@ -448,6 +479,16 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 				failed(err)
 				return
 			}
+		case "probe-full-start":
+			if err := h.prober.RequestFullProbe(); err != nil {
+				failed(err)
+				return
+			}
+		case "probe-full-cancel":
+			if err := h.prober.CancelFullProbe(); err != nil {
+				failed(err)
+				return
+			}
 		default:
 			bad("unsupported action")
 			return
@@ -485,7 +526,7 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "enable":
-			at := "04:30"
+			at := "01:30"
 			if v, err := h.db.GetSetting(backupAtPrevKey); err == nil {
 				if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
 					at = v
@@ -502,7 +543,7 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 	case "covers":
 		switch action {
 		case "disable":
-			cur := "04:10"
+			cur := "02:30"
 			if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 				cur = strings.TrimSpace(v)
 			}
@@ -514,7 +555,7 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "enable":
-			at := "04:10"
+			at := "02:30"
 			if v, err := h.db.GetSetting(coverAtPrevKey); err == nil {
 				if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
 					at = v

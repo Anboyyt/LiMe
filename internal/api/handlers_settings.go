@@ -72,6 +72,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			scanDaily = h.cfg.ScanDailyAt
 		}
 		scrapeDaily, _ := h.db.GetSetting("scrape_daily_at")
+		if scrapeDaily == "" {
+			scrapeDaily = h.cfg.ScrapeDailyAt
+		}
 		warm := h.warmupConfig()
 		backupAt := h.cfg.BackupDailyAt
 		if v, err := h.db.GetSetting("backup_daily_at"); err == nil && v != "" {
@@ -174,6 +177,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"ProbeScope":              warm.Scope,
 			"ProbeWindow":             warmupWindowLabel(warm),
 			"ProbeMaxRun":             shortDuration(warm.MaxRun),
+			"ProbeIngestMax":          h.probeIngestMaxValue(),
+			"ProbeRecentDays":         h.probeRecentDaysValue(),
+			"ProbeFull":               h.prober != nil && h.prober.FullRequested(),
 			"ProbePendingTotal":       pendingTotal,
 			"ProbePendingFavorites":   pendingFav,
 			"ProbePendingWatching":    pendingWatching,
@@ -248,6 +254,8 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			ProbeScope              *string `json:"ProbeScope"`
 			ProbeWindow             *string `json:"ProbeWindow"`
 			ProbeMaxRun             *string `json:"ProbeMaxRun"`
+			ProbeIngestMax          *int    `json:"ProbeIngestMax"`
+			ProbeRecentDays         *int    `json:"ProbeRecentDays"`
 			SegmentExtract          *bool   `json:"SegmentExtract"`
 			SegmentScope            *string `json:"SegmentScope"`
 			SegmentAutoAfter        *string `json:"SegmentAutoAfter"`
@@ -429,7 +437,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			switch scope {
 			case "favorites", "watching", "recent", "all":
 			default:
-				writeError(w, http.StatusBadRequest, "预热范围只能是 favorites/recent/all")
+				writeError(w, http.StatusBadRequest, "夜间探测范围只能是 favorites/watching/recent/all")
 				return
 			}
 			if err := h.db.SetSetting("probe_scope", scope); err != nil {
@@ -440,9 +448,12 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.ProbeWindow != nil {
 			window := strings.TrimSpace(*p.ProbeWindow)
-			if window == "" || strings.EqualFold(window, "all") {
+			if strings.EqualFold(window, "all") {
 				window = "all"
 			} else {
+				if window == "" {
+					window = probe.DefaultNightlyWindow
+				}
 				if _, _, ok := probe.ParseWindow(window); !ok {
 					writeError(w, http.StatusBadRequest, "时间窗格式应为 HH:MM-HH:MM，或 all 表示全天")
 					return
@@ -476,6 +487,26 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			probeChanged = true
+		}
+		if p.ProbeIngestMax != nil {
+			if *p.ProbeIngestMax < 0 {
+				writeError(w, http.StatusBadRequest, "即时探测上限必须 >= 0")
+				return
+			}
+			if err := h.db.SetSetting("probe_ingest_max", strconv.Itoa(*p.ProbeIngestMax)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+		if p.ProbeRecentDays != nil {
+			if *p.ProbeRecentDays <= 0 {
+				writeError(w, http.StatusBadRequest, "recent 范围天数必须 > 0")
+				return
+			}
+			if err := h.db.SetSetting("probe_recent_days", strconv.Itoa(*p.ProbeRecentDays)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
 		}
 		segmentChanged := false
 		if p.SegmentExtract != nil {
@@ -929,10 +960,16 @@ func (h *Handler) warmupConfig() probe.WarmupConfig {
 	if v, err := h.db.GetSetting("probe_window"); err == nil && v != "" {
 		window = v
 	}
-	if window != "" && !strings.EqualFold(window, "all") {
-		if s, e, ok := probe.ParseWindow(window); ok {
-			c.StartMin, c.EndMin = s, e
+	// 空值和格式错误回退默认夜间窗口；只有明确写 all 才允许全天。
+	if !strings.EqualFold(window, "all") {
+		if window == "" {
+			window = probe.DefaultNightlyWindow
 		}
+		s, e, ok := probe.ParseWindow(window)
+		if !ok {
+			s, e, _ = probe.ParseWindow(probe.DefaultNightlyWindow)
+		}
+		c.StartMin, c.EndMin = s, e
 	}
 	if v, err := h.db.GetSetting("probe_max_run"); err == nil && v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
@@ -1010,6 +1047,27 @@ func shortDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm", int(d/time.Minute))
 	}
 	return d.String()
+}
+
+func (h *Handler) probeIngestMaxValue() int {
+	if v, err := h.db.GetSetting("probe_ingest_max"); err == nil && v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return h.cfg.ProbeIngestMax
+}
+
+func (h *Handler) probeRecentDaysValue() int {
+	if v, err := h.db.GetSetting("probe_recent_days"); err == nil && v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	if h.cfg.ProbeRecentDays > 0 {
+		return h.cfg.ProbeRecentDays
+	}
+	return 30
 }
 
 func warmupWindowLabel(c probe.WarmupConfig) string {

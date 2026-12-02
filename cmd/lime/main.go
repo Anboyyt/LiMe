@@ -19,6 +19,7 @@ import (
 	"lime/internal/config"
 	"lime/internal/library"
 	"lime/internal/logbuf"
+	"lime/internal/nightly"
 	"lime/internal/scrape"
 	"lime/internal/store"
 )
@@ -421,6 +422,8 @@ func runDailyScan(cfg config.Config, db *store.DB, scanner *library.Scanner, scr
 }
 
 func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, logger *slog.Logger) {
+	nightly.Mu.Lock()
+	defer nightly.Mu.Unlock()
 	start := time.Now()
 	count, err := scanner.ScanAllFast()
 	if err != nil {
@@ -440,6 +443,9 @@ func runDailyScrape(cfg config.Config, db *store.DB, scraper *scrape.Scraper, lo
 	lastRun := ""
 	for {
 		raw, _ := db.GetSetting("scrape_daily_at")
+		if strings.TrimSpace(raw) == "" {
+			raw = cfg.ScrapeDailyAt
+		}
 		at := normalizeDaily(raw)
 		now := time.Now()
 		if at != "" && now.Format("15:04") == at {
@@ -448,12 +454,17 @@ func runDailyScrape(cfg config.Config, db *store.DB, scraper *scrape.Scraper, lo
 				lastRun = key
 				if !scraper.Enabled() {
 					logger.Warn("daily scrape skipped: TMDB key not configured")
-				} else if _, err := scraper.Run(); err != nil {
-					logger.Warn("daily scrape failed", "err", err)
-				} else if scraper.StartArtworkBackfill() {
-					// 刮削结束后顺手补齐缺海报/背景图的条目，避免它们
-					// 因为 scraped_at>0 永远被每日刮削跳过。
-					logger.Info("daily artwork backfill started")
+				} else {
+					nightly.Mu.Lock()
+					_, err := scraper.Run()
+					nightly.Mu.Unlock()
+					if err != nil {
+						logger.Warn("daily scrape failed", "err", err)
+					} else if scraper.StartArtworkBackfill() {
+						// 刮削结束后顺手补齐缺海报/背景图的条目，避免它们
+						// 因为 scraped_at>0 永远被每日刮削跳过。
+						logger.Info("daily artwork backfill started")
+					}
 				}
 			}
 		}
@@ -462,11 +473,11 @@ func runDailyScrape(cfg config.Config, db *store.DB, scraper *scrape.Scraper, lo
 }
 
 // runDailyCovers 每天夜间给所有库预生成封面，避免客户端首次打开时等待。
-// 默认 04:10，可用 settings.cover_daily_at 覆盖。
+// 默认 02:30，可用 settings.cover_daily_at 覆盖。
 func runDailyCovers(db *store.DB, handler *api.Handler, logger *slog.Logger) {
 	lastRun := ""
 	for {
-		at := "04:10"
+		at := "02:30"
 		if v, err := db.GetSetting("cover_daily_at"); err == nil && v != "" {
 			at = normalizeDaily(v)
 		}
@@ -476,7 +487,9 @@ func runDailyCovers(db *store.DB, handler *api.Handler, logger *slog.Logger) {
 			if lastRun != key {
 				lastRun = key
 				start := time.Now()
+				nightly.Mu.Lock()
 				handler.PreGenerateCovers()
+				nightly.Mu.Unlock()
 				logger.Info("daily cover generation done", "dur", time.Since(start).String())
 			}
 		}
@@ -600,6 +613,8 @@ func runBackupScheduler(cfg config.Config, db *store.DB, log *slog.Logger) {
 }
 
 func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) {
+	nightly.Mu.Lock()
+	defer nightly.Mu.Unlock()
 	start := time.Now()
 	name := "lime.db.bak-" + time.Now().Format("20060102-150405")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

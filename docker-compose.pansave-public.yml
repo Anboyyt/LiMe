@@ -42,8 +42,16 @@ services:
       # LIME_LIBRARIES: "电影|/strm/电影|movies;剧集|/strm/剧集|tvshows"
 
       LIME_SCAN_ON_START: "false"
-      LIME_SCAN_DAILY_AT: "03:30"
+      LIME_SCAN_DAILY_AT: "01:00"
+      LIME_SCRAPE_DAILY_AT: "02:00"
       LIME_REALTIME_MONITOR: "true"
+      # 片源探测：即时探测限制大批量入库，夜间窗口内不限时长
+      LIME_PROBE_WORKERS: "8"
+      LIME_PROBE_TIMEOUT: "20s"
+      LIME_PROBE_INGEST_MAX: "50"
+      LIME_PROBE_NIGHTLY_WINDOW: "03:00-09:00"
+      LIME_PROBE_NIGHTLY_MAX_RUN: "0"
+      LIME_PROBE_NIGHTLY_SCOPE: "recent"
 
       # ---- 302 地址改写（外网播放核心）----
       # 打开后 LiMe 会把 STRM 里 PanSave 的 host 换成客户端可达的地址：

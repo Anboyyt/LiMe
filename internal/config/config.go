@@ -112,6 +112,8 @@ type Config struct {
 	ScanInterval time.Duration
 	// 每天固定时间做增量扫描，格式 "HH:MM"（容器本地时区），空表示不启用。
 	ScanDailyAt string
+	// 每天固定时间做 TMDB 刮削，格式 "HH:MM"，空表示不启用（面板设置优先）。
+	ScrapeDailyAt string
 	// 实时监控媒体库目录（类似 Emby 的实时监控）：新 .strm 出现后增量解析。
 	RealtimeMonitor bool
 
@@ -121,15 +123,20 @@ type Config struct {
 	ProbeTimeout time.Duration
 	// PlaybackInfo 里最多同步等探测多久（首次播放会稍慢，0 = 完全异步）
 	ProbeSyncWait time.Duration
-	// 后台预热探测（让第一次起播不用现等 ffprobe）。
+	// 夜间补探测（让第一次起播不用现等 ffprobe）。
 	ProbeWarmup      bool
 	ProbeWarmupLimit int
-	// 预热范围：favorites（收藏）/ recent（最近 7 天+进度）/ all（全库）
+	// 夜间探测范围：favorites（收藏）/ watching（收藏+在追）/ recent（最近 N 天+进度）/ all（全库）
 	ProbeScope string
-	// 预热时间窗 "HH:MM-HH:MM"，空表示全天
+	// 夜间探测时间窗 "HH:MM-HH:MM"；空或格式错误回退默认窗口，all 表示全天
 	ProbeWindow string
 	// 每次激活后最长连续运行时长，0 表示跑到窗口结束
 	ProbeMaxRun time.Duration
+	// 单批入库超过这个片源数时不在入库时立即探测，交给夜间探测/播放触发。
+	// 0 表示不限制（兼容旧部署）。
+	ProbeIngestMax int
+	// recent 范围的天数，默认 30。
+	ProbeRecentDays int
 	// 片头片尾提取：章节随探测免费获取，回填补齐存量。
 	SegmentExtract bool
 	// 片段回填范围：favorites / watching / recent / all
@@ -218,16 +225,19 @@ func Load() Config {
 		ScanOnStart:             getbool("LIME_SCAN_ON_START", true),
 		ScanInterval:            getduration("LIME_SCAN_INTERVAL", 0),
 		ScanDailyAt:             strings.TrimSpace(os.Getenv("LIME_SCAN_DAILY_AT")),
+		ScrapeDailyAt:           strings.TrimSpace(os.Getenv("LIME_SCRAPE_DAILY_AT")),
 		RealtimeMonitor:         getbool("LIME_REALTIME_MONITOR", true),
 		ProbeEnabled:            getbool("LIME_PROBE_ENABLED", true),
 		ProbeWorkers:            getint("LIME_PROBE_WORKERS", 2),
 		ProbeTimeout:            getduration("LIME_PROBE_TIMEOUT", 30*time.Second),
 		ProbeSyncWait:           getduration("LIME_PROBE_SYNC_WAIT", 3*time.Second),
-		ProbeWarmup:             getbool("LIME_PROBE_WARMUP", true),
-		ProbeWarmupLimit:        getint("LIME_PROBE_WARMUP_LIMIT", 50),
-		ProbeScope:              getenv("LIME_PROBE_SCOPE", "favorites"),
-		ProbeWindow:             getenv("LIME_PROBE_WINDOW", "03:00-06:00"),
-		ProbeMaxRun:             getduration("LIME_PROBE_MAX_RUN", 2*time.Hour),
+		ProbeWarmup:             getboolAny(true, "LIME_PROBE_NIGHTLY_ENABLED", "LIME_PROBE_WARMUP"),
+		ProbeWarmupLimit:        getintAny(200, "LIME_PROBE_NIGHTLY_BATCH", "LIME_PROBE_WARMUP_LIMIT"),
+		ProbeScope:              getenvAny("recent", "LIME_PROBE_NIGHTLY_SCOPE", "LIME_PROBE_SCOPE"),
+		ProbeWindow:             getenvAny("03:00-09:00", "LIME_PROBE_NIGHTLY_WINDOW", "LIME_PROBE_WINDOW"),
+		ProbeMaxRun:             getdurationAny(0, "LIME_PROBE_NIGHTLY_MAX_RUN", "LIME_PROBE_MAX_RUN"),
+		ProbeIngestMax:          getNonNegIntAny(0, "LIME_PROBE_INGEST_MAX"),
+		ProbeRecentDays:         getNonNegIntAny(30, "LIME_PROBE_RECENT_DAYS"),
 		SegmentExtract:          getbool("LIME_SEGMENT_EXTRACT", true),
 		SegmentScope:            getenv("LIME_SEGMENT_SCOPE", "active"),
 		SegmentAutoAfter:        getduration("LIME_SEGMENT_AUTO_AFTER", 10*time.Minute),
@@ -236,7 +246,7 @@ func Load() Config {
 		StallAlertAfter:         getduration("LIME_STALL_ALERT_AFTER", 2*time.Minute),
 		StallAlertCooldown:      getduration("LIME_STALL_ALERT_COOLDOWN", 10*time.Minute),
 		BackdropWorkers:         getint("LIME_BACKDROP_WORKERS", 5),
-		BackupDailyAt:           getenv("LIME_BACKUP_DAILY_AT", "04:30"),
+		BackupDailyAt:           getenv("LIME_BACKUP_DAILY_AT", "01:30"),
 		BackupKeep:              getint("LIME_BACKUP_KEEP", 3),
 		BackupDir:               strings.TrimSpace(os.Getenv("LIME_BACKUP_DIR")),
 		TMDBAPIKey:              strings.TrimSpace(os.Getenv("LIME_TMDB_API_KEY")),
@@ -343,6 +353,65 @@ func normalizeKind(k string) string {
 		return "mixed"
 	}
 	return "auto"
+}
+
+// getenvAny 返回第一个非空环境变量，用于新名字优先、旧名字兜底。
+func getenvAny(def string, names ...string) string {
+	for _, name := range names {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+			return v
+		}
+	}
+	return def
+}
+
+func getboolAny(def bool, names ...string) bool {
+	v := getenvAny("", names...)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
+}
+
+func getintAny(def int, names ...string) int {
+	v := getenvAny("", names...)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
+}
+
+// getNonNegIntAny 允许 0，用于“0 = 不限制”的配置。
+func getNonNegIntAny(def int, names ...string) int {
+	v := getenvAny("", names...)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
+}
+
+func getdurationAny(def time.Duration, names ...string) time.Duration {
+	v := getenvAny("", names...)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
 }
 
 func getenv(key, def string) string {

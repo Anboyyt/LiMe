@@ -243,7 +243,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.ingestNotifier = notify.New(h.ingestTGConfig(), log)
 	h.webhook = notify.NewWebhook(h.webhookConfig(), log)
 	go h.runIngestNotifier()
-	// 面板里保存的预热设置优先于环境变量。
+	// 面板里保存的夜间探测设置优先于环境变量。
 	// 探测暂停是持久状态：容器重启后保持暂停，直到面板点「继续」。
 	if v, err := h.db.GetSetting("probe_paused"); err == nil && (v == "true" || v == "1") {
 		h.prober.SetPaused(true)
@@ -277,7 +277,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 }
 
 // QueueIngestProbe 实时监控发现新条目后立即排队探测/片段分析，
-// 不再等夜间预热窗口。由 cmd/lime 的 onIngest 回调调用。
+// 不再等夜间探测窗口。由 cmd/lime 的 onIngest 回调调用。
 func (h *Handler) QueueIngestProbe(ids []string) {
 	if h == nil || h.prober == nil {
 		return

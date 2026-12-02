@@ -75,3 +75,48 @@ func TestMediaStreamsBySources(t *testing.T) {
 		t.Fatalf("nil ids: %v", err)
 	}
 }
+
+func TestSaveProbeSuccessWritesInOneTransaction(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.UpsertLibrary("测试", "/strm", "mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "item", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie,
+		Name: "片", SortName: "片",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMediaSource(&MediaSource{
+		ID: "src", ItemID: "item", StrmPath: "/strm/x.strm", URL: "http://x",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ticks := int64(100 * 10_000_000)
+	if err := db.SaveProbeSuccess("src", "item", []MediaStream{
+		{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160},
+		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2},
+	}, ticks); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	var duration int64
+	if err := db.QueryRow(`SELECT probe_status, duration_ticks FROM media_sources WHERE id='src'`).Scan(&status, &duration); err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" || duration != ticks {
+		t.Fatalf("source = %s / %d", status, duration)
+	}
+	var runtime int64
+	if err := db.QueryRow(`SELECT run_time_ticks FROM items WHERE id='item'`).Scan(&runtime); err != nil {
+		t.Fatal(err)
+	}
+	if runtime != ticks {
+		t.Fatalf("item runtime = %d, want %d", runtime, ticks)
+	}
+	if got, err := db.MediaStreamsBySources([]string{"src"}); err != nil || len(got["src"]) != 2 {
+		t.Fatalf("streams = %v err=%v", got, err)
+	}
+}

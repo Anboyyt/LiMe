@@ -1946,32 +1946,37 @@
         <p class="muted" style="margin:6px 0 0">最近检测到 —— 内网：${esc((settings.SameStreamSeenPrivate || []).join('、') || '无')}；公网：${esc((settings.SameStreamSeenPublic || []).join('、') || '无')}</p>
         <p class="muted" style="margin:6px 0 0">环境变量 ${esc(settings.SameStreamEnvEntry || 'LIME_INTERNAL_URL')} / ${esc((settings.SameStreamEnvHosts || []).join(',') || 'LIME_PROXY_HOSTS')} 已设置时优先于这里。</p>
       </div>
-      <div class="panel" data-sys="playback"><h3>播放预热</h3>
+      <div class="panel" data-sys="playback"><h3>片源探测</h3>
         <div class="kv">
-          <div><b>状态</b><span>${settings.ProbeWarmup ? '已启用' : '已关闭'}</span></div>
-          <div><b>范围</b><span>${probeScopeLabel(settings.ProbeScope)}</span></div>
+          <div><b>夜间状态</b><span>${settings.ProbeWarmup ? '已启用' : '已关闭'}${settings.ProbeFull ? ' · 全量已登记' : ''}</span></div>
+          <div><b>夜间范围</b><span>${probeScopeLabel(settings.ProbeScope)}</span></div>
           <div><b>时间窗</b><span>${settings.ProbeWindow === 'all' ? '全天' : esc(settings.ProbeWindow)}</span></div>
-          <div><b>单次最长</b><span>${settings.ProbeMaxRun === '0' ? '不限' : esc(settings.ProbeMaxRun)}</span></div>
+          <div><b>单次最长</b><span>${settings.ProbeMaxRun === '0' ? '窗口内不限' : esc(settings.ProbeMaxRun)}</span></div>
+          <div><b>即时上限</b><span>${settings.ProbeIngestMax > 0 ? settings.ProbeIngestMax + ' 个片源/批' : '不限'}</span></div>
           <div><b>待探测</b><span>收藏 ${settings.ProbePendingFavorites || 0} / 收藏+在追 ${settings.ProbePendingWatching || 0} / 全部 ${settings.ProbePendingTotal || 0}</span></div>
         </div>
         <div class="row" style="margin-top:12px">
           <label class="check-field">
             <input type="checkbox" id="probeWarmup" ${settings.ProbeWarmup ? 'checked' : ''}>
-            <span>启用预热</span>
+            <span>启用夜间探测</span>
           </label>
           <select id="probeScope">
-            <option value="watching" ${settings.ProbeScope === 'watching' ? 'selected' : ''}>收藏 + 在追（推荐）</option>
-            <option value="favorites" ${settings.ProbeScope === 'favorites' ? 'selected' : ''}>只预热收藏</option>
-            <option value="recent" ${settings.ProbeScope === 'recent' ? 'selected' : ''}>最近 7 天 + 观看进度</option>
+            <option value="watching" ${settings.ProbeScope === 'watching' ? 'selected' : ''}>收藏 + 在追</option>
+            <option value="favorites" ${settings.ProbeScope === 'favorites' ? 'selected' : ''}>只探测收藏</option>
+            <option value="recent" ${settings.ProbeScope === 'recent' ? 'selected' : ''}>最近 30 天 + 观看进度</option>
             <option value="all" ${settings.ProbeScope === 'all' ? 'selected' : ''}>全库</option>
           </select>
-          <input id="probeWindow" placeholder="03:00-06:00，all=全天" style="max-width:220px"
-            value="${esc(settings.ProbeWindow || 'all')}">
-          <input id="probeMaxRun" placeholder="单次最长，如 2h、0=不限" style="max-width:180px"
-            value="${esc(settings.ProbeMaxRun || '2h')}">
-          <button class="primary" data-action="save-settings">保存预热</button>
+          <input id="probeWindow" placeholder="03:00-09:00，all=全天" style="max-width:220px"
+            value="${esc(settings.ProbeWindow || '03:00-09:00')}">
+          <input id="probeMaxRun" placeholder="0=窗口内不限" style="max-width:160px"
+            value="${esc(settings.ProbeMaxRun || '0')}">
+          <input id="probeIngestMax" type="number" min="0" placeholder="即时上限，0=不限" style="max-width:160px"
+            value="${settings.ProbeIngestMax == null ? 0 : settings.ProbeIngestMax}">
+          <input id="probeRecentDays" type="number" min="1" placeholder="recent 天数" style="max-width:120px"
+            value="${settings.ProbeRecentDays || 30}">
+          <button class="primary" data-action="save-settings">保存探测设置</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">后台预探测片源并缓存轨道信息，之后起播不再等 ffprobe。全库提取建议放凌晨窗口慢慢跑，随时可关。</p>
+        <p class="muted" style="margin:8px 0 0">即时探测只处理播放、详情页和小批量入库；夜间探测在时间窗内批量补历史片源，09:00 停止并保留进度。全量探测也只会在夜间窗口运行。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片头片尾</h3>
         <div class="kv">
@@ -2016,7 +2021,7 @@
           <button data-action="segment-add">加入提取</button>
         </div>
         <div id="segmentSearchResults" class="muted" style="margin-top:8px"></div>
-        <p class="muted" style="margin:8px 0 0">章节随预热探测顺手获取，零额外流量；没有标准章节的剧会在预热时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列。</p>
+        <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>卡顿告警</h3>
         <div class="kv">
@@ -2382,7 +2387,7 @@
   }
 
   function probeScopeLabel(scope) {
-    const labels = { active: '最近在看（≥10 分钟）', watching: '收藏 + 在追', favorites: '只收藏', recent: '最近 7 天 + 观看进度', all: '全库' };
+    const labels = { active: '最近在看（≥10 分钟）', watching: '收藏 + 在追', favorites: '只收藏', recent: '最近 30 天 + 观看进度', all: '全库' };
     return labels[scope] || esc(scope || '—');
   }
 
@@ -2529,6 +2534,10 @@
           body.ProbeScope = $('#probeScope').value;
           body.ProbeWindow = ($('#probeWindow').value || '').trim();
           body.ProbeMaxRun = ($('#probeMaxRun').value || '').trim();
+          const ingestEl = $('#probeIngestMax');
+          if (ingestEl) body.ProbeIngestMax = parseInt(ingestEl.value || '0', 10);
+          const recentEl = $('#probeRecentDays');
+          if (recentEl) body.ProbeRecentDays = parseInt(recentEl.value || '30', 10);
         }
         const segmentExtractEl = $('#segmentExtract');
         if (segmentExtractEl) {

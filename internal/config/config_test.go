@@ -126,3 +126,38 @@ func TestLoadPlaybackExplicitValues(t *testing.T) {
 		t.Fatalf("direct = %v auto=%v, want strict on", cfg.PlaybackDirectURL, cfg.PlaybackDirectURLAuto)
 	}
 }
+
+func TestProbeOptimizedDefaultsAndAliases(t *testing.T) {
+	for _, k := range []string{
+		"LIME_PROBE_WORKERS", "LIME_PROBE_TIMEOUT",
+		"LIME_PROBE_WARMUP", "LIME_PROBE_NIGHTLY_ENABLED",
+		"LIME_PROBE_WARMUP_LIMIT", "LIME_PROBE_NIGHTLY_BATCH",
+		"LIME_PROBE_SCOPE", "LIME_PROBE_NIGHTLY_SCOPE",
+		"LIME_PROBE_WINDOW", "LIME_PROBE_NIGHTLY_WINDOW",
+		"LIME_PROBE_MAX_RUN", "LIME_PROBE_NIGHTLY_MAX_RUN",
+		"LIME_PROBE_INGEST_MAX", "LIME_PROBE_RECENT_DAYS",
+	} {
+		unsetEnv(t, k)
+	}
+	c := Load()
+	if c.ProbeWorkers != 2 || c.ProbeWarmupLimit != 200 ||
+		c.ProbeScope != "recent" || c.ProbeWindow != "03:00-09:00" ||
+		c.ProbeMaxRun != 0 || c.ProbeIngestMax != 0 || c.ProbeRecentDays != 30 {
+		t.Fatalf("probe defaults = workers %d batch %d scope %q window %q maxrun %v ingest %d recent %d",
+			c.ProbeWorkers, c.ProbeWarmupLimit, c.ProbeScope, c.ProbeWindow,
+			c.ProbeMaxRun, c.ProbeIngestMax, c.ProbeRecentDays)
+	}
+
+	t.Setenv("LIME_PROBE_WORKERS", "8")
+	t.Setenv("LIME_PROBE_INGEST_MAX", "50")
+	t.Setenv("LIME_PROBE_WARMUP_WINDOW", "02:00-08:00")
+	t.Setenv("LIME_PROBE_NIGHTLY_WINDOW", "01:00-09:00")
+	t.Setenv("LIME_PROBE_WARMUP_LIMIT", "50")
+	t.Setenv("LIME_PROBE_NIGHTLY_BATCH", "300")
+	c = Load()
+	if c.ProbeWorkers != 8 || c.ProbeIngestMax != 50 ||
+		c.ProbeWindow != "01:00-09:00" || c.ProbeWarmupLimit != 300 {
+		t.Fatalf("probe overrides = workers %d ingest %d window %q batch %d",
+			c.ProbeWorkers, c.ProbeIngestMax, c.ProbeWindow, c.ProbeWarmupLimit)
+	}
+}

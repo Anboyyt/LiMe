@@ -49,7 +49,8 @@ services:
       # 大库启动不全量扫；首次启动后在面板里手动扫一次
       LIME_SCAN_ON_START: "false"
       # 每天固定时间做增量扫描（HH:MM，容器时区），留空关闭
-      LIME_SCAN_DAILY_AT: "03:30"
+      LIME_SCAN_DAILY_AT: "01:00"
+      LIME_SCRAPE_DAILY_AT: "02:00"
       # 监听媒体目录，PanSave 写入新 .strm 后自动入库
       LIME_REALTIME_MONITOR: "true"
 
@@ -92,9 +93,13 @@ services:
 
       # ---- 媒体信息探测（ffprobe 读远程轨道信息，结果缓存）----
       LIME_PROBE_ENABLED: "true"
-      LIME_PROBE_WORKERS: "2"
-      LIME_PROBE_TIMEOUT: "30s"
+      LIME_PROBE_WORKERS: "8"
+      LIME_PROBE_TIMEOUT: "20s"
       LIME_PROBE_SYNC_WAIT: "3s"
+      LIME_PROBE_INGEST_MAX: "50"
+      LIME_PROBE_NIGHTLY_WINDOW: "03:00-09:00"
+      LIME_PROBE_NIGHTLY_MAX_RUN: "0"
+      LIME_PROBE_NIGHTLY_SCOPE: "recent"
 
     volumes:
       # SQLite 数据库、海报/Logo 缓存、备份

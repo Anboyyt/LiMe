@@ -186,7 +186,11 @@ WHERE id = ?`, status, durationTicks, durationTicks, time.Now().Unix(), sourceID
 // 只补空值，不覆盖刮削出来的值，避免和 TMDB 数据来回打架。
 // 多版本（1080p/2160p）取最大值，保证先后探测不会让时长来回跳。
 func (d *DB) FillItemRuntimeFromSources(itemID string) error {
-	_, err := d.Exec(`
+	return fillItemRuntimeFromSources(d.DB, itemID)
+}
+
+func fillItemRuntimeFromSources(e execer, itemID string) error {
+	_, err := e.Exec(`
 UPDATE items SET run_time_ticks = (
   SELECT MAX(ms.duration_ticks) FROM media_sources ms
   WHERE ms.item_id = items.id AND ms.probe_status = 'done' AND ms.duration_ticks > 0
@@ -197,6 +201,32 @@ WHERE id = ? AND run_time_ticks = 0
     WHERE ms.item_id = items.id AND ms.probe_status = 'done' AND ms.duration_ticks > 0
   )`, itemID)
 	return err
+}
+
+// SaveProbeSuccess 把一次成功探测的轨道、状态和条目时长放在同一个事务里写。
+// 8 个探测 worker 并发时，分开提交会频繁争 SQLite 写锁。
+func (d *DB) SaveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := replaceMediaStreams(tx, sourceID, streams); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+UPDATE media_sources SET probe_status = 'done',
+  duration_ticks = CASE WHEN ? > 0 THEN ? ELSE duration_ticks END,
+  updated_at = ?
+WHERE id = ?`, durationTicks, durationTicks, time.Now().Unix(), sourceID); err != nil {
+		return err
+	}
+	if durationTicks > 0 {
+		if err := fillItemRuntimeFromSources(tx, itemID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func replaceMediaStreams(e execer, sourceID string, streams []MediaStream) error {

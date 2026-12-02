@@ -415,3 +415,79 @@ func TestConvertAttachedPicture(t *testing.T) {
 		t.Fatalf("90000fps cover type = %q", streams[2].Type)
 	}
 }
+
+// 一次入库超过上限时整批跳过即时探测，片源保持 none，交给夜间探测。
+func TestWarmIngestedItemsSkipsLargeBatch(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "lime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("t", "/t", "mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"m1", "m2"} {
+		if err := db.UpsertItem(&store.Item{
+			ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertMediaSource(&store.MediaSource{
+			ID: "s-" + id, ItemID: id, URL: "http://x/" + id, ProbeStatus: "none",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &Prober{
+		db:        db,
+		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		enabled:   true,
+		queue:     make(chan probeJob, 8),
+		inflight:  make(map[string]chan struct{}),
+		ingestMax: 1,
+	}
+	if n := p.WarmIngestedItems([]string{"m1", "m2"}); n != 0 {
+		t.Fatalf("large batch queued = %d, want 0", n)
+	}
+	if len(p.queue) != 0 {
+		t.Fatalf("queue length = %d, want 0", len(p.queue))
+	}
+}
+
+func TestFullProbeRequestPersistsAndWindow(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "lime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	p := &Prober{
+		db:       db,
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		enabled:  true,
+		queue:    make(chan probeJob, 8),
+		inflight: make(map[string]chan struct{}),
+	}
+	p.SetWarmupConfig(WarmupConfig{Enabled: true, StartMin: 180, EndMin: 360, Batch: 200})
+	if err := p.RequestFullProbe(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.FullRequested() {
+		t.Fatal("full probe should be requested")
+	}
+	if v, err := db.GetSetting("probe_full_requested"); err != nil || v != "true" {
+		t.Fatalf("persisted full probe = %q err=%v", v, err)
+	}
+	if err := p.CancelFullProbe(); err != nil {
+		t.Fatal(err)
+	}
+	if p.FullRequested() {
+		t.Fatal("full probe should be cancelled")
+	}
+}
