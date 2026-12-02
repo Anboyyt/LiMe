@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -1676,7 +1677,7 @@ func (h *Handler) parseItemQuery(r *http.Request, userID string) store.ItemQuery
 		Recursive:       strings.EqualFold(v.Get("Recursive"), "true"),
 		Types:           normalizeTypes(splitCSV(v.Get("IncludeItemTypes"))),
 		ExcludeTypes:    normalizeTypes(splitCSV(v.Get("ExcludeItemTypes"))),
-		Genres:          splitList(v.Get("Genres")),
+		Genres:          queryList(v, "Genres", "genres"),
 		Years:           parseInts(v.Get("Years")),
 		OfficialRatings: splitCSV(v.Get("OfficialRatings")),
 		SeasonID:        v.Get("SeasonId"),
@@ -1701,7 +1702,7 @@ func (h *Handler) parseItemQuery(r *http.Request, userID string) store.ItemQuery
 	}
 	// GenreIds 是 /Genres 或 /Items/Filters2 返回的 ID，先还原成名字，
 	// 再交给 store 和 Genres 走同一套 item_genres 过滤。
-	if ids := splitList(v.Get("GenreIds")); len(ids) > 0 {
+	if ids := queryList(v, "GenreIds", "genreIds"); len(ids) > 0 {
 		h.resolveGenreIDs(&q, ids)
 	}
 	return q
@@ -1730,6 +1731,25 @@ func (h *Handler) resolveGenreIDs(q *store.ItemQuery, ids []string) {
 	if resolved == 0 {
 		q.NoResults = true
 	}
+}
+
+// queryList 合并重复参数和分隔符两种写法。客户端可能发
+// genreIds=a,b，也可能发 genreIds=a&genreIds=b。
+func queryList(v url.Values, keys ...string) []string {
+	out := make([]string, 0, 4)
+	seen := make(map[string]bool, 4)
+	for _, key := range keys {
+		for _, raw := range v[key] {
+			for _, p := range splitList(raw) {
+				if seen[p] {
+					continue
+				}
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 // splitList 同时接受 Jellyfin 的管道分隔（Genres）和逗号分隔（多数参数）。
