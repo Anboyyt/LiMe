@@ -70,6 +70,7 @@ LIMIT ?`, TypeMovie, TypeSeries, limit)
 }
 
 // ItemsMissingArtwork 返回缺海报或缺背景图的电影/剧集。
+// 已经确认 TMDB 本身没有图的条目不列出，避免每次点重试都白跑。
 func (d *DB) ItemsMissingArtwork(limit int) ([]AttentionItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
@@ -78,6 +79,7 @@ func (d *DB) ItemsMissingArtwork(limit int) ([]AttentionItem, error) {
 SELECT `+attentionColumns+`
 FROM items i
 WHERE i.type IN (?, ?)
+  AND COALESCE(i.art_missing, 0) = 0
   AND (i.image_path = '' OR i.image_path IS NULL
        OR i.backdrop_path = '' OR i.backdrop_path IS NULL)
 ORDER BY i.sort_name, i.id

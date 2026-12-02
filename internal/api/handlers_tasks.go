@@ -253,6 +253,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			{"backdrop", "背景图回填", h.scraper.BackdropStatus()},
 			{"poster", "海报回填", h.scraper.PosterStatus()},
 			{"still", "剧照回填", h.scraper.StillStatus()},
+			{"artwork", "缺图回填", h.scraper.ArtworkStatus()},
 		}
 		for _, bf := range backfills {
 			st := bf.st
@@ -269,10 +270,15 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			default:
 				detail = fmt.Sprintf("上次完成 %d 张", st.Processed)
 			}
+			var actions []taskAction
+			if bf.key == "artwork" && st.Running {
+				actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+			}
 			tasks = append(tasks, taskActivity{
 				Key: bf.key, Title: bf.title, Category: "task",
 				State: state, Processed: st.Processed, Total: st.Total,
 				Detail: detail, LastFinished: st.LastFinished,
+				Actions: actions,
 			})
 		}
 	}
@@ -415,6 +421,15 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 			}
 		default:
 			bad("unsupported action")
+			return
+		}
+	case "artwork":
+		if action != "stop" {
+			bad("unsupported action")
+			return
+		}
+		if h.scraper == nil || !h.scraper.StopArtworkBackfill() {
+			writeError(w, http.StatusConflict, "没有正在运行的缺图回填")
 			return
 		}
 	case "backup":

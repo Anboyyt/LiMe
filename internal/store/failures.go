@@ -33,6 +33,7 @@ type ScrapeHealth struct {
 	MissingPoster   int `json:"MissingPoster"`
 	MissingBackdrop int `json:"MissingBackdrop"`
 	MissingArtwork  int `json:"MissingArtwork"`
+	NoArtwork       int `json:"NoArtwork"` // 已确认 TMDB 本身没有图
 }
 
 // RecordScrapeFailure 记录（或覆盖）某个条目某类失败。detail 只留前 400 字。
@@ -131,10 +132,12 @@ func (d *DB) ScrapeHealth() (ScrapeHealth, error) {
 		SELECT
 		  COALESCE(SUM(CASE WHEN (tmdb_id IS NULL OR tmdb_id = '') AND scraped_at = 0 THEN 1 ELSE 0 END), 0),
 		  COALESCE(SUM(CASE WHEN tmdb_id <> '' AND scraped_at = 0 THEN 1 ELSE 0 END), 0),
-		  COALESCE(SUM(CASE WHEN (image_path IS NULL OR image_path = '') THEN 1 ELSE 0 END), 0),
-		  COALESCE(SUM(CASE WHEN (backdrop_path IS NULL OR backdrop_path = '') THEN 1 ELSE 0 END), 0),
-		  COALESCE(SUM(CASE WHEN (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '') THEN 1 ELSE 0 END), 0)
+		  COALESCE(SUM(CASE WHEN COALESCE(art_missing, 0) = 0 AND (image_path IS NULL OR image_path = '') THEN 1 ELSE 0 END), 0),
+		  COALESCE(SUM(CASE WHEN COALESCE(art_missing, 0) = 0 AND (backdrop_path IS NULL OR backdrop_path = '') THEN 1 ELSE 0 END), 0),
+		  COALESCE(SUM(CASE WHEN COALESCE(art_missing, 0) = 0 AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '') THEN 1 ELSE 0 END), 0),
+		  COALESCE(SUM(CASE WHEN COALESCE(art_missing, 0) = 1 AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '') THEN 1 ELSE 0 END), 0)
 		FROM items WHERE type IN (?, ?)`,
-		TypeMovie, TypeSeries).Scan(&h.NoTmdbID, &h.Unscraped, &h.MissingPoster, &h.MissingBackdrop, &h.MissingArtwork)
+		TypeMovie, TypeSeries).Scan(&h.NoTmdbID, &h.Unscraped,
+		&h.MissingPoster, &h.MissingBackdrop, &h.MissingArtwork, &h.NoArtwork)
 	return h, err
 }

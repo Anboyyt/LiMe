@@ -1,0 +1,233 @@
+package scrape
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"lime/internal/store"
+	"lime/internal/tmdb"
+)
+
+const (
+	// TMDB 确实没有图的条目一个月复查一次；接口/下载失败的条目次日重试。
+	artworkNoSourceCooldown = 30 * 24 * time.Hour
+	artworkRetryCooldown    = 24 * time.Hour
+)
+
+// ArtworkStatus 返回缺图回填进度。
+func (s *Scraper) ArtworkStatus() BackfillStatus {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	return s.art
+}
+
+// StartArtworkBackfill 启动缺图回填；和其它图片回填任务互斥。
+func (s *Scraper) StartArtworkBackfill() bool {
+	s.backdropMu.Lock()
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
+		s.backdropMu.Unlock()
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.art = BackfillStatus{Running: true}
+	s.artCancel = cancel
+	s.backdropMu.Unlock()
+	go s.runArtworkBackfill(ctx)
+	return true
+}
+
+// StopArtworkBackfill 停止缺图回填，已处理的条目保留。
+func (s *Scraper) StopArtworkBackfill() bool {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	if !s.art.Running || s.artCancel == nil {
+		return false
+	}
+	s.artCancel()
+	return true
+}
+
+func (s *Scraper) runArtworkBackfill(ctx context.Context) {
+	now := time.Now().Unix()
+	items, err := s.db.MissingArtworkCandidates(
+		now-int64(artworkNoSourceCooldown/time.Second),
+		now-int64(artworkRetryCooldown/time.Second))
+	if err != nil {
+		s.finishArtwork(err)
+		return
+	}
+	s.backdropMu.Lock()
+	s.art.Total = len(items)
+	s.backdropMu.Unlock()
+	if len(items) == 0 {
+		s.finishArtwork(nil)
+		return
+	}
+
+	workers := s.cfg.BackdropWorkers
+	if workers <= 0 {
+		workers = 5
+	}
+	if workers > 16 {
+		workers = 16
+	}
+
+	jobs := make(chan store.MissingArtworkItem)
+	var wg sync.WaitGroup
+	var done, failed atomic.Int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range jobs {
+				noSource, err := s.refreshMissingArtwork(ctx, it)
+				if err != nil {
+					failed.Add(1)
+					s.log.Warn("artwork refresh failed",
+						"item", it.ID, "tmdb", it.TmdbID, "err", err)
+				}
+				// 接口/下载失败也要写检查时间，否则每轮都会重试同一批；
+				// 失败走 24 小时冷却，确认无图才走 30 天冷却。
+				// 手动停止时不写，让没处理完的条目下次直接重排。
+				if ctx.Err() == nil {
+					if markErr := s.db.MarkArtworkChecked(it.ID, noSource && err == nil); markErr != nil {
+						s.log.Warn("mark artwork checked failed", "item", it.ID, "err", markErr)
+					}
+				}
+				n := int(done.Add(1))
+				s.backdropMu.Lock()
+				s.art.Processed = n
+				s.backdropMu.Unlock()
+			}
+		}()
+	}
+
+loop:
+	for _, it := range items {
+		select {
+		case jobs <- it:
+		case <-ctx.Done():
+			break loop
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		s.finishArtwork(nil)
+		return
+	}
+	if n := int64(len(items)); n > 0 && failed.Load() == n {
+		s.finishArtwork(errors.New("全部条目处理失败，检查 TMDB Key / 代理"))
+		return
+	}
+	s.finishArtwork(nil)
+}
+
+func (s *Scraper) finishArtwork(err error) {
+	s.backdropMu.Lock()
+	s.art.Running = false
+	s.art.LastFinished = time.Now().Unix()
+	if err != nil {
+		s.art.LastError = err.Error()
+	} else {
+		s.art.LastError = ""
+	}
+	s.artCancel = nil
+	s.backdropMu.Unlock()
+}
+
+// refreshMissingArtwork 只补当前缺失的海报/背景图。
+// 返回值 noSource 表示 TMDB 图片列表里确实没有可用图（不是下载失败）。
+func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArtworkItem) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	noSource := false
+
+	if it.BackdropPath == "" {
+		var (
+			set *tmdb.ImageSet
+			err error
+		)
+		if it.Type == store.TypeMovie {
+			set, err = s.client.MovieImageSet(ctx, it.TmdbID)
+		} else {
+			set, err = s.client.TVImageSet(ctx, it.TmdbID)
+		}
+		if err != nil {
+			s.recordAPIError(it.ID, err)
+			// TMDB ID 本身失效（404）时没有可补的图，按「无图」处理，
+			// 避免每天重试同一个死 ID；失败记录仍留在刮削失败列表里。
+			var nf *tmdb.NotFoundError
+			if errors.As(err, &nf) {
+				return true, nil
+			}
+			return false, err
+		}
+		s.pace()
+		path := ""
+		if set != nil {
+			path = tmdb.PickBackdrop(set.Backdrops)
+		}
+		if path == "" {
+			// TMDB 本身没有背景图，清掉历史失败记录，不需要再报错。
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+			noSource = true
+		} else {
+			rel, err := s.client.DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
+			if err != nil {
+				_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+				return noSource, err
+			}
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+			if rel != "" && rel != it.BackdropPath {
+				if err := s.db.ReplaceBackdrop(it.ID, it.BackdropPath, rel); err != nil {
+					return noSource, err
+				}
+			}
+		}
+	}
+
+	if it.ImagePath == "" {
+		var (
+			path string
+			err  error
+		)
+		if it.Type == store.TypeMovie {
+			path, err = s.client.MoviePoster(ctx, it.TmdbID)
+		} else {
+			path, err = s.client.TVPoster(ctx, it.TmdbID)
+		}
+		if err != nil {
+			s.recordAPIError(it.ID, err)
+			var nf *tmdb.NotFoundError
+			if errors.As(err, &nf) {
+				return true, nil
+			}
+			return noSource, err
+		}
+		s.pace()
+		if path == "" {
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+			noSource = true
+		} else {
+			rel, err := s.client.DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
+			if err != nil {
+				_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+				return noSource, err
+			}
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+			if rel != "" && rel != it.ImagePath {
+				if err := s.db.SetPoster(it.ID, rel); err != nil {
+					return noSource, err
+				}
+			}
+		}
+	}
+
+	return noSource, nil
+}

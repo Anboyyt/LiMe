@@ -36,7 +36,7 @@ func (s *Scraper) maintenanceBusy() bool {
 	}
 	s.backdropMu.Lock()
 	defer s.backdropMu.Unlock()
-	return s.backdrop.Running || s.poster.Running || s.still.Running
+	return s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running
 }
 
 // StorageStats 统计 data/images 与 data/image-cache。孤儿文件是

@@ -43,6 +43,10 @@ func (h *Handler) webScrape(w http.ResponseWriter, r *http.Request) {
 			}
 			if err != nil {
 				h.log.Error("scrape failed", "mode", mode, "err", err)
+				return
+			}
+			if mode != "avatars" && h.scraper.StartArtworkBackfill() {
+				h.log.Info("artwork backfill started after scrape")
 			}
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]any{"Started": true})

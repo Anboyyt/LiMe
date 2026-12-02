@@ -72,6 +72,8 @@ type Scraper struct {
 	backdrop   BackdropStatus
 	poster     BackdropStatus
 	still      BackdropStatus
+	art        BackdropStatus
+	artCancel  context.CancelFunc
 
 	// 图片目录统计要遍历文件并扫引用表，缓存 60 秒。
 	storageMu      sync.Mutex

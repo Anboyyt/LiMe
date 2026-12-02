@@ -440,6 +440,10 @@ func runDailyScrape(cfg config.Config, db *store.DB, scraper *scrape.Scraper, lo
 					logger.Warn("daily scrape skipped: TMDB key not configured")
 				} else if _, err := scraper.Run(); err != nil {
 					logger.Warn("daily scrape failed", "err", err)
+				} else if scraper.StartArtworkBackfill() {
+					// 刮削结束后顺手补齐缺海报/背景图的条目，避免它们
+					// 因为 scraped_at>0 永远被每日刮削跳过。
+					logger.Info("daily artwork backfill started")
 				}
 			}
 		}

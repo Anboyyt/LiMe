@@ -87,6 +87,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /web/api/library-covers", h.webLibraryCovers)
 	mux.HandleFunc("GET /web/api/images/backdrops", h.webBackdrops)
 	mux.HandleFunc("POST /web/api/images/backdrops", h.webBackdrops)
+	mux.HandleFunc("GET /web/api/artwork/backfill", h.webArtworkBackfill)
+	mux.HandleFunc("POST /web/api/artwork/backfill", h.webArtworkBackfill)
 	mux.HandleFunc("GET /web/api/images/posters", h.webPosters)
 	mux.HandleFunc("POST /web/api/images/posters", h.webPosters)
 	mux.HandleFunc("GET /web/api/images/stills", h.webStills)

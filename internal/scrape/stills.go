@@ -23,7 +23,7 @@ func (s *Scraper) StillStatus() BackfillStatus {
 // StartStillBackfill 按当前尺寸重新下载单集剧照；与海报/背景图任务互斥。
 func (s *Scraper) StartStillBackfill() bool {
 	s.backdropMu.Lock()
-	if s.backdrop.Running || s.poster.Running || s.still.Running {
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
 		s.backdropMu.Unlock()
 		return false
 	}

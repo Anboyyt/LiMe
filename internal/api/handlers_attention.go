@@ -51,6 +51,7 @@ func (h *Handler) webAttention(w http.ResponseWriter, r *http.Request) {
 			"MissingPoster":   health.MissingPoster,
 			"MissingBackdrop": health.MissingBackdrop,
 			"MissingArtwork":  health.MissingArtwork,
+			"NoArtwork":       health.NoArtwork,
 			"Failures":        failureTotal,
 			"Duplicates":      dupCount,
 		},

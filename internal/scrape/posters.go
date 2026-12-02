@@ -23,7 +23,7 @@ func (s *Scraper) PosterStatus() BackfillStatus {
 // StartPosterBackfill 启动后台回填；已有任务（背景图或海报）在跑时返回 false。
 func (s *Scraper) StartPosterBackfill() bool {
 	s.backdropMu.Lock()
-	if s.backdrop.Running || s.poster.Running {
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
 		s.backdropMu.Unlock()
 		return false
 	}

@@ -504,7 +504,10 @@
           <td><button data-action="retry-one" data-id="${esc(it.Id)}">重试</button></td>
         </tr>`;
       }).join('') || '<tr><td colspan="6" class="muted">没有缺图条目</td></tr>';
-      body = `<table><thead><tr><th></th><th>名称</th><th>类型</th><th>缺失</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+      const noArt = n('NoArtwork');
+      body = `${noArt > 0
+        ? `<p class="muted" style="margin:0 0 8px">另有 ${noArt} 条经 TMDB 确认本身没有图，已从列表忽略，一个月后自动复查。</p>` : ''}
+        <table><thead><tr><th></th><th>名称</th><th>类型</th><th>缺失</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
     } else if (tab === 'dups') {
       const groups = (d.Duplicates || []).map((g) => `<div class="panel" style="margin-top:10px">
         <h3>TMDB ${esc(g.TmdbId)} · ${esc(TYPE_LABEL[g.Type] || g.Type)}</h3>
@@ -532,6 +535,8 @@
         <div class="tabs">${tabHTML}</div>
         <div class="row" style="margin:10px 0">
           ${canRetry ? '<button class="primary" data-action="retry-selected">重试选中</button>' : ''}
+          ${tab === 'missing' && n('MissingArtwork') > 0
+            ? '<button data-action="art-backfill">一键补齐缺图</button>' : ''}
           <button data-action="attention-refresh">刷新</button>
           <span class="muted">重试会在后台重新刮削，完成后刷新列表；识别请打开详情页使用「手动识别」。已有本地 .nfo 元数据的条目不算待识别。</span>
         </div>
@@ -2111,6 +2116,7 @@
           <div><b>存量：没 TMDB ID</b><span>${failures.Health.NoTmdbId || 0}</span></div>
           <div><b>存量：有 ID 但没刮过</b><span>${failures.Health.Unscraped || 0}</span></div>
           <div><b>存量：缺海报 / 缺背景图</b><span>${failures.Health.MissingPoster || 0} / ${failures.Health.MissingBackdrop || 0}</span></div>
+          <div><b>TMDB 确认无图</b><span>${failures.Health.NoArtwork || 0} 条</span></div>
         </div>
         <div class="row" style="margin-top:12px">
           <button data-action="download-failures">下载 CSV</button>
@@ -2414,6 +2420,12 @@
       case 'retry-selected': {
         const ids = Array.from(document.querySelectorAll('.attn-check:checked')).map((x) => x.value);
         await retryAttention(ids);
+        break;
+      }
+      case 'art-backfill': {
+        await api('/web/api/artwork/backfill', { method: 'POST' });
+        toast('已开始补齐缺图，进度见概览「后台任务」');
+        setTimeout(() => renderAttention(true), 3000);
         break;
       }
       case 'test-same-entry': {
@@ -2771,7 +2783,7 @@
           stop: '停止', disable: '关闭', pause: '暂停', resume: '继续', enable: '开启',
         };
         if (ctrl === 'stop' || ctrl === 'disable') {
-          const name = key === 'scan' ? '扫描' : key === 'scrape' ? '刮削' : key === 'backup' ? '定时备份' : key === 'covers' ? '定时封面预生成' : '实时监控';
+          const name = key === 'scan' ? '扫描' : key === 'scrape' ? '刮削' : key === 'backup' ? '定时备份' : key === 'covers' ? '定时封面预生成' : key === 'artwork' ? '缺图回填' : '实时监控';
           if (!confirm(`确定${labels[ctrl]}${name}？`)) break;
         }
         await api('/web/api/tasks/action', {
