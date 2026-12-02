@@ -82,9 +82,17 @@ func (h *Handler) itemFilters(w http.ResponseWriter, r *http.Request) {
 
 // genreID 生成类型条目的稳定 ID。客户端拿 /Genres 或 /Items/Filters2
 // 返回的 Id 再请求 /Items?GenreIds=... 时，靠它反查类型名。
+// 输出用 UUID 形式：Jellyfin 的 NameGuidPair.Id 声明为 uuid，部分官方
+// 客户端会按 UUID 解析，纯 40 位 SHA1 会解析失败。
 func genreID(name string) string {
 	sum := sha1.Sum([]byte("genre:" + name))
-	return hex.EncodeToString(sum[:])
+	sum[6] = (sum[6] & 0x0f) | 0x50 // version 5
+	sum[8] = (sum[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return hex.EncodeToString(sum[0:4]) + "-" +
+		hex.EncodeToString(sum[4:6]) + "-" +
+		hex.EncodeToString(sum[6:8]) + "-" +
+		hex.EncodeToString(sum[8:10]) + "-" +
+		hex.EncodeToString(sum[10:16])
 }
 
 type nameIDPair struct {

@@ -70,8 +70,8 @@ func TestGenresFiltersAndItemMetadata(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &filters2); err != nil {
 		t.Fatal(err)
 	}
-	if len(filters2.Genres) != 2 || filters2.Genres[0].Id == "" {
-		t.Fatalf("filters2 = %+v", filters2)
+	if len(filters2.Genres) != 2 || len(filters2.Genres[0].Id) != 36 {
+		t.Fatalf("filters2 = %+v (genre Id must be UUID form)", filters2)
 	}
 	genreID := ""
 	for _, g := range filters2.Genres {
