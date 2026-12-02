@@ -95,6 +95,14 @@ func genreID(name string) string {
 		hex.EncodeToString(sum[10:16])
 }
 
+// legacyGenreID 是 v1.9.31 之前 /Genres 返回的 40 位 SHA1。
+// 客户端会把类型 ID 缓存到本地，升级后仍可能拿旧 ID 来筛选；解析时
+// 同时认旧 ID，避免筛选页突然变空。
+func legacyGenreID(name string) string {
+	sum := sha1.Sum([]byte("genre:" + name))
+	return hex.EncodeToString(sum[:])
+}
+
 type nameIDPair struct {
 	Name string `json:"Name"`
 	Id   string `json:"Id"`

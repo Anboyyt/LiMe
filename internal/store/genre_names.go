@@ -47,6 +47,17 @@ var genreAliases = map[string][]string{
 	"纪录":                 {"纪录片"},
 }
 
+// GenreAliasNames 返回所有会被归一化的旧类型名。
+// 客户端升级前缓存的 GenreIds 用的是旧名字的哈希，需要把它们也映射回
+// 归一化后的类型，否则旧筛选会变成空列表。
+func GenreAliasNames() []string {
+	out := make([]string, 0, len(genreAliases))
+	for name := range genreAliases {
+		out = append(out, name)
+	}
+	return out
+}
+
 // CanonicalGenres 归一化类型名并去重，保持原始顺序。
 // 不在映射表里的名字原样保留（本地 NFO 的类型/标签不要动）。
 func CanonicalGenres(names []string) []string {

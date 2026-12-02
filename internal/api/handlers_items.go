@@ -1717,15 +1717,49 @@ func (h *Handler) resolveGenreIDs(q *store.ItemQuery, ids []string) {
 		q.NoResults = true
 		return
 	}
-	byID := make(map[string]string, len(opts.Genres))
-	for _, name := range opts.Genres {
-		byID[genreID(name)] = name
+	byID := make(map[string][]string, len(opts.Genres)*2)
+	add := func(id string, names ...string) {
+		if id == "" || len(names) == 0 {
+			return
+		}
+		seen := make(map[string]bool, len(byID[id]))
+		for _, n := range byID[id] {
+			seen[n] = true
+		}
+		for _, n := range names {
+			if n != "" && !seen[n] {
+				seen[n] = true
+				byID[id] = append(byID[id], n)
+			}
+		}
 	}
+	for _, name := range opts.Genres {
+		// 新 UUID 和旧 40 位 SHA1 都认：旧 ID 是 v1.9.31 前缓存在客户端的。
+		add(genreID(name), name)
+		add(legacyGenreID(name), name)
+	}
+	// 旧类型名（Sci-Fi & Fantasy、War & Politics、纪录、动作冒险）已经被
+	// 归一化掉，但客户端可能还缓存着它们的旧 ID，映射到归一化后的类型。
+	for _, alias := range store.GenreAliasNames() {
+		add(legacyGenreID(alias), store.CanonicalGenres([]string{alias})...)
+	}
+
 	resolved := 0
+	seenGenre := make(map[string]bool, len(q.GenreIDs)+2)
+	for _, existing := range q.GenreIDs {
+		seenGenre[existing] = true
+	}
 	for _, id := range ids {
-		if name := byID[strings.ToLower(strings.TrimSpace(id))]; name != "" {
-			q.GenreIDs = append(q.GenreIDs, name)
-			resolved++
+		names := byID[strings.ToLower(strings.TrimSpace(id))]
+		if len(names) == 0 {
+			continue
+		}
+		resolved++
+		for _, name := range names {
+			if !seenGenre[name] {
+				seenGenre[name] = true
+				q.GenreIDs = append(q.GenreIDs, name)
+			}
 		}
 	}
 	if resolved == 0 {

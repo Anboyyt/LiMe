@@ -482,15 +482,20 @@
 
     let body = '';
     if (tab === 'failures') {
-      const rows = (d.Failures || []).map((f) => `<tr>
+      const rows = (d.Failures || []).map((f) => {
+        const gone = !f.Name && !f.Type;
+        return `<tr>
         <td><input type="checkbox" class="attn-check" value="${esc(f.ItemId)}"></td>
-        <td><a href="/#/item/${encodeURIComponent(f.ItemId)}" target="_blank">${esc(f.Name || f.ItemId)}</a></td>
+        <td>${gone
+          ? `<span class="muted">条目已不存在</span><br><code>${esc(f.ItemId)}</code>`
+          : `<a href="/#/item/${encodeURIComponent(f.ItemId)}" target="_blank">${esc(f.Name)}</a>`}</td>
         <td>${esc(TYPE_LABEL[f.Type] || f.Type || '—')}</td>
         <td>${esc(FAILURE_KIND[f.Kind] || f.Kind)}</td>
         <td class="muted" style="max-width:360px;word-break:break-all">${esc(f.Detail || '')}</td>
         <td class="muted" style="max-width:360px;word-break:break-all">${esc(f.Path || '')}</td>
-        <td><button data-action="retry-one" data-id="${esc(f.ItemId)}">重试</button></td>
-      </tr>`).join('') || '<tr><td colspan="7" class="muted">没有刮削失败</td></tr>';
+        <td>${gone ? '<span class="muted">—</span>' : `<button data-action="retry-one" data-id="${esc(f.ItemId)}">重试</button>`}</td>
+      </tr>`;
+      }).join('') || '<tr><td colspan="7" class="muted">没有刮削失败</td></tr>';
       body = `<table><thead><tr><th></th><th>名称</th><th>类型</th><th>问题</th><th>详情</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
     } else if (tab === 'missing') {
       const rows = (d.MissingArt || []).map((it) => {

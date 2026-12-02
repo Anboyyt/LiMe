@@ -150,6 +150,11 @@ func main() {
 	} else if n > 0 {
 		logger.Info("orphan items removed", "count", n)
 	}
+	if n, err := db.PurgeOrphanScrapeFailures(); err != nil {
+		logger.Warn("purge orphan scrape failures", "err", err)
+	} else if n > 0 {
+		logger.Info("orphan scrape failures removed", "count", n)
+	}
 
 	// 清理不发 Stopped 的客户端留下的僵尸会话，以及 90 天前的卡顿记录。
 	purgeOld := func() {

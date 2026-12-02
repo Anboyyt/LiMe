@@ -137,3 +137,35 @@ func TestPurgeOrphanItemsSkipsEmptySourceTable(t *testing.T) {
 		t.Fatal("item should be kept when source table is empty")
 	}
 }
+
+func TestPurgeOrphanScrapeFailures(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	if err := db.UpsertItem(&Item{
+		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+		Name: "有效条目", SortName: "有效条目", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordScrapeFailure("m1", FailureNotFound, "404"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO scrape_failures (item_id, kind, detail, updated_at)
+		VALUES ('gone', 'not_found', 'legacy', 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := db.PurgeOrphanScrapeFailures()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("purged = %d, want 1", n)
+	}
+	if ok, err := db.HasScrapeFailure("m1"); err != nil || !ok {
+		t.Fatalf("valid failure should stay: ok=%v err=%v", ok, err)
+	}
+	if ok, err := db.HasScrapeFailure("gone"); err != nil || ok {
+		t.Fatalf("orphan failure should be removed: ok=%v err=%v", ok, err)
+	}
+}

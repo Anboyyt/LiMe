@@ -115,6 +115,20 @@ func (d *DB) ClearScrapeFailure(itemID string, kinds ...string) error {
 	return err
 }
 
+// PurgeOrphanScrapeFailures 删除条目已经不存在的历史失败记录。
+// 扫描/去重删掉条目时不会级联清理这张表（没有外键），旧版本留下的
+// 失败行会让「待处理」页显示一串裸 item ID，点重试也没有对象。
+func (d *DB) PurgeOrphanScrapeFailures() (int, error) {
+	res, err := d.Exec(`
+DELETE FROM scrape_failures
+WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = scrape_failures.item_id)`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // ScrapeFailureCounts 按类型统计失败条目数。
 func (d *DB) ScrapeFailureCounts() (map[string]int, error) {
 	rows, err := d.Query(`SELECT kind, COUNT(*) FROM scrape_failures GROUP BY kind`)

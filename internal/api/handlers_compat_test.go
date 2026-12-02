@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -83,10 +85,19 @@ func TestGenresFiltersAndItemMetadata(t *testing.T) {
 		t.Fatalf("filters2 missing 动画: %+v", filters2.Genres)
 	}
 
-	// GenreIds、管道分隔的 Genres、camelCase 别名和搜索词类型匹配
-	// 都应该返回同一部片。
+	// v1.9.31 之前缓存在客户端的 40 位 SHA1 类型 ID 也要继续能用。
+	legacySum := sha1.Sum([]byte("genre:动画"))
+	legacyID := hex.EncodeToString(legacySum[:])
+	// 旧类型名 Sci-Fi & Fantasy 已被归一化成 科幻 + 奇幻，旧 ID 也要能解析。
+	aliasSum := sha1.Sum([]byte("genre:Sci-Fi & Fantasy"))
+	aliasID := hex.EncodeToString(aliasSum[:])
+
+	// GenreIds、旧 SHA1 ID、管道分隔的 Genres、camelCase 别名和
+	// 搜索词类型匹配都应该返回同一部片。
 	for _, path := range []string{
 		"/Items?Recursive=true&GenreIds=" + genreID,
+		"/Items?Recursive=true&GenreIds=" + legacyID,
+		"/Items?Recursive=true&GenreIds=" + aliasID,
 		"/Items?Recursive=true&genreIds=" + genreID,
 		"/Items?Recursive=true&Genres=" + url.QueryEscape("动画|奇幻"),
 		"/Items?Recursive=true&SearchTerm=" + url.QueryEscape("动画"),
