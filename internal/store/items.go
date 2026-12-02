@@ -1018,6 +1018,27 @@ func (d *DB) genreExists(name string) bool {
 	return err == nil
 }
 
+// genreSearchNames 返回搜索词能命中的类型名。
+// 除了原词，还试一次归一化映射，输入「纪录」也能搜到「纪录片」。
+func (d *DB) genreSearchNames(term string) []string {
+	candidates := []string{term}
+	for _, name := range CanonicalGenres([]string{term}) {
+		if name != term {
+			candidates = append(candidates, name)
+		}
+	}
+	out := make([]string, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for _, name := range candidates {
+		if seen[name] || !d.genreExists(name) {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 // buildItemWhere 返回 WHERE 条件、参数，以及本次搜索是否命中了类型名。
 // 最后一个返回值用于把标题命中排在类型命中前面。
 func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
@@ -1180,9 +1201,10 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 		// 搜索词正好是某个类型名时，把该类型的片子也带出来。只做精确
 		// 匹配：类型只有几十个，精确匹配能走 item_genres(genre, item_id)
 		// 索引，也不会把「战」这种单字误当类型前缀污染结果。
-		if d.genreExists(term) {
-			cond = "(" + cond + " OR items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre = ?))"
-			condArgs = append(condArgs, term)
+		if names := d.genreSearchNames(term); len(names) > 0 {
+			cond = "(" + cond + " OR items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre IN (" +
+				placeholders(len(names)) + ")))"
+			condArgs = append(condArgs, toAnyArgs(names)...)
 			genreSearch = true
 		}
 		where = append(where, cond)

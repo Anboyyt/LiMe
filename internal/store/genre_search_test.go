@@ -17,6 +17,8 @@ func TestSearchByGenreAndGenreFilters(t *testing.T) {
 			Name: "乙片", SortName: "乙片", Genres: `["爱情"]`, CreatedAt: now},
 		{ID: "m3", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: "战争与和平", SortName: "战争与和平", Genres: `["剧情"]`, CreatedAt: now},
+		{ID: "m4", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+			Name: "纪录片甲", SortName: "纪录片甲", Genres: `["纪录片"]`, CreatedAt: now},
 	}
 	for _, it := range items {
 		if err := db.UpsertItem(it); err != nil {
@@ -43,6 +45,10 @@ func TestSearchByGenreAndGenreFilters(t *testing.T) {
 	}
 	if got := query(ItemQuery{SearchTerm: "爱情"}); len(got) != 1 || got[0] != "m2" {
 		t.Fatalf("genre search 爱情 = %v, want [m2]", got)
+	}
+	// 归一化别名也能搜：纪录 -> 纪录片。
+	if got := query(ItemQuery{SearchTerm: "纪录"}); len(got) != 1 || got[0] != "m4" {
+		t.Fatalf("alias genre search 纪录 = %v, want [m4]", got)
 	}
 	// 普通标题搜索不受影响。
 	if got := query(ItemQuery{SearchTerm: "甲片"}); len(got) != 1 || got[0] != "m1" {
