@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -84,5 +85,53 @@ func TestWebTasksActive(t *testing.T) {
 	}
 	if out.Tasks[b].Detail != "已关闭定时备份" {
 		t.Errorf("backup detail = %q", out.Tasks[b].Detail)
+	}
+}
+
+// TestWebTaskActionBackupToggle 校验任务行按钮的接口：关闭定时备份会记住
+// 原时间，重新开启时恢复，不会把用户自定义的档期冲掉。
+func TestWebTaskActionBackupToggle(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("taskctrl", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.SetSetting("backup_daily_at", "01:40"); err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(key, action string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"Key": key, "Action": action})
+		req := httptest.NewRequest(http.MethodPost, "/web/api/tasks/action", bytes.NewReader(body))
+		req.Header.Set("X-Emby-Token", tok)
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	if rr := do("backup", "disable"); rr.Code != http.StatusOK {
+		t.Fatalf("disable = %d: %s", rr.Code, rr.Body.String())
+	}
+	if v, _ := env.db.GetSetting("backup_daily_at"); v != "off" {
+		t.Fatalf("backup_daily_at = %q, want off", v)
+	}
+	if v, _ := env.db.GetSetting(backupAtPrevKey); v != "01:40" {
+		t.Fatalf("prev = %q, want 01:40", v)
+	}
+
+	if rr := do("backup", "enable"); rr.Code != http.StatusOK {
+		t.Fatalf("enable = %d: %s", rr.Code, rr.Body.String())
+	}
+	if v, _ := env.db.GetSetting("backup_daily_at"); v != "01:40" {
+		t.Fatalf("restored backup_daily_at = %q, want 01:40", v)
+	}
+
+	if rr := do("nope", "disable"); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown task = %d, want 404", rr.Code)
 	}
 }

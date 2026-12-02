@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -57,7 +59,6 @@ func buildAlerts(scan library.Status, scrapeStatus scrape.Status, m healthMetric
 	}
 	return alerts
 }
-
 
 func (h *Handler) realtimeDirs() int {
 	if h.realtime == nil {
@@ -182,6 +183,10 @@ func (h *Handler) webScan(w http.ResponseWriter, r *http.Request) {
 			count, err := h.scanner.ScanAll()
 			h.invalidateFilterCache()
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					h.log.Info("library refresh stopped by user", "strm", count)
+					return
+				}
 				h.log.Error("library refresh failed", "err", err)
 				return
 			}

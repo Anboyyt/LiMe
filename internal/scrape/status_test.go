@@ -60,7 +60,7 @@ func TestPartialTimeoutIsNotAnError(t *testing.T) {
 	s := New(cfg, db, log)
 
 	// 时长预算到期：返回 nil 错误，状态标记 Partial，面板不标红。
-	n, err := s.runGuarded("test", func() (int, error) {
+	n, err := s.runGuarded("test", func(context.Context) (int, error) {
 		return 7, context.DeadlineExceeded
 	})
 	if err != nil {

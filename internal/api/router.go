@@ -99,6 +99,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /web/api/attention/retry", h.webAttentionRetry)
 	mux.HandleFunc("GET /web/api/tasks/history", h.webTaskHistory)
 	mux.HandleFunc("GET /web/api/tasks/active", h.webTasksActive)
+	mux.HandleFunc("POST /web/api/tasks/action", h.webTaskAction)
 	mux.HandleFunc("GET /web/api/storage", h.webStorage)
 	mux.HandleFunc("POST /web/api/storage", h.webStorage)
 	mux.HandleFunc("GET /web/api/scan", h.webScan)

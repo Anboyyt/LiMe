@@ -244,6 +244,10 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.webhook = notify.NewWebhook(h.webhookConfig(), log)
 	go h.runIngestNotifier()
 	// 面板里保存的预热设置优先于环境变量。
+	// 探测暂停是持久状态：容器重启后保持暂停，直到面板点「继续」。
+	if v, err := h.db.GetSetting("probe_paused"); err == nil && (v == "true" || v == "1") {
+		h.prober.SetPaused(true)
+	}
 	h.prober.StartWarmup(h.warmupConfig())
 	go h.runHealthMonitor()
 	h.prober.SetSegmentsEnabled(h.segmentExtractEnabled())

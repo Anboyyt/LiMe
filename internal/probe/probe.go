@@ -48,6 +48,7 @@ type Prober struct {
 	segTrigMu   sync.Mutex
 	segTriggers map[string]time.Time
 
+	paused    atomic.Bool
 	fpRunning atomic.Bool
 	// fpSeasonLast 记录每季上次指纹分析时间，避免新集连续入库时反复扫同一季。
 	// fpSeasonFocus 记录上次分析覆盖的集；同一季里又来了新集时放行，
@@ -120,9 +121,28 @@ func ffprobeAvailable() bool {
 // Enabled 表示 ffprobe 可用且配置打开了探测。
 func (p *Prober) Enabled() bool { return p != nil && p.enabled }
 
+// SetPaused 暂停/恢复所有探测与片段任务：暂停后不再接受新任务，
+// 已排队但还没开始的任务由 worker 直接跳过（片源仍是待探测，恢复后会重排）。
+// 正在跑的 ffprobe 会等它自己结束，不强杀子进程。
+func (p *Prober) SetPaused(on bool) {
+	if p == nil {
+		return
+	}
+	p.paused.Store(on)
+	if on {
+		p.log.Info("media probe paused")
+	} else {
+		p.log.Info("media probe resumed")
+	}
+}
+
+// Paused 表示探测是否被面板手动暂停。
+func (p *Prober) Paused() bool { return p != nil && p.paused.Load() }
+
 // QueueStats 给运维面板展示探测队列的积压与在跑数量。
 type QueueStats struct {
 	Enabled  bool `json:"Enabled"`
+	Paused   bool `json:"Paused"`
 	Pending  int  `json:"Pending"`
 	Inflight int  `json:"Inflight"`
 	Workers  int  `json:"Workers"`
@@ -134,7 +154,7 @@ func (p *Prober) QueueStats() QueueStats {
 	if p == nil {
 		return QueueStats{}
 	}
-	st := QueueStats{Enabled: p.enabled, Pending: len(p.queue), Workers: p.workers}
+	st := QueueStats{Enabled: p.enabled, Paused: p.paused.Load(), Pending: len(p.queue), Workers: p.workers}
 	p.mu.Lock()
 	st.Inflight = len(p.inflight)
 	p.mu.Unlock()
@@ -143,7 +163,7 @@ func (p *Prober) QueueStats() QueueStats {
 
 // Enqueue 把片源加入探测队列，返回一个完成信号（已在探测中则返回现有的）。
 func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
-	if p == nil || !p.enabled || src == nil {
+	if p == nil || !p.enabled || p.paused.Load() || src == nil {
 		return nil
 	}
 	// done 缓存永久有效；failed 隔 24 小时再试，避免反复打不通的源。
@@ -289,7 +309,7 @@ func (p *Prober) runFingerprintBackfill() {
 	time.Sleep(5 * time.Minute)
 	for {
 		cfg := p.warmupConfig()
-		if !cfg.Enabled || !cfg.Segments || !cfg.open(time.Now()) || p.FingerprintRunning() {
+		if !cfg.Enabled || p.paused.Load() || !cfg.Segments || !cfg.open(time.Now()) || p.FingerprintRunning() {
 			time.Sleep(time.Minute)
 			continue
 		}
@@ -309,7 +329,7 @@ func (p *Prober) runRuntimeBackfill() {
 	time.Sleep(10 * time.Minute)
 	for {
 		cfg := p.warmupConfig()
-		if !cfg.Enabled || !cfg.open(time.Now()) {
+		if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
 			time.Sleep(5 * time.Minute)
 			continue
 		}
@@ -344,7 +364,7 @@ func (p *Prober) runRuntimeBackfill() {
 func (p *Prober) runSegmentTargets() {
 	time.Sleep(30 * time.Second)
 	for {
-		if !p.enabled || !p.segmentsOn.Load() || p.FingerprintRunning() {
+		if !p.enabled || p.paused.Load() || !p.segmentsOn.Load() || p.FingerprintRunning() {
 			time.Sleep(20 * time.Second)
 			continue
 		}
@@ -441,7 +461,7 @@ func (p *Prober) runWarmup() {
 	time.Sleep(2 * time.Minute)
 	for {
 		cfg := p.warmupConfig()
-		if !cfg.Enabled || !cfg.open(time.Now()) {
+		if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
 			time.Sleep(time.Minute)
 			continue
 		}
@@ -452,7 +472,7 @@ func (p *Prober) runWarmup() {
 		}
 		for {
 			cfg = p.warmupConfig() // 面板改了参数立即生效
-			if !cfg.Enabled || !cfg.open(time.Now()) {
+			if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
 				break
 			}
 			if !deadline.IsZero() && time.Now().After(deadline) {
@@ -477,7 +497,7 @@ func (p *Prober) runWarmup() {
 // 播放开始时只传很小的 limit（当前是 2），避免一集起播就压几十集给 PanSave；
 // 整剧补探测交给看到 10 分钟后的 WarmSeriesSegments / 夜间回填。
 func (p *Prober) WarmSeries(seriesID string, limit int) {
-	if p == nil || !p.enabled || seriesID == "" {
+	if p == nil || !p.enabled || p.paused.Load() || seriesID == "" {
 		return
 	}
 	go func() {
@@ -502,7 +522,7 @@ func (p *Prober) WarmSeries(seriesID string, limit int) {
 // EnqueueSegments 把片源加入片段回填队列。和探测不同，这里允许 probe_status=done
 // 的片源，因为它们已经有完整轨道、只缺章节分析。
 func (p *Prober) EnqueueSegments(src *store.MediaSource) <-chan struct{} {
-	if p == nil || !p.enabled || !p.segmentsOn.Load() || src == nil || strings.TrimSpace(src.URL) == "" {
+	if p == nil || !p.enabled || p.paused.Load() || !p.segmentsOn.Load() || src == nil || strings.TrimSpace(src.URL) == "" {
 		return nil
 	}
 	key := "seg:" + src.ID
@@ -583,7 +603,7 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 // 未探测过的片源走完整探测（章节在同一次 ffprobe 里顺带取），
 // 已探测过的只补片段分析。
 func (p *Prober) WarmIngestedItems(itemIDs []string) int {
-	if p == nil || !p.enabled || len(itemIDs) == 0 {
+	if p == nil || !p.enabled || p.paused.Load() || len(itemIDs) == 0 {
 		return 0
 	}
 	srcs, err := p.db.PrimarySourcesForItems(itemIDs)
@@ -648,6 +668,9 @@ func (p *Prober) fingerprintIngested(itemIDs []string, chans []<-chan struct{}) 
 }
 
 func (p *Prober) warmupOnce(limit int, scope string) int {
+	if p.paused.Load() {
+		return 0
+	}
 	since := int64(0)
 	mode := strings.ToLower(scope)
 	switch mode {
@@ -733,6 +756,9 @@ func (p *Prober) QueueSeriesSegments(seriesID string, limit int) int {
 }
 
 func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
+	if p.paused.Load() {
+		return 0
+	}
 	since := int64(0)
 	mode := strings.ToLower(scope)
 	switch mode {
@@ -765,21 +791,34 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 
 func (p *Prober) worker() {
 	for job := range p.queue {
+		// 暂停后把已排队的任务直接跳过：片源仍是待探测，
+		// 恢复后预热/播放触发会重新排队，不会丢数据。
+		if p.paused.Load() {
+			p.finishJob(job.key)
+			continue
+		}
 		if job.segmentsOnly {
 			p.segmentOne(job.sourceID)
 		} else {
 			p.probeOne(job.sourceID)
 		}
-		p.mu.Lock()
-		if ch, ok := p.inflight[job.key]; ok {
-			close(ch)
-			delete(p.inflight, job.key)
-		}
-		p.mu.Unlock()
+		p.finishJob(job.key)
 	}
 }
 
+func (p *Prober) finishJob(key string) {
+	p.mu.Lock()
+	if ch, ok := p.inflight[key]; ok {
+		close(ch)
+		delete(p.inflight, key)
+	}
+	p.mu.Unlock()
+}
+
 func (p *Prober) probeOne(id string) {
+	if p.paused.Load() {
+		return
+	}
 	src, err := p.db.GetMediaSource(id)
 	if err != nil {
 		p.log.Warn("probe load source failed", "source", id, "err", err)
@@ -832,6 +871,9 @@ func (p *Prober) probeOne(id string) {
 
 // segmentOne 只对已有轨道信息的片源补章节，不重复探测轨道。
 func (p *Prober) segmentOne(sourceID string) {
+	if p.paused.Load() {
+		return
+	}
 	src, err := p.db.GetMediaSource(sourceID)
 	if err != nil || src == nil || strings.TrimSpace(src.URL) == "" {
 		return

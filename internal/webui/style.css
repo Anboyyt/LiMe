@@ -1473,9 +1473,18 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   color: var(--muted);
 }
 .task-state.state-running { color: var(--warn); }
+.task-state.state-paused { color: var(--warn); }
 .task-state.state-error { color: var(--danger); }
 .task-state.state-partial { color: var(--warn); }
 .task-state.state-off { color: var(--muted); }
+.task-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.task-actions .task-btn {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.task-actions .task-btn.danger { color: var(--danger); }
 .task-meta { font-size: 11px; margin-top: 3px; word-break: break-all; }
 .task-bar {
   display: flex;

@@ -42,7 +42,9 @@ type Scraper struct {
 
 	mu           sync.Mutex
 	running      bool
-	quick        int // 正在跑的新入库精准刮削数量
+	cancel       context.CancelFunc // 当前整库刮削的取消函数；没在跑时为 nil
+	stopped      bool               // 本次运行是否被用户手动停止
+	quick        int                // 正在跑的新入库精准刮削数量
 	processed    int
 	total        int
 	lastFinished int64
@@ -373,6 +375,18 @@ func (s *Scraper) saveStatus() {
 
 func (s *Scraper) Enabled() bool { return s != nil && s.client.Enabled() }
 
+// Cancel 请求停止当前整库刮削。没有任务在跑时返回 false。
+func (s *Scraper) Cancel() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.cancel == nil {
+		return false
+	}
+	s.stopped = true
+	s.cancel()
+	return true
+}
+
 func (s *Scraper) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -574,13 +588,18 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 	return nil
 }
 
-func (s *Scraper) runGuarded(label string, fn func() (int, error)) (int, error) {
+func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)) (int, error) {
+	ctx, cancel := s.newRunContext()
+	defer cancel()
+
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
 		return 0, errors.New("scrape already running")
 	}
 	s.running = true
+	s.cancel = cancel
+	s.stopped = false
 	s.processed = 0
 	s.total = 0
 	s.lastError = ""
@@ -591,17 +610,18 @@ func (s *Scraper) runGuarded(label string, fn func() (int, error)) (int, error) 
 	s.saveStatus()
 
 	start := time.Now()
-	processed, err := fn()
+	processed, err := fn(ctx)
 
-	// 单次时长预算到期不是失败：已处理的条目都落库了，剩余的下次继续。
+	// 超时或手动停止不是失败：已处理的条目都落库了，剩余的下次继续。
 	// 统一在这里兜底，run/runAvatars 内部提前 return 的情况也能被覆盖。
-	if err != nil && errors.Is(err, context.DeadlineExceeded) {
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 		s.markPartial(processed)
 		err = nil
 	}
 
 	s.mu.Lock()
 	s.running = false
+	s.cancel = nil
 	s.lastFinished = time.Now().Unix()
 	if err != nil {
 		s.lastError = err.Error()
@@ -651,10 +671,13 @@ func (s *Scraper) markPartial(processed int) {
 	}
 	s.partial = true
 	s.lastError = ""
-	if s.timeout > 0 {
+	switch {
+	case s.stopped:
+		s.lastNote = fmt.Sprintf("已手动停止，处理 %d 条，剩余条目下次继续", processed)
+	case s.timeout > 0:
 		s.lastNote = fmt.Sprintf("本次已达到单次运行上限 %s，处理 %d 条后暂停，剩余条目下次继续",
 			s.timeout, processed)
-	} else {
+	default:
 		s.lastNote = fmt.Sprintf("本次运行已中止，处理 %d 条，剩余条目下次继续", processed)
 	}
 }
@@ -677,13 +700,10 @@ func (s *Scraper) noteSuccess() {
 }
 
 // runAvatars 只处理已刮削但演员 JSON 还是旧格式的条目。
-func (s *Scraper) runAvatars() (int, error) {
+func (s *Scraper) runAvatars(ctx context.Context) (int, error) {
 	if !s.Enabled() {
 		return 0, errors.New("tmdb api key not configured")
 	}
-
-	ctx, cancel := s.newRunContext()
-	defer cancel()
 
 	s.mu.Lock()
 	s.startAt = time.Now()
@@ -710,13 +730,10 @@ func (s *Scraper) runAvatars() (int, error) {
 	return n, nil
 }
 
-func (s *Scraper) run() (int, error) {
+func (s *Scraper) run(ctx context.Context) (int, error) {
 	if !s.Enabled() {
 		return 0, errors.New("tmdb api key not configured")
 	}
-
-	ctx, cancel := s.newRunContext()
-	defer cancel()
 
 	s.mu.Lock()
 	s.startAt = time.Now()
@@ -934,10 +951,30 @@ func (s *Scraper) run() (int, error) {
 	}
 
 	count += s.backfillEpisodes(ctx, unscrapedEpisodes)
+	if ctx.Err() != nil {
+		s.markPartial(count)
+		return count, nil
+	}
 	count += s.backfillRuntime(ctx, missingMovies, missingSeasons)
+	if ctx.Err() != nil {
+		s.markPartial(count)
+		return count, nil
+	}
 	count += s.backfillGenres(ctx, missingGenresMovies, missingGenresSeries)
+	if ctx.Err() != nil {
+		s.markPartial(count)
+		return count, nil
+	}
 	count += s.backfillStills(ctx, missingStills)
+	if ctx.Err() != nil {
+		s.markPartial(count)
+		return count, nil
+	}
 	count += s.backfillRatings(ctx, missingRatingsMovies, missingRatingsSeries)
+	if ctx.Err() != nil {
+		s.markPartial(count)
+		return count, nil
+	}
 	if n, err := s.db.PropagateSeriesRatings(); err != nil {
 		s.log.Warn("propagate series ratings failed", "err", err)
 	} else {

@@ -316,7 +316,11 @@ func main() {
 			start := time.Now()
 			count, err := scanner.ScanAll()
 			if err != nil {
-				logger.Error("initial scan failed", "err", err)
+				if errors.Is(err, context.Canceled) {
+					logger.Info("initial scan stopped by user", "strm", count)
+				} else {
+					logger.Error("initial scan failed", "err", err)
+				}
 			} else {
 				logger.Info("initial scan done", "strm", count, "dur", time.Since(start).String())
 			}
@@ -337,7 +341,11 @@ func main() {
 				start := time.Now()
 				count, err := scanner.ScanAll()
 				if err != nil {
-					logger.Error("periodic scan failed", "err", err)
+					if errors.Is(err, context.Canceled) {
+						logger.Info("periodic scan stopped by user", "strm", count)
+					} else {
+						logger.Error("periodic scan failed", "err", err)
+					}
 					continue
 				}
 				logger.Info("periodic scan done", "strm", count, "dur", time.Since(start).String())
@@ -406,6 +414,10 @@ func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner,
 	start := time.Now()
 	count, err := scanner.ScanAllFast()
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			logger.Info("daily scan stopped by user", "strm", count)
+			return
+		}
 		logger.Error("daily scan failed", "err", err)
 		return
 	}

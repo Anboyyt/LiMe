@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -36,18 +37,31 @@ func (h *Handler) webTaskHistory(w http.ResponseWriter, r *http.Request) {
 // taskActivity 是运维面板首页「后台任务」里的一条。
 // 运行类任务带 Processed/Total 画进度条；定时类任务带 Schedule/NextRunAt。
 type taskActivity struct {
-	Key          string `json:"Key"`
-	Title        string `json:"Title"`
-	Category     string `json:"Category"` // task / service
-	State        string `json:"State"`    // running / idle / partial / error / off
-	Processed    int    `json:"Processed"`
-	Total        int    `json:"Total"`
-	Detail       string `json:"Detail"`
-	StartedAt    int64  `json:"StartedAt"`
-	LastFinished int64  `json:"LastFinished"`
-	Schedule     string `json:"Schedule"`
-	NextRunAt    int64  `json:"NextRunAt"`
+	Key          string       `json:"Key"`
+	Title        string       `json:"Title"`
+	Category     string       `json:"Category"` // task / service
+	State        string       `json:"State"`    // running / paused / idle / partial / error / off
+	Processed    int          `json:"Processed"`
+	Total        int          `json:"Total"`
+	Detail       string       `json:"Detail"`
+	StartedAt    int64        `json:"StartedAt"`
+	LastFinished int64        `json:"LastFinished"`
+	Schedule     string       `json:"Schedule"`
+	NextRunAt    int64        `json:"NextRunAt"`
+	Actions      []taskAction `json:"Actions,omitempty"`
 }
+
+// taskAction 是任务行右侧可点的操作，例如暂停、继续、停止、关闭定时。
+type taskAction struct {
+	Key   string `json:"Key"`   // pause / resume / stop / disable / enable
+	Label string `json:"Label"` // 按钮文案
+}
+
+// 关闭定时任务时记住原来的时间，重新开启时恢复，避免覆盖用户自定义的档期。
+const (
+	backupAtPrevKey = "backup_daily_at_prev"
+	coverAtPrevKey  = "cover_daily_at_prev"
+)
 
 // webTasksActive 汇总当前后台在跑什么、定时任务下次什么时候跑。
 // 只读，供概览页定时轮询。
@@ -85,6 +99,8 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			detail = "扫描中"
 		case st.LastError != "":
 			detail = "上次失败：" + st.LastError
+		case st.Canceled:
+			detail = fmt.Sprintf("上次已手动停止，处理 %d 条", st.LastCount)
 		case st.LastCount > 0:
 			detail = fmt.Sprintf("上次处理 %d 条", st.LastCount)
 		}
@@ -92,15 +108,24 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		if v, err := h.db.GetSetting("scan_daily_at"); err == nil && v != "" {
 			at = v
 		}
+		var actions []taskAction
+		if st.Running {
+			actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+		}
+		scanState := taskState(st.Running, st.LastError)
+		if !st.Running && st.Canceled && st.LastError == "" {
+			scanState = "partial"
+		}
 		tasks = append(tasks, taskActivity{
 			Key: "scan", Title: "媒体库扫描", Category: "task",
-			State:     taskState(st.Running, st.LastError),
+			State:     scanState,
 			Processed: st.Current, Total: st.Total,
 			Detail:       detail,
 			StartedAt:    st.LastStarted,
 			LastFinished: st.LastFinished,
 			Schedule:     dailySchedule(at),
 			NextRunAt:    nextDailyUnix(at, now),
+			Actions:      actions,
 		})
 	}
 
@@ -129,6 +154,10 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			if v, err := h.db.GetSetting("scrape_daily_at"); err == nil {
 				at = v
 			}
+			var actions []taskAction
+			if st.Running {
+				actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+			}
 			tasks = append(tasks, taskActivity{
 				Key: "scrape", Title: "TMDB 刮削", Category: "task",
 				State: state, Processed: st.Processed, Total: st.Total,
@@ -136,6 +165,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 				LastFinished: st.LastFinished,
 				Schedule:     dailySchedule(at),
 				NextRunAt:    nextDailyUnix(at, now),
+				Actions:      actions,
 			})
 		}
 	}
@@ -155,16 +185,30 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			parts = append(parts, fmt.Sprintf("待探测 %d", backlog))
 		}
 		state := "idle"
-		if qs.Inflight > 0 || qs.Pending > 0 {
+		switch {
+		case qs.Paused:
+			state = "paused"
+		case qs.Inflight > 0 || qs.Pending > 0:
 			state = "running"
 		}
 		detail := strings.Join(parts, " · ")
-		if detail == "" {
+		if qs.Paused {
+			if detail == "" {
+				detail = "已暂停"
+			} else {
+				detail = "已暂停 · " + detail
+			}
+		} else if detail == "" {
 			detail = "没有待探测的片源"
+		}
+		action := taskAction{Key: "pause", Label: "暂停"}
+		if qs.Paused {
+			action = taskAction{Key: "resume", Label: "继续"}
 		}
 		tasks = append(tasks, taskActivity{
 			Key: "probe", Title: "片源探测", Category: "task",
 			State: state, Detail: detail,
+			Actions: []taskAction{action},
 		})
 	}
 
@@ -181,6 +225,8 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 				processed := done + failed
 				state := "idle"
 				switch {
+				case h.prober != nil && h.prober.Paused():
+					state = "paused"
 				case running > 0 || queued > 0 || (h.prober != nil && h.prober.FingerprintRunning()):
 					state = "running"
 				case failed > 0:
@@ -239,8 +285,10 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	{
 		bState := "idle"
 		bDetail := ""
+		bAction := taskAction{Key: "disable", Label: "关闭定时"}
 		if strings.EqualFold(strings.TrimSpace(backupAt), "off") {
 			bState, bDetail, backupAt = "off", "已关闭定时备份", ""
+			bAction = taskAction{Key: "enable", Label: "开启定时"}
 		} else if t, ok := lastByKind["backup"]; ok {
 			bDetail = t.Detail
 			if t.Status == "error" {
@@ -253,6 +301,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			LastFinished: lastFinished("backup"),
 			Schedule:     dailySchedule(backupAt),
 			NextRunAt:    nextDailyUnix(backupAt, now),
+			Actions:      []taskAction{bAction},
 		})
 	}
 
@@ -262,11 +311,18 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 			coverAt = v
 		}
+		state, detail := "idle", ""
+		action := taskAction{Key: "disable", Label: "关闭定时"}
+		if strings.EqualFold(strings.TrimSpace(coverAt), "off") {
+			state, detail, coverAt = "off", "已关闭定时预生成", ""
+			action = taskAction{Key: "enable", Label: "开启定时"}
+		}
 		tasks = append(tasks, taskActivity{
 			Key: "covers", Title: "库封面预生成", Category: "task",
-			State:     "idle",
+			State: state, Detail: detail,
 			Schedule:  dailySchedule(coverAt),
 			NextRunAt: nextDailyUnix(coverAt, now),
+			Actions:   []taskAction{action},
 		})
 	}
 
@@ -274,13 +330,16 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	if h.realtime != nil {
 		enabled := h.realtime.Enabled()
 		state, detail := "idle", fmt.Sprintf("监控 %d 个目录", h.realtime.WatchDirs())
+		action := taskAction{Key: "disable", Label: "关闭"}
 		if !enabled {
 			state = "off"
 			detail = "已关闭"
+			action = taskAction{Key: "enable", Label: "开启"}
 		}
 		tasks = append(tasks, taskActivity{
 			Key: "realtime", Title: "实时监控", Category: "service",
 			State: state, Detail: detail,
+			Actions: []taskAction{action},
 		})
 	}
 
@@ -296,6 +355,152 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		"Running": running,
 		"Tasks":   tasks,
 	})
+}
+
+// webTaskAction 从概览页「后台任务」直接控制任务：
+// 停止扫描/刮削、暂停/恢复探测、开关定时备份/封面和实时监控。
+func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	var body struct {
+		Key    string `json:"Key"`
+		Action string `json:"Action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(body.Key))
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	bad := func(msg string) { writeError(w, http.StatusBadRequest, msg) }
+	failed := func(err error) { writeError(w, http.StatusInternalServerError, err.Error()) }
+
+	switch key {
+	case "scan":
+		if action != "stop" {
+			bad("unsupported action")
+			return
+		}
+		if h.scanner == nil || !h.scanner.Cancel() {
+			writeError(w, http.StatusConflict, "没有正在运行的扫描")
+			return
+		}
+	case "scrape":
+		if action != "stop" {
+			bad("unsupported action")
+			return
+		}
+		if h.scraper == nil || !h.scraper.Cancel() {
+			writeError(w, http.StatusConflict, "没有正在运行的刮削")
+			return
+		}
+	case "probe":
+		if h.prober == nil || !h.prober.Enabled() {
+			bad("探测未启用")
+			return
+		}
+		switch action {
+		case "pause":
+			h.prober.SetPaused(true)
+			if err := h.db.SetSetting("probe_paused", "true"); err != nil {
+				failed(err)
+				return
+			}
+		case "resume":
+			h.prober.SetPaused(false)
+			if err := h.db.SetSetting("probe_paused", "false"); err != nil {
+				failed(err)
+				return
+			}
+		default:
+			bad("unsupported action")
+			return
+		}
+	case "backup":
+		switch action {
+		case "disable":
+			cur := h.cfg.BackupDailyAt
+			if v, err := h.db.GetSetting("backup_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+				cur = strings.TrimSpace(v)
+			}
+			if cur != "" && !strings.EqualFold(cur, "off") {
+				_ = h.db.SetSetting(backupAtPrevKey, cur)
+			}
+			if err := h.db.SetSetting("backup_daily_at", "off"); err != nil {
+				failed(err)
+				return
+			}
+		case "enable":
+			at := "04:30"
+			if v, err := h.db.GetSetting(backupAtPrevKey); err == nil {
+				if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
+					at = v
+				}
+			}
+			if err := h.db.SetSetting("backup_daily_at", at); err != nil {
+				failed(err)
+				return
+			}
+		default:
+			bad("unsupported action")
+			return
+		}
+	case "covers":
+		switch action {
+		case "disable":
+			cur := "04:10"
+			if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+				cur = strings.TrimSpace(v)
+			}
+			if cur != "" && !strings.EqualFold(cur, "off") {
+				_ = h.db.SetSetting(coverAtPrevKey, cur)
+			}
+			if err := h.db.SetSetting("cover_daily_at", "off"); err != nil {
+				failed(err)
+				return
+			}
+		case "enable":
+			at := "04:10"
+			if v, err := h.db.GetSetting(coverAtPrevKey); err == nil {
+				if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
+					at = v
+				}
+			}
+			if err := h.db.SetSetting("cover_daily_at", at); err != nil {
+				failed(err)
+				return
+			}
+		default:
+			bad("unsupported action")
+			return
+		}
+	case "realtime":
+		if h.realtime == nil {
+			bad("实时监控未初始化")
+			return
+		}
+		switch action {
+		case "disable":
+			if err := h.realtime.SetEnabled(false); err != nil {
+				failed(err)
+				return
+			}
+		case "enable":
+			if err := h.realtime.SetEnabled(true); err != nil {
+				failed(err)
+				return
+			}
+		default:
+			bad("unsupported action")
+			return
+		}
+	default:
+		writeError(w, http.StatusNotFound, "unknown task")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"Ok": true})
 }
 
 // taskState 把「在跑 / 上次报错 / 空闲」收敛成一个状态串。

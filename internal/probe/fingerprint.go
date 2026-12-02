@@ -28,7 +28,7 @@ func (p *Prober) StartSeasonFingerprint(seriesID string, season int) bool {
 // 采样窗口，保证刚入库的最新一集一定被分析到。
 // 同一季 30 分钟内只跑一次，避免连续入库时反复扫同一季。
 func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []string) bool {
-	if p == nil || !p.enabled || p.ffmpegBin == "" || seriesID == "" || !p.segmentsOn.Load() {
+	if p == nil || !p.enabled || p.paused.Load() || p.ffmpegBin == "" || seriesID == "" || !p.segmentsOn.Load() {
 		return false
 	}
 	key := fmt.Sprintf("%s|%d", seriesID, season)

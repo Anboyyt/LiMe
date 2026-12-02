@@ -1,9 +1,11 @@
 package library
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -57,6 +59,8 @@ type Scanner struct {
 
 	mu           sync.Mutex
 	running      bool
+	cancel       context.CancelFunc // 当前扫描的取消函数；没在跑时为 nil
+	canceled     bool
 	lastStarted  int64
 	lastFinished int64
 	lastCount    int
@@ -75,6 +79,7 @@ type Scanner struct {
 // Status 是给运维面板看的扫描状态快照。
 type Status struct {
 	Running      bool   `json:"Running"`
+	Canceled     bool   `json:"Canceled"`
 	LastStarted  int64  `json:"LastStarted"`
 	LastFinished int64  `json:"LastFinished"`
 	LastCount    int    `json:"LastCount"`
@@ -95,6 +100,7 @@ func (s *Scanner) Status() Status {
 	defer s.mu.Unlock()
 	return Status{
 		Running:      s.running,
+		Canceled:     s.canceled,
 		LastStarted:  s.lastStarted,
 		LastFinished: s.lastFinished,
 		LastCount:    s.lastCount,
@@ -103,6 +109,17 @@ func (s *Scanner) Status() Status {
 		Current:      s.scanCurrent,
 		Total:        s.scanTotal,
 	}
+}
+
+// Cancel 请求停止当前扫描。没有扫描在跑时返回 false。
+func (s *Scanner) Cancel() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.cancel == nil {
+		return false
+	}
+	s.cancel()
+	return true
 }
 
 func New(db *store.DB, log *slog.Logger) *Scanner {
@@ -128,6 +145,7 @@ func (s *Scanner) loadScanStatus() {
 	s.lastFinished = st.LastFinished
 	s.lastCount = st.LastCount
 	s.lastError = st.LastError
+	s.canceled = st.Canceled
 	s.mu.Unlock()
 }
 
@@ -135,6 +153,7 @@ func (s *Scanner) loadScanStatus() {
 func (s *Scanner) saveScanStatus() {
 	s.mu.Lock()
 	st := Status{
+		Canceled:     s.canceled,
 		LastStarted:  s.lastStarted,
 		LastFinished: s.lastFinished,
 		LastCount:    s.lastCount,
@@ -202,12 +221,17 @@ func (s *Scanner) ScanAll() (int, error) { return s.scanAll(false) }
 func (s *Scanner) ScanAllFast() (int, error) { return s.scanAll(true) }
 
 func (s *Scanner) scanAll(fast bool) (int, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
 		return 0, fmt.Errorf("scan already running")
 	}
 	s.running = true
+	s.cancel = cancel
+	s.canceled = false
 	startedAt := time.Now().Unix()
 	s.lastStarted = startedAt
 	s.lastError = ""
@@ -216,8 +240,11 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 
 	total := 0
 	defer func() {
+		stopped := ctx.Err() != nil
 		s.mu.Lock()
 		s.running = false
+		s.cancel = nil
+		s.canceled = stopped
 		s.lastFinished = time.Now().Unix()
 		s.lastCount = total
 		errMsg := s.lastError
@@ -225,7 +252,11 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.saveScanStatus()
 		status := "ok"
 		detail := fmt.Sprintf("全量扫描 %d 条", total)
-		if errMsg != "" {
+		switch {
+		case stopped:
+			status = "partial"
+			detail = fmt.Sprintf("已手动停止，本次处理 %d 条", total)
+		case errMsg != "":
 			status = "error"
 			detail += "：" + errMsg
 		}
@@ -239,9 +270,15 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 	}
 
 	for _, lib := range libs {
+		if ctx.Err() != nil {
+			break
+		}
 		start := time.Now()
-		n, err := s.scanLibrary(lib, fast)
+		n, err := s.scanLibrary(ctx, lib, fast)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				break
+			}
 			s.log.Error("scan library failed", "library", lib.Name, "path", lib.Path, "err", err)
 			s.setLastError(lib.Name + ": " + err.Error())
 			continue
@@ -250,8 +287,10 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 			"library", lib.Name, "strm", n, "fast", fast, "dur", time.Since(start).String())
 		total += n
 	}
-	_ = s.db.Optimize()
-	return total, nil
+	if ctx.Err() == nil {
+		_ = s.db.Optimize()
+	}
+	return total, ctx.Err()
 }
 
 // ScanLibrary 全量扫描一个库，供面板新增/手动刷新使用。
@@ -261,12 +300,17 @@ func (s *Scanner) ScanLibrary(id string) (int, error) { return s.scanLibraryID(i
 func (s *Scanner) ScanLibraryFast(id string) (int, error) { return s.scanLibraryID(id, true) }
 
 func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
 		return 0, fmt.Errorf("scan already running")
 	}
 	s.running = true
+	s.cancel = cancel
+	s.canceled = false
 	startedAt := time.Now().Unix()
 	s.lastStarted = startedAt
 	s.lastError = ""
@@ -276,8 +320,11 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	total := 0
 	label := "扫描"
 	defer func() {
+		stopped := ctx.Err() != nil
 		s.mu.Lock()
 		s.running = false
+		s.cancel = nil
+		s.canceled = stopped
 		s.lastFinished = time.Now().Unix()
 		s.lastCount = total
 		errMsg := s.lastError
@@ -285,7 +332,11 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		s.saveScanStatus()
 		status := "ok"
 		detail := fmt.Sprintf("%s %d 条", label, total)
-		if errMsg != "" {
+		switch {
+		case stopped:
+			status = "partial"
+			detail = fmt.Sprintf("已手动停止，%s处理 %d 条", label, total)
+		case errMsg != "":
 			status = "error"
 			detail += "：" + errMsg
 		}
@@ -301,8 +352,12 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	if fast {
 		label = "增量扫描《" + lib.Name + "》"
 	}
-	n, err := s.scanLibrary(lib, fast)
+	n, err := s.scanLibrary(ctx, lib, fast)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			total = n
+			return n, err
+		}
 		s.setLastError(lib.Name + ": " + err.Error())
 		return 0, err
 	}
@@ -399,7 +454,10 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 	return walk(root)
 }
 
-func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
+func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	started := time.Now().Unix()
 
 	// 每轮全量扫描重新判断目录类型，避免实时新增/删除后使用旧缓存。
@@ -465,6 +523,9 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 		defer close(jobs)
 		for _, root := range roots {
 			err := walkLibraryTree(root, func(path string, isDir bool, info fs.FileInfo) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if isDir {
 					name := filepath.Base(path)
 					if path != root {
@@ -506,10 +567,17 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 					atomic.AddInt64(&skipped, 1)
 					return nil
 				}
-				jobs <- ref
+				select {
+				case jobs <- ref:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 				return nil
 			})
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					break
+				}
 				s.log.Warn("walk library", "library", lib.Name, "root", root, "err", err)
 			}
 		}
@@ -547,6 +615,10 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 	defer commit()
 
 	for e := range results {
+		// 已请求停止：继续排空 results 让 worker 退出，但不再写库。
+		if ctx.Err() != nil {
+			continue
+		}
 		if batch == nil {
 			if nb, err := s.db.BeginBatch(); err != nil {
 				s.log.Error("begin batch, fallback to per-row", "err", err)
@@ -604,6 +676,10 @@ func (s *Scanner) scanLibrary(lib *store.Library, fast bool) (int, error) {
 	}
 
 	commit()
+
+	if err := ctx.Err(); err != nil {
+		return count, err
+	}
 
 	// 本地 NFO 的演员只会写进 items.people，扫描后展开到 persons 表，
 	// 客户端按 PersonIds 筛演员时才能反查到名字。

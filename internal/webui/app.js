@@ -634,13 +634,13 @@
 
     // 后台任务：在跑的带进度条，空闲的显示上次结果，定时任务显示下次运行时间。
     const TASK_STATE_LABEL = {
-      running: '运行中', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
+      running: '运行中', paused: '已暂停', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
     };
     const taskDot = (st) =>
       st === 'running' ? 'running'
         : st === 'error' ? 'fail'
           : st === 'partial' ? 'partial'
-            : st === 'off' ? '' : 'done';
+            : st === 'paused' ? '' : st === 'off' ? '' : 'done';
     const taskRows = ((taskAct && taskAct.Tasks) || []).map((t) => {
       const pct = t.Total > 0 ? Math.min(100, Math.round((t.Processed * 100) / t.Total)) : 0;
       const meta = [];
@@ -650,6 +650,9 @@
       } else if (t.State !== 'running' && t.LastFinished) {
         meta.push(`上次 ${esc(fmtUnix(t.LastFinished))}`);
       }
+      const actions = (t.Actions || []).map((a) =>
+        `<button class="task-btn${a.Key === 'stop' || a.Key === 'disable' ? ' danger' : ''}"
+           data-action="task-ctrl" data-key="${esc(t.Key)}" data-ctrl="${esc(a.Key)}">${esc(a.Label)}</button>`).join('');
       return `<div class="task-row">
         <span class="dot ${taskDot(t.State)}"></span>
         <div class="task-main">
@@ -661,6 +664,7 @@
                  <span class="muted">${t.Processed || 0}/${t.Total}（${pct}%）</span></div>`
             : ''}
         </div>
+        ${actions ? `<div class="task-actions">${actions}</div>` : ''}
       </div>`;
     }).join('') || '<p class="muted" style="margin:0">没有后台任务</p>';
     const taskPanel = `<div class="panel">
@@ -2758,6 +2762,23 @@
       case 'backup-now': {
         const r = await api('/web/api/backup', { method: 'POST' });
         toast(`备份完成：${r.File}（${r.MB} MB）→ ${r.Dir || ''}`);
+        break;
+      }
+      case 'task-ctrl': {
+        const key = el.dataset.key;
+        const ctrl = el.dataset.ctrl;
+        const labels = {
+          stop: '停止', disable: '关闭', pause: '暂停', resume: '继续', enable: '开启',
+        };
+        if (ctrl === 'stop' || ctrl === 'disable') {
+          const name = key === 'scan' ? '扫描' : key === 'scrape' ? '刮削' : key === 'backup' ? '定时备份' : key === 'covers' ? '定时封面预生成' : '实时监控';
+          if (!confirm(`确定${labels[ctrl]}${name}？`)) break;
+        }
+        await api('/web/api/tasks/action', {
+          method: 'POST', body: JSON.stringify({ Key: key, Action: ctrl }),
+        });
+        toast(`已${labels[ctrl] || '执行'}`);
+        setTimeout(route, key === 'scan' || key === 'scrape' ? 800 : 0);
         break;
       }
       case 'scan': {
