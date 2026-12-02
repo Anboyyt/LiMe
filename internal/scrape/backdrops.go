@@ -132,7 +132,7 @@ func (s *Scraper) refreshBackdrop(ctx context.Context, it store.BackdropItem) er
 		set, err = s.client.TVImageSet(ctx, it.TmdbID)
 	}
 	if err != nil {
-		s.recordAPIError(it.ID, err)
+		s.recordAPIError(it.ID, it.TmdbID, err)
 		return err
 	}
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)

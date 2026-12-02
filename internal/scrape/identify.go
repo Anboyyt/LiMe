@@ -59,7 +59,7 @@ func (s *Scraper) Reidentify(itemID, tmdbID string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.db.SetItemTmdbID(it.ID, tmdbID); err != nil {
+		if err := s.db.SetSeriesTmdbID(it.ID, tmdbID); err != nil {
 			return err
 		}
 		if err := s.db.ResetSeriesScrape(it.ID); err != nil {

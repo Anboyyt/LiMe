@@ -535,10 +535,12 @@
         <div class="tabs">${tabHTML}</div>
         <div class="row" style="margin:10px 0">
           ${canRetry ? '<button class="primary" data-action="retry-selected">重试选中</button>' : ''}
+          ${tab === 'failures' && n('Failures') > 0
+            ? '<button data-action="retry-all-failures">一键重试全部</button>' : ''}
           ${tab === 'missing' && n('MissingArtwork') > 0
             ? '<button data-action="art-backfill">一键补齐缺图</button>' : ''}
           <button data-action="attention-refresh">刷新</button>
-          <span class="muted">重试会在后台重新刮削，完成后刷新列表；识别请打开详情页使用「手动识别」。已有本地 .nfo 元数据的条目不算待识别。</span>
+          <span class="muted">重试会在后台重新刮削，完成后刷新列表；ID 失效的条目重试仍会失败，请打开详情页使用「手动识别」。已有本地 .nfo 元数据的条目不算待识别。</span>
         </div>
         ${body}
       </div>`;
@@ -2428,6 +2430,12 @@
         setTimeout(() => renderAttention(true), 3000);
         break;
       }
+      case 'retry-all-failures': {
+        await api('/web/api/scrape/retry-failed', { method: 'POST' });
+        toast('已开始重试全部失败条目，进度见概览「后台任务」');
+        setTimeout(() => renderAttention(true), 3000);
+        break;
+      }
       case 'test-same-entry': {
         const url = ($('#sameStreamEntries').value || '').trim();
         if (!url) throw new Error('先填 PanSave 反代地址');
@@ -2783,7 +2791,7 @@
           stop: '停止', disable: '关闭', pause: '暂停', resume: '继续', enable: '开启',
         };
         if (ctrl === 'stop' || ctrl === 'disable') {
-          const name = key === 'scan' ? '扫描' : key === 'scrape' ? '刮削' : key === 'backup' ? '定时备份' : key === 'covers' ? '定时封面预生成' : key === 'artwork' ? '缺图回填' : '实时监控';
+          const name = key === 'scan' ? '扫描' : key === 'scrape' ? '刮削' : key === 'backup' ? '定时备份' : key === 'covers' ? '定时封面预生成' : key === 'artwork' ? '缺图回填' : key === 'retry' ? '刮削重试' : '实时监控';
           if (!confirm(`确定${labels[ctrl]}${name}？`)) break;
         }
         await api('/web/api/tasks/action', {

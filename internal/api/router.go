@@ -108,6 +108,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /web/api/scan", h.webScan)
 	mux.HandleFunc("GET /web/api/scrape", h.webScrape)
 	mux.HandleFunc("POST /web/api/scrape", h.webScrape)
+	mux.HandleFunc("GET /web/api/scrape/retry-failed", h.webScrapeRetry)
+	mux.HandleFunc("POST /web/api/scrape/retry-failed", h.webScrapeRetry)
 	mux.HandleFunc("GET /web/api/playback-history", h.webPlaybackHistory)
 	mux.HandleFunc("DELETE /web/api/playback-history", h.webPlaybackHistoryDelete)
 	mux.HandleFunc("DELETE /web/api/playback-history/{id}", h.webPlaybackHistoryDelete)

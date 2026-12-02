@@ -11,6 +11,34 @@ type scrapeResponse struct {
 	scrape.Status
 }
 
+// webScrapeRetry 查看/启动「刮削失败条目一键重试」。
+func (h *Handler) webScrapeRetry(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	if h.scraper == nil || !h.scraper.Enabled() {
+		writeError(w, http.StatusBadRequest, "未配置 TMDB Key，无法重试")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, h.scraper.RetryFailedStatus())
+	case http.MethodPost:
+		if h.scraper.Status().Running {
+			writeError(w, http.StatusConflict, "刮削进行中，稍后再重试")
+			return
+		}
+		if !h.scraper.StartFailedRetry() {
+			writeError(w, http.StatusConflict, "重试任务正在运行")
+			return
+		}
+		h.invalidateFailureSummary()
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
 func (h *Handler) webScrape(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
@@ -31,6 +59,10 @@ func (h *Handler) webScrape(w http.ResponseWriter, r *http.Request) {
 				Enabled: true,
 				Status:  h.scraper.Status(),
 			})
+			return
+		}
+		if h.scraper.RetryFailedStatus().Running {
+			writeError(w, http.StatusConflict, "刮削重试进行中，稍后再试")
 			return
 		}
 		mode := r.URL.Query().Get("mode")

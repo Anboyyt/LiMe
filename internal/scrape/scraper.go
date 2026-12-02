@@ -75,6 +75,11 @@ type Scraper struct {
 	art        BackdropStatus
 	artCancel  context.CancelFunc
 
+	// 失败条目一键重试是独立任务，和整库刮削/图片回填互不影响。
+	retryMu     sync.Mutex
+	retry       RetryStatus
+	retryCancel context.CancelFunc
+
 	// 图片目录统计要遍历文件并扫引用表，缓存 60 秒。
 	storageMu      sync.Mutex
 	storageCache   StorageStats
@@ -909,7 +914,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 						// TMDB 上确实没有这个资源（错误 ID / 不存在的季），
 						// 标记已处理避免每天重试，也不污染 LastError。
 						_ = s.db.RecordScrapeFailure(j.item.ID, store.FailureNotFound,
-							"TMDB 404，ID 可能已失效: "+j.item.TmdbID)
+							notFoundDetail(j.item.TmdbID))
 						if j.kind == 2 {
 							_ = s.db.MarkTreeScraped(j.item.ID)
 						} else {
@@ -1619,17 +1624,26 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 	return nil
 }
 
-// pace 控制请求频率，别把 TMDB 打挂。
+// notFoundDetail 给 404 失败带上当前 TMDB ID，方便用户去 TMDB 对照。
+func notFoundDetail(tmdbID string) string {
+	if tmdbID == "" {
+		return "TMDB 404，ID 可能已失效"
+	}
+	return "TMDB 404，ID 可能已失效：" + tmdbID +
+		"（可能来自 TVDB/豆瓣或误用了电影 ID，请手动识别）"
+}
+
 // recordAPIError 把 TMDB 接口错误分到失败报告：404 单独一类，其余算接口错误。
-func (s *Scraper) recordAPIError(itemID string, err error) {
+func (s *Scraper) recordAPIError(itemID, tmdbID string, err error) {
 	var nf *tmdb.NotFoundError
 	if errors.As(err, &nf) {
-		_ = s.db.RecordScrapeFailure(itemID, store.FailureNotFound, "TMDB 404，ID 可能已失效")
+		_ = s.db.RecordScrapeFailure(itemID, store.FailureNotFound, notFoundDetail(tmdbID))
 		return
 	}
 	_ = s.db.RecordScrapeFailure(itemID, store.FailureAPI, err.Error())
 }
 
+// pace 控制请求频率，别把 TMDB 打挂。
 func (s *Scraper) pace() {
 	s.pacMu.Lock()
 	defer s.pacMu.Unlock()
@@ -1641,8 +1655,11 @@ func (s *Scraper) pace() {
 
 // SetCredentials 运行时更新 TMDB Key/代理（面板修改后立即生效）。
 func (s *Scraper) SetCredentials(keys []string, proxy string) error {
+	s.retryMu.Lock()
+	retrying := s.retry.Running
+	s.retryMu.Unlock()
 	s.mu.Lock()
-	if s.running || s.quick > 0 {
+	if s.running || s.quick > 0 || retrying {
 		s.mu.Unlock()
 		return errors.New("刮削进行中，稍后再修改")
 	}

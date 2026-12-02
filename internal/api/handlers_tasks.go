@@ -170,6 +170,35 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// ---- 刮削失败条目重试 ----
+	if h.scraper != nil {
+		rs := h.scraper.RetryFailedStatus()
+		if rs.Running || rs.LastFinished > 0 {
+			state := "idle"
+			detail := fmt.Sprintf("成功 %d · 失败 %d", rs.Succeeded, rs.Failed)
+			switch {
+			case rs.Running:
+				state = "running"
+				detail = fmt.Sprintf("完成 %d / 共 %d · 成功 %d · 失败 %d",
+					rs.Processed, rs.Total, rs.Succeeded, rs.Failed)
+			case rs.LastError != "":
+				state, detail = "error", rs.LastError
+			case rs.Stopped:
+				state, detail = "partial", "已停止 · "+detail
+			}
+			var actions []taskAction
+			if rs.Running {
+				actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+			}
+			tasks = append(tasks, taskActivity{
+				Key: "retry", Title: "刮削重试", Category: "task",
+				State: state, Processed: rs.Processed, Total: rs.Total,
+				Detail: detail, LastFinished: rs.LastFinished,
+				Actions: actions,
+			})
+		}
+	}
+
 	// ---- 片源探测 ----
 	if h.prober != nil && h.prober.Enabled() {
 		qs := h.prober.QueueStats()
@@ -430,6 +459,15 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.scraper == nil || !h.scraper.StopArtworkBackfill() {
 			writeError(w, http.StatusConflict, "没有正在运行的缺图回填")
+			return
+		}
+	case "retry":
+		if action != "stop" {
+			bad("unsupported action")
+			return
+		}
+		if h.scraper == nil || !h.scraper.StopFailedRetry() {
+			writeError(w, http.StatusConflict, "没有正在运行的刮削重试")
 			return
 		}
 	case "backup":

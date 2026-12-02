@@ -119,7 +119,7 @@ func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error 
 		path, err = s.client.TVPoster(ctx, it.TmdbID)
 	}
 	if err != nil {
-		s.recordAPIError(it.ID, err)
+		s.recordAPIError(it.ID, it.TmdbID, err)
 		return err
 	}
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)

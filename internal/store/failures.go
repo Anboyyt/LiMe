@@ -26,6 +26,46 @@ type ScrapeFailure struct {
 	UpdatedAt int64  `json:"UpdatedAt"`
 }
 
+// HasScrapeFailure 判断条目是否还有任何失败记录。
+func (d *DB) HasScrapeFailure(itemID string) (bool, error) {
+	var n int
+	err := d.QueryRow(`SELECT COUNT(*) FROM scrape_failures WHERE item_id = ?`, itemID).Scan(&n)
+	return n > 0, err
+}
+
+// FailedScrapeItem 是一键重试需要的最小条目信息。
+type FailedScrapeItem struct {
+	ID     string
+	Type   string
+	TmdbID string
+	Name   string
+}
+
+// FailedScrapeItems 返回失败表里去重后的条目。删掉的条目不在 items 表里，
+// JOIN 会自然跳过；同一个条目有多条失败（比如 ID + 海报）也只返回一次。
+func (d *DB) FailedScrapeItems() ([]FailedScrapeItem, error) {
+	rows, err := d.Query(`
+SELECT DISTINCT i.id, i.type, i.tmdb_id, i.name
+FROM scrape_failures f
+JOIN items i ON i.id = f.item_id
+WHERE i.type IN (?, ?, ?, ?)
+ORDER BY i.type, i.name`, TypeMovie, TypeSeries, TypeSeason, TypeEpisode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []FailedScrapeItem
+	for rows.Next() {
+		var it FailedScrapeItem
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // ScrapeHealth 是没法从失败表里直接看出来的存量问题计数。
 type ScrapeHealth struct {
 	NoTmdbID        int `json:"NoTmdbId"`

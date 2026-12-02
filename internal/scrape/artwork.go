@@ -159,7 +159,7 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			set, err = s.client.TVImageSet(ctx, it.TmdbID)
 		}
 		if err != nil {
-			s.recordAPIError(it.ID, err)
+			s.recordAPIError(it.ID, it.TmdbID, err)
 			// TMDB ID 本身失效（404）时没有可补的图，按「无图」处理，
 			// 避免每天重试同一个死 ID；失败记录仍留在刮削失败列表里。
 			var nf *tmdb.NotFoundError
@@ -203,7 +203,7 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			path, err = s.client.TVPoster(ctx, it.TmdbID)
 		}
 		if err != nil {
-			s.recordAPIError(it.ID, err)
+			s.recordAPIError(it.ID, it.TmdbID, err)
 			var nf *tmdb.NotFoundError
 			if errors.As(err, &nf) {
 				return true, nil

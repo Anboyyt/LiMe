@@ -63,20 +63,20 @@ type Item struct {
 	TmdbID            string
 	// SeriesStatus 是 TMDB 的剧集状态原文（Returning Series / Ended 等），
 	// 响应时映射成 Jellyfin 的 Continuing / Ended。
-	SeriesStatus      string
-	RunTimeTicks      int64
-	OfficialRating    string
-	RatingScore       int
-	CommunityRating   float64
-	PremiereDate      string
-	ImagePath         string
-	BackdropPath      string
-	LogoPath          string // TMDB ClearLogo（透明 PNG），对应 ImageType.Logo
-	Genres            string // JSON 数组，如 ["动画","奇幻"]
-	People            string // JSON 数组，如 [{"Name":"...","Role":"...","Type":"Actor"}]
-	ScrapedAt         int64
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	SeriesStatus    string
+	RunTimeTicks    int64
+	OfficialRating  string
+	RatingScore     int
+	CommunityRating float64
+	PremiereDate    string
+	ImagePath       string
+	BackdropPath    string
+	LogoPath        string // TMDB ClearLogo（透明 PNG），对应 ImageType.Logo
+	Genres          string // JSON 数组，如 ["动画","奇幻"]
+	People          string // JSON 数组，如 [{"Name":"...","Role":"...","Type":"Actor"}]
+	ScrapedAt       int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // execer 让同一段 SQL 既能在 *sql.DB 上执行，也能在事务里执行。
@@ -124,7 +124,13 @@ ON CONFLICT(id) DO UPDATE SET
   parent_index_number = excluded.parent_index_number,
   series_id = excluded.series_id,
   season_id = excluded.season_id,
-  tmdb_id = excluded.tmdb_id,
+  -- 手动识别过的 ID 是用户确认过的，重扫时不能被目录名覆盖；
+  -- 目录/本地 NFO 没提供 ID 时也不能把已有 ID 清空。
+  tmdb_id = CASE
+              WHEN items.tmdb_locked = 1 THEN items.tmdb_id
+              WHEN excluded.tmdb_id <> '' THEN excluded.tmdb_id
+              ELSE items.tmdb_id
+            END,
   series_status = CASE WHEN excluded.series_status <> ''
                        THEN excluded.series_status ELSE items.series_status END,
   run_time_ticks = MAX(excluded.run_time_ticks, items.run_time_ticks),
@@ -643,8 +649,22 @@ WHERE e.type = 'Episode'
 }
 
 // SetItemTmdbID 修改条目的 TMDB ID，用于面板手动识别。
+// 同时置 tmdb_locked，重扫时目录名里的旧 ID 不会再覆盖它。
 func (d *DB) SetItemTmdbID(id, tmdbID string) error {
-	_, err := d.Exec(`UPDATE items SET tmdb_id = ? WHERE id = ?`, tmdbID, id)
+	_, err := d.Exec(`UPDATE items SET tmdb_id = ?, tmdb_locked = 1 WHERE id = ?`, tmdbID, id)
+	return err
+}
+
+// SetSeriesTmdbID 修改剧集及其所有季、单集的 TMDB ID。
+// 季/单集在扫描时各自存了一份剧集 ID，只改剧集本身会导致
+// scrapeSeason 继续拿旧 ID 查季，手动识别看起来“只成功了一半”。
+func (d *DB) SetSeriesTmdbID(seriesID, tmdbID string) error {
+	_, err := d.Exec(`
+UPDATE items SET tmdb_id = ?, tmdb_locked = 1
+WHERE id = ?
+   OR series_id = ?
+   OR (type = 'Season' AND parent_id = ?)`,
+		tmdbID, seriesID, seriesID, seriesID)
 	return err
 }
 
@@ -883,17 +903,17 @@ type ItemQuery struct {
 	ScrapeState     string   // none / unscraped / missing_poster / missing_backdrop
 	Persons         []string // 演员名，多个之间 OR
 	// AlsoPerson 用于搜索兜底：搜索词之外再按该演员名匹配作品（OR）。
-	AlsoPerson      string
-	UserID          string
-	FavoriteOnly    bool
-	PlayedOnly      bool // 只看已看完
-	UnplayedOnly    bool // 只看未看完（含看到一半）
-	ResumableOnly   bool // 只看有进度且没看完
-	SearchTerm      string
-	SortBy          []string
-	Descending      bool
-	StartIndex      int
-	Limit           int
+	AlsoPerson    string
+	UserID        string
+	FavoriteOnly  bool
+	PlayedOnly    bool // 只看已看完
+	UnplayedOnly  bool // 只看未看完（含看到一半）
+	ResumableOnly bool // 只看有进度且没看完
+	SearchTerm    string
+	SortBy        []string
+	Descending    bool
+	StartIndex    int
+	Limit         int
 	// SkipTotal 对应客户端的 EnableTotalRecordCount=false，跳过 COUNT(*)。
 	SkipTotal bool
 }
