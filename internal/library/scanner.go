@@ -212,6 +212,7 @@ type applier interface {
 	UpsertItem(*store.Item) error
 	UpsertMediaSource(*store.MediaSource) error
 	ReplaceMediaStreams(string, []store.MediaStream) error
+	ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error)
 }
 
 // ScanAll 全量扫描全部媒体库，返回处理的 STRM 数量。
@@ -704,6 +705,9 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		// 快速模式也清理「遍历没看到 + 文件确实不存在」的片源：
 		// 容器停机期间删掉的内容不会产生 fsnotify 事件，不兜底就会一直留在库里。
 		s.pruneUnseenSources(lib, known)
+		if count > 0 {
+			s.cleanupOrphanItems(lib)
+		}
 	}
 
 	if count == 0 {
@@ -728,21 +732,32 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		return count, nil
 	}
 
-	// 归并键变化（例如改成番号优先）会让旧条目先失去片源、变成空壳。
-	// prune 删空壳时会级联删掉 playstates，所以必须先把进度迁到同番号
-	// 的新条目，再清理。
+	// 不能简单地「没被本次扫描写入就删」：文件临时读不到（挂载抖动、
+	// 权限变化）时条目没被 upsert，会被误删并级联删掉播放进度。
+	// 改成确认片源文件确实不存在后再删。
+	s.pruneStaleItems(lib, started)
+	s.cleanupOrphanItems(lib)
+
+	return count, nil
+}
+
+// cleanupOrphanItems 先把空壳条目上的播放进度迁到同番号的新条目，
+// 再删掉本库里没有任何片源的空壳。
+//
+// 片源按 (drive_id, cloud_file_id) 去重，而同一朵云盘文件可能被多个
+// 目录的 STRM 引用；两边条目 ID 不同时，后写入的会顶掉先写入的片源，
+// 另一张卡片就只剩海报和详情页。这里兜底清理，避免一直显示死卡片。
+func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
 	if n, err := s.db.ReassignOrphanPlaystates(); err != nil {
 		s.log.Warn("reassign orphan playstates", "err", err)
 	} else if n > 0 {
 		s.log.Info("orphan playstates reassigned", "count", n)
 	}
-
-	// 不能简单地「没被本次扫描写入就删」：文件临时读不到（挂载抖动、
-	// 权限变化）时条目没被 upsert，会被误删并级联删掉播放进度。
-	// 改成确认片源文件确实不存在后再删。
-	s.pruneStaleItems(lib, started)
-
-	return count, nil
+	if n, err := s.db.PurgeOrphanItemsInLibrary(lib.ID); err != nil {
+		s.log.Warn("purge orphan items", "library", lib.Name, "err", err)
+	} else if n > 0 {
+		s.log.Info("orphan items removed", "library", lib.Name, "count", n)
+	}
 }
 
 // pruneUnseenSources 删除本次遍历没看到、且 os.Stat 确认已不存在的片源。
@@ -1085,6 +1100,16 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		movieKey, moviePY, movieAbbr := pinyinKey(title, movieSort)
 		movieID := itemID(lib.ID, "movie", movieIdentityKey(meta, e.RelPath, movieSort,
 			s.dirIsSingleTitle(filepath.Dir(e.Path))))
+		// 同一片在多个目录各有一份 STRM、指向同一个云盘文件时，复用已有
+		// 条目的 ID：否则两份路径算出的 ID 不同，片源去重会把其中一条删掉，
+		// 留下没有片源的空壳卡片。
+		if e.Info.FileID != "" {
+			if existingID, err := w.ItemIDByCloudFile(lib.ID, e.Info.DriveID, e.Info.FileID, store.TypeMovie); err != nil {
+				s.log.Debug("lookup item by cloud file", "path", e.Path, "err", err)
+			} else if existingID != "" {
+				movieID = existingID
+			}
+		}
 		item = &store.Item{
 			ID:             movieID,
 			LibraryID:      lib.ID,

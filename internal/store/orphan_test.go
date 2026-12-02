@@ -39,6 +39,84 @@ func TestPurgeOrphanItems(t *testing.T) {
 	}
 }
 
+func TestPurgeOrphanItemsInLibraryOnlyTouchesThatLibrary(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	if _, err := db.Exec(
+		`INSERT INTO libraries (id, name, path, kind, created_at) VALUES ('lib2','另一个','/other','movies',?)`,
+		time.Now().Unix(),
+	); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, it := range []*Item{
+		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "有片源", SortName: "a", CreatedAt: now},
+		{ID: "m2", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "没片源", SortName: "b", CreatedAt: now},
+		{ID: "m3", LibraryID: "lib2", ParentID: "lib2", Type: TypeMovie, Name: "别的库", SortName: "c", CreatedAt: now},
+	} {
+		if err := db.UpsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.UpsertMediaSource(&MediaSource{
+		ID: "s1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: "http://x/1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := db.PurgeOrphanItemsInLibrary("lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("purged = %d, want 1", n)
+	}
+	if _, err := db.GetItem("m1"); err != nil {
+		t.Fatal("item with source should stay")
+	}
+	if _, err := db.GetItem("m2"); err == nil {
+		t.Fatal("orphan item in target library should be removed")
+	}
+	if _, err := db.GetItem("m3"); err != nil {
+		t.Fatal("other library should be untouched")
+	}
+}
+
+func TestItemIDByCloudFile(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	now := time.Now()
+	if err := db.UpsertItem(&Item{
+		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+		Name: "a", SortName: "a", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMediaSource(&MediaSource{
+		ID: "s1", ItemID: "m1", StrmPath: "/strm/a.strm", URL: "http://x/a",
+		DriveID: "5", CloudFileID: "100",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.ItemIDByCloudFile("lib", "5", "100", TypeMovie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "m1" {
+		t.Fatalf("item = %q, want m1", got)
+	}
+	if got, _ := db.ItemIDByCloudFile("lib", "5", "404", TypeMovie); got != "" {
+		t.Fatalf("missing file should return empty, got %q", got)
+	}
+	if got, _ := db.ItemIDByCloudFile("lib", "5", "", TypeMovie); got != "" {
+		t.Fatalf("empty file id should return empty, got %q", got)
+	}
+	if got, _ := db.ItemIDByCloudFile("lib", "5", "100", TypeEpisode); got != "" {
+		t.Fatalf("type mismatch should return empty, got %q", got)
+	}
+}
+
 func TestPurgeOrphanItemsSkipsEmptySourceTable(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)

@@ -696,3 +696,84 @@ func TestScanSkipsExtrasDirs(t *testing.T) {
 		t.Fatalf("items = %d, want 1 (trailers/extras should be skipped)", total)
 	}
 }
+
+// 同一个云盘文件被两个目录的 STRM 引用时，只能出现一个条目和一条片源。
+// 以前两份路径算出的条目 ID 不同，片源去重会删掉其中一条，留下只有海报、
+// 没有视频链接的空壳卡片。
+func TestScanMergesSameCloudFileAcrossDirs(t *testing.T) {
+	root := t.TempDir()
+	url := "http://192.168.1.155:16868/strm/123/drive?drive_id=5&file_id=999&size=1000&file_name=x.mp4"
+	for _, dir := range []string{"演员A", "演员B"} {
+		writeStrm(t, filepath.Join(root, dir, "259LUXU-1672", "259LUXU-1672-C.strm"), url)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 {
+		t.Fatalf("items = %d, want 1 (same cloud file should merge)", total)
+	}
+	if items[0].Type != store.TypeMovie {
+		t.Fatalf("type = %s, want Movie", items[0].Type)
+	}
+	sources, err := db.MediaSourcesByItem(items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) != 1 {
+		t.Fatalf("sources = %d, want 1", len(sources))
+	}
+}
+
+// 扫描结束后要清掉历史上留下的「电影条目没有片源」空壳。
+func TestScanPurgesExistingOrphanMovie(t *testing.T) {
+	root := t.TempDir()
+	writeStrm(t, filepath.Join(root, "电影", "ABC-123.strm"),
+		"http://192.168.1.155:16868/strm/123/drive?drive_id=5&file_id=1&size=10&file_name=x.mp4")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&store.Item{
+		ID: "orphan", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
+		Name: "旧空壳", SortName: "旧空壳", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetItem("orphan"); err == nil {
+		t.Fatal("orphan movie should be purged after scan")
+	}
+}

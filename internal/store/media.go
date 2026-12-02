@@ -58,6 +58,41 @@ type MediaStream struct {
 
 func (d *DB) UpsertMediaSource(src *MediaSource) error { return upsertMediaSource(d.DB, src) }
 
+// ItemIDByCloudFile 查同一个云盘文件已经挂在哪个条目上。
+//
+// 同一部片经常在多个演员目录下各有一份 STRM，指向同一个
+// (drive_id, cloud_file_id)。这些路径算出的条目 ID 可能不同（番号识别
+// 不出来时按目录归并），upsertMediaSource 的去重会删掉其中一条片源，
+// 另一个条目就变成「有卡片、有海报、没片源」的空壳。扫描时先按云盘
+// 文件找已有条目，让两份 STRM 复用同一个条目 ID，就不会再互相顶掉。
+func (d *DB) ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error) {
+	return itemIDByCloudFile(d.DB, libraryID, driveID, fileID, itemType)
+}
+
+func (b *Batch) ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error) {
+	return itemIDByCloudFile(b.tx, libraryID, driveID, fileID, itemType)
+}
+
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func itemIDByCloudFile(q rowQuerier, libraryID, driveID, fileID, itemType string) (string, error) {
+	if fileID == "" {
+		return "", nil
+	}
+	var id string
+	err := q.QueryRow(`
+SELECT ms.item_id FROM media_sources ms
+JOIN items i ON i.id = ms.item_id
+WHERE i.library_id = ? AND i.type = ? AND ms.drive_id = ? AND ms.cloud_file_id = ?
+LIMIT 1`, libraryID, itemType, driveID, fileID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func upsertMediaSource(e execer, src *MediaSource) error {
 	now := time.Now().Unix()
 

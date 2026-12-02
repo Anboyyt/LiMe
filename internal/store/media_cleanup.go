@@ -217,6 +217,35 @@ GROUP BY i.id, ms.strm_path`, libraryID, before)
 	return out, rows.Err()
 }
 
+// PurgeOrphanItemsInLibrary 只清理指定库里没有任何片源的电影。
+// 扫描结束时调用：同一个云盘文件被多份 STRM 引用时，片源去重会把旧
+// 条目的片源删掉，留着它就会变成「有详情页和海报、没有视频链接」的空壳。
+// 只动本库，且只动电影；季/集的空壳交给启动时的 PurgeOrphanItems 兜底，
+// 避免增量扫描期间误删还没处理完的单集。
+// 本库片源表为空时跳过，避免挂载异常时把整库清空。
+func (d *DB) PurgeOrphanItemsInLibrary(libraryID string) (int, error) {
+	var sources int
+	if err := d.QueryRow(`
+SELECT COUNT(*) FROM media_sources ms
+JOIN items i ON i.id = ms.item_id
+WHERE i.library_id = ?`, libraryID).Scan(&sources); err != nil {
+		return 0, err
+	}
+	if sources == 0 {
+		return 0, nil
+	}
+
+	res, err := d.Exec(`
+DELETE FROM items WHERE library_id = ? AND type = 'Movie'
+ AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id)`,
+		libraryID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // PurgeOrphanItems 清理没有任何片源的电影/单集，以及因此变空的季和剧。
 // 正常删除由实时监控/扫描负责；这里兜底历史版本留下的空壳。
 // 片源表为空时直接跳过，避免挂载异常时把整库清空。
