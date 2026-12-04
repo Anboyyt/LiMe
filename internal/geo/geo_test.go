@@ -32,7 +32,7 @@ func TestLookupRealDatabase(t *testing.T) {
 	}
 
 	// 私网地址不查库。
-	if _, ok := db.Lookup(net.ParseIP("192.168.1.1")); ok {
+	if _, ok := db.Lookup(net.ParseIP("192.168.50.1")); ok {
 		t.Fatal("private ip should not resolve")
 	}
 

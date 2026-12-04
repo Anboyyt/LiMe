@@ -47,7 +47,7 @@ func TestAccessRulesCheck(t *testing.T) {
 		want    bool
 		unknown string
 	}{
-		{"private allowed", "192.168.1.9", true, ""},
+		{"private allowed", "192.168.50.9", true, ""},
 		{"loopback allowed", "127.0.0.1", true, ""},
 		{"exact allow", "1.2.3.4", true, ""},
 		{"cidr allow", "10.10.20.30", true, ""},
@@ -83,7 +83,7 @@ func TestAccessRulesLANDisabled(t *testing.T) {
 	cfg.Enabled = true
 	cfg.AllowLAN = false
 	rules, _ := compileAccess(cfg)
-	if ok, reason := rules.check(net.ParseIP("192.168.1.9"), false); ok {
+	if ok, reason := rules.check(net.ParseIP("192.168.50.9"), false); ok {
 		t.Fatalf("expected deny, got allow (%s)", reason)
 	}
 }

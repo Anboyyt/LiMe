@@ -14,13 +14,13 @@ func TestRewriteHost(t *testing.T) {
 	}{
 		{
 			name:   "host only",
-			raw:    "http://192.168.1.155:16868/strm/115/drive?drive_id=5&file_id=9&file_name=a.mp4",
-			target: "192.168.1.133:16868",
-			want:   "http://192.168.1.133:16868/strm/115/drive?drive_id=5&file_id=9&file_name=a.mp4",
+			raw:    "http://192.168.50.155:16868/strm/115/drive?drive_id=5&file_id=9&file_name=a.mp4",
+			target: "192.168.50.133:16868",
+			want:   "http://192.168.50.133:16868/strm/115/drive?drive_id=5&file_id=9&file_name=a.mp4",
 		},
 		{
 			name:   "target with scheme",
-			raw:    "http://192.168.1.155:16868/strm/115/drive?file_id=9",
+			raw:    "http://192.168.50.155:16868/strm/115/drive?file_id=9",
 			target: "https://pan.example.com",
 			want:   "https://pan.example.com/strm/115/drive?file_id=9",
 		},
@@ -41,7 +41,7 @@ func TestRewriteHost(t *testing.T) {
 
 func TestIsPrivateHost(t *testing.T) {
 	cases := map[string]bool{
-		"192.168.1.133:886": true,
+		"192.168.50.133:886": true,
 		"10.0.0.2":          true,
 		"127.0.0.1:886":     true,
 		"[::1]:886":         true,
@@ -60,14 +60,14 @@ func TestIsPrivateHost(t *testing.T) {
 func TestRewriteTargetPicksLocalForLAN(t *testing.T) {
 	h := &Handler{cfg: config.Config{
 		RewriteEnabled: true,
-		RewriteFrom:    "192.168.1.155:16868",
-		RewriteLocal:   "192.168.1.133:16868",
+		RewriteFrom:    "192.168.50.155:16868",
+		RewriteLocal:   "192.168.50.133:16868",
 		RewritePublic:  "https://pan.example.com",
 	}}
 
-	req := httptest.NewRequest("GET", "http://192.168.1.133:886/Videos/x/stream", nil)
-	req.RemoteAddr = "192.168.1.20:54321"
-	if got := h.rewriteTarget(req); got != "192.168.1.133:16868" {
+	req := httptest.NewRequest("GET", "http://192.168.50.133:886/Videos/x/stream", nil)
+	req.RemoteAddr = "192.168.50.20:54321"
+	if got := h.rewriteTarget(req); got != "192.168.50.133:16868" {
 		t.Errorf("LAN client got %q", got)
 	}
 
@@ -82,10 +82,10 @@ func TestRewriteTargetPicksLocalForLAN(t *testing.T) {
 // PanSave 反代进来时给内网地址；公网域名直接访问时给公网地址，
 // 否则客户端拿到 http://192.168.x.x 连不上。
 func TestStreamBasePicksByRequestHost(t *testing.T) {
-	h := &Handler{cfg: config.Config{InternalURL: "http://192.168.1.133:886"}}
+	h := &Handler{cfg: config.Config{InternalURL: "http://192.168.50.133:886"}}
 
-	viaProxy := httptest.NewRequest("GET", "http://192.168.1.133:886/Items/x/PlaybackInfo", nil)
-	if got := h.streamBase(viaProxy); got != "http://192.168.1.133:886" {
+	viaProxy := httptest.NewRequest("GET", "http://192.168.50.133:886/Items/x/PlaybackInfo", nil)
+	if got := h.streamBase(viaProxy); got != "http://192.168.50.133:886" {
 		t.Errorf("private host got %q", got)
 	}
 
@@ -97,7 +97,7 @@ func TestStreamBasePicksByRequestHost(t *testing.T) {
 
 	// 没配 InternalURL 时一律用请求地址。
 	h2 := &Handler{cfg: config.Config{}}
-	if got := h2.streamBase(viaProxy); got != "http://192.168.1.133:886" {
+	if got := h2.streamBase(viaProxy); got != "http://192.168.50.133:886" {
 		t.Errorf("no internal url got %q", got)
 	}
 }
@@ -105,15 +105,15 @@ func TestStreamBasePicksByRequestHost(t *testing.T) {
 func TestStreamLocationHonoursFrom(t *testing.T) {
 	h := &Handler{cfg: config.Config{
 		RewriteEnabled: true,
-		RewriteFrom:    "192.168.1.155:16868",
-		RewriteLocal:   "192.168.1.133:16868",
+		RewriteFrom:    "192.168.50.155:16868",
+		RewriteLocal:   "192.168.50.133:16868",
 	}}
 
-	req := httptest.NewRequest("GET", "http://192.168.1.133:886/Videos/x/stream", nil)
-	req.RemoteAddr = "192.168.1.20:1234"
+	req := httptest.NewRequest("GET", "http://192.168.50.133:886/Videos/x/stream", nil)
+	req.RemoteAddr = "192.168.50.20:1234"
 
-	raw := "http://192.168.1.155:16868/strm/115/drive?file_id=1"
-	if got := h.streamLocation(req, raw); got != "http://192.168.1.133:16868/strm/115/drive?file_id=1" {
+	raw := "http://192.168.50.155:16868/strm/115/drive?file_id=1"
+	if got := h.streamLocation(req, raw); got != "http://192.168.50.133:16868/strm/115/drive?file_id=1" {
 		t.Errorf("matching from: got %q", got)
 	}
 
@@ -153,8 +153,8 @@ func TestSafeLocationKeepsQueryVerbatim(t *testing.T) {
 
 func TestStreamLocationDisabled(t *testing.T) {
 	h := &Handler{cfg: config.Config{RewriteEnabled: false}}
-	req := httptest.NewRequest("GET", "http://192.168.1.133:886/Videos/x/stream", nil)
-	raw := "http://192.168.1.155:16868/strm/115/drive?file_id=1"
+	req := httptest.NewRequest("GET", "http://192.168.50.133:886/Videos/x/stream", nil)
+	raw := "http://192.168.50.155:16868/strm/115/drive?file_id=1"
 	if got := h.streamLocation(req, raw); got != raw {
 		t.Errorf("got %q", got)
 	}

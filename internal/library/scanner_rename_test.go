@@ -20,7 +20,7 @@ func TestScanRenameKeepsMediaSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeStrm(t, filepath.Join(oldDir, "Show.Name.2020.S01E01.1080p.strm"),
-		"http://192.168.1.155:16868/strm/115/drive?drive_id=5&file_id=777&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/115/drive?drive_id=5&file_id=777&size=1000&file_name=a.mp4")
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

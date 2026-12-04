@@ -106,16 +106,16 @@ func TestScanSmallLibrary(t *testing.T) {
 	writeStrm(t, filepath.Join(root, "电影", "逐爱天堂 Angel (2007) {tmdb-11801}",
 		"逐爱天堂 Angel (2007) {tmdb-11801} - 1080p",
 		"逐爱天堂.Angel.2007.1080p.25fps.SDR.H.265.8bit.AAC2.0.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=111&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=111&size=1000&file_name=a.mp4")
 
 	writeStrm(t, filepath.Join(root, "电影", "逐爱天堂 Angel (2007) {tmdb-11801}",
 		"逐爱天堂 Angel (2007) {tmdb-11801} - 2160p",
 		"逐爱天堂.Angel.2007.2160p.25fps.SDR.H.265.8bit.AAC2.0.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=222&size=2000&file_name=b.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=222&size=2000&file_name=b.mp4")
 
 	writeStrm(t, filepath.Join(root, "剧集", "二炮手 (2014) {tmdb-95750}", "Season 1",
 		"二炮手.2014.S01E03.1080p.25fps.SDR.H.264.8bit.AAC2.0.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=333&size=3000&file_name=c.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=333&size=3000&file_name=c.mp4")
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -186,12 +186,12 @@ func TestScanFlatYearDirs(t *testing.T) {
 		filepath.Join("2002", "某剧 第4话.strm"),
 	} {
 		writeStrm(t, filepath.Join(root, f),
-			"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=x.mp4")
+			"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=x.mp4")
 	}
 	writeStrm(t, filepath.Join(root, "1990", "甲作品.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=2&size=10&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=2&size=10&file_name=a.mp4")
 	writeStrm(t, filepath.Join(root, "1990", "乙作品.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=3&size=10&file_name=b.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=3&size=10&file_name=b.mp4")
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -240,7 +240,7 @@ func TestScanSeriesUsesTVShowNFOPeople(t *testing.T) {
 	root := t.TempDir()
 	showDir := filepath.Join(root, "剧集", "本地剧 (2023) {tmdb-99}")
 	writeStrm(t, filepath.Join(showDir, "Season 1", "本地剧.S01E01.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=a.mp4")
 
 	nfoXML := `<?xml version="1.0" encoding="utf-8"?>
 <tvshow>
@@ -304,7 +304,7 @@ func TestScanUsesSTRMMtimeForCreatedAt(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "电影", "片名 (2020) {tmdb-1}", "片名.2020.strm")
 	writeStrm(t, path,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=a.mp4")
 
 	mtime := time.Date(2024, 3, 1, 12, 0, 0, 0, time.Local)
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
@@ -353,7 +353,7 @@ func TestScanUsesLocalNFO(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "艺术", "瀬戸環奈", "SONE-846")
 	writeStrm(t, filepath.Join(dir, "SONE-846.strm"),
-		"http://192.168.1.155:16868/strm/115/drive?drive_id=1&file_id=9&size=1000&file_name=x.mp4")
+		"http://192.168.50.155:16868/strm/115/drive?drive_id=1&file_id=9&size=1000&file_name=x.mp4")
 
 	nfoBody := `<?xml version="1.0" encoding="UTF-8" ?>
 <movie>
@@ -443,7 +443,7 @@ func TestScanLocalImagesWithoutNFO(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "作品", "MIDA-213")
 	writeStrm(t, filepath.Join(dir, "MIDA-213.strm"),
-		"http://192.168.1.155:16868/strm/115/drive?drive_id=1&file_id=7&size=100&file_name=x.mp4")
+		"http://192.168.50.155:16868/strm/115/drive?drive_id=1&file_id=7&size=100&file_name=x.mp4")
 	for _, name := range []string{"poster.jpg", "fanart.jpg"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("img"), 0o644); err != nil {
 			t.Fatal(err)
@@ -489,9 +489,9 @@ func TestScanMergesSameFolderSTRMs(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "艺术", "演员", "YUJ-057")
 	writeStrm(t, filepath.Join(dir, "YUJ-057-C.strm"),
-		"http://192.168.1.155:16868/strm/115/drive?drive_id=1&file_id=11&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/115/drive?drive_id=1&file_id=11&size=1000&file_name=a.mp4")
 	writeStrm(t, filepath.Join(dir, "YUJ-057.strm"),
-		"http://192.168.1.155:16868/strm/115/drive?drive_id=1&file_id=12&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/115/drive?drive_id=1&file_id=12&size=1000&file_name=a.mp4")
 	if err := os.WriteFile(filepath.Join(dir, "poster.jpg"), []byte("img"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -702,7 +702,7 @@ func TestScanSkipsExtrasDirs(t *testing.T) {
 // 没有视频链接的空壳卡片。
 func TestScanMergesSameCloudFileAcrossDirs(t *testing.T) {
 	root := t.TempDir()
-	url := "http://192.168.1.155:16868/strm/123/drive?drive_id=5&file_id=999&size=1000&file_name=x.mp4"
+	url := "http://192.168.50.155:16868/strm/123/drive?drive_id=5&file_id=999&size=1000&file_name=x.mp4"
 	for _, dir := range []string{"演员A", "演员B"} {
 		writeStrm(t, filepath.Join(root, dir, "259LUXU-1672", "259LUXU-1672-C.strm"), url)
 	}
@@ -748,7 +748,7 @@ func TestScanMergesSameCloudFileAcrossDirs(t *testing.T) {
 func TestScanPurgesExistingOrphanMovie(t *testing.T) {
 	root := t.TempDir()
 	writeStrm(t, filepath.Join(root, "电影", "ABC-123.strm"),
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=5&file_id=1&size=10&file_name=x.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=5&file_id=1&size=10&file_name=x.mp4")
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

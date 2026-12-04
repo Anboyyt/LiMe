@@ -46,7 +46,7 @@ func TestRealtimeWatcherIngestsNewSTRM(t *testing.T) {
 
 	path := filepath.Join(root, "电影", "测试片 Test (2026) {tmdb-1}", "测试片.2026.1080p.strm")
 	writeStrm(t, path,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
 
 	select {
 	case n := <-ingested:
@@ -102,7 +102,7 @@ func TestRealtimeWatcherDefersDuringScan(t *testing.T) {
 
 	path := filepath.Join(root, "电影", "扫描中 Test (2026) {tmdb-3}", "扫描中.2026.1080p.strm")
 	writeStrm(t, path,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=777&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=777&size=1000&file_name=a.mp4")
 
 	time.Sleep(time.Second)
 	if n, _ := db.CountSources(lib.ID); n != 0 {
@@ -151,7 +151,7 @@ func TestRealtimeWatcherRemovesDeletedSTRM(t *testing.T) {
 
 	path := filepath.Join(root, "电影", "测试片 Test (2026) {tmdb-1}", "测试片.2026.1080p.strm")
 	writeStrm(t, path,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -202,7 +202,7 @@ func TestRealtimeReconcileAppliesOfflineChanges(t *testing.T) {
 
 	gone := filepath.Join(root, "电影", "旧片 Old (2020) {tmdb-2}", "old.2020.1080p.strm")
 	writeStrm(t, gone,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=101&size=1000&file_name=old.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=101&size=1000&file_name=old.mp4")
 	if _, _, err := sc.RefreshFilesWithIDs([]string{gone}); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestRealtimeReconcileAppliesOfflineChanges(t *testing.T) {
 	}
 	fresh := filepath.Join(root, "电影", "新片 New (2026) {tmdb-3}", "new.2026.1080p.strm")
 	writeStrm(t, fresh,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=202&size=1000&file_name=new.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=202&size=1000&file_name=new.mp4")
 
 	w.reconcile(context.Background())
 
@@ -254,7 +254,7 @@ func TestRealtimeReconcileSkipsUnavailableRoot(t *testing.T) {
 
 	path := filepath.Join(root, "电影", "测试片 Test (2026) {tmdb-1}", "测试片.2026.1080p.strm")
 	writeStrm(t, path,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
 	if _, _, err := sc.RefreshFilesWithIDs([]string{path}); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestRealtimeWatcherPicksUpLibraryRootCreatedLater(t *testing.T) {
 
 	path := filepath.Join(root, "电影", "后建片 Later (2026) {tmdb-4}", "later.2026.1080p.strm")
 	writeStrm(t, path,
-		"http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=303&size=1000&file_name=later.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=303&size=1000&file_name=later.mp4")
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {

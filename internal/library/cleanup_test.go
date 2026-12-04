@@ -17,8 +17,8 @@ func TestRemoveMissingCleansItems(t *testing.T) {
 	seriesDir := filepath.Join(root, "剧集", "测试剧 (2026) {tmdb-2}")
 	episode := filepath.Join(seriesDir, "Season 1", "测试剧.2026.S01E01.strm")
 
-	writeStrm(t, movie, "http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=1&size=1000&file_name=a.mp4")
-	writeStrm(t, episode, "http://192.168.1.155:16868/strm/123/drive?drive_id=6&file_id=2&size=1000&file_name=b.mp4")
+	writeStrm(t, movie, "http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=1000&file_name=a.mp4")
+	writeStrm(t, episode, "http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=2&size=1000&file_name=b.mp4")
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
