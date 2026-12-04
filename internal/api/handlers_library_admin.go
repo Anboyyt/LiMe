@@ -21,6 +21,37 @@ type libraryPayload struct {
 	Kind  string   `json:"Kind"`
 }
 
+// libraryUpdateResponse 在库对象上附带路径变更/扫描状态，旧客户端忽略即可。
+type libraryUpdateResponse struct {
+	*store.Library
+	PathsChanged bool `json:"PathsChanged"`
+	ScanStarted  bool `json:"ScanStarted"`
+}
+
+// sameLibraryPaths 判断保存前后的路径集合是否一致（顺序无关）。
+func sameLibraryPaths(a, b []string) bool {
+	set := make(map[string]struct{}, len(a))
+	for _, p := range a {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." {
+			continue
+		}
+		set[p] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(b))
+	for _, p := range b {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." {
+			continue
+		}
+		if _, ok := set[p]; !ok {
+			return false
+		}
+		seen[p] = struct{}{}
+	}
+	return len(seen) == len(set)
+}
+
 // webLibraries 是面板的媒体库列表/新建接口。
 func (h *Handler) webLibraries(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
@@ -70,7 +101,8 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := h.db.GetLibrary(id); err != nil {
+	oldLib, err := h.db.GetLibrary(id)
+	if err != nil {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
 	}
@@ -87,6 +119,7 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		pathsChanged := !sameLibraryPaths(oldLib.Paths, paths)
 		if err := h.db.UpdateLibrary(id, name, paths, kind); err != nil {
 			if errors.Is(err, store.ErrLibraryPathExists) {
 				writeError(w, http.StatusConflict, "这个路径已经是一个媒体库")
@@ -95,9 +128,32 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "update library failed")
 			return
 		}
+		// 增删文件夹要重新遍历一次：新增的目录要入库；移除的目录靠全量扫描
+		// 结束时的 pruneOutsidePaths 清掉。扫描进行中就等下一次全量扫描。
+		scanStarted := false
+		if pathsChanged {
+			if h.scanner.Status().Running {
+				h.log.Info("library paths changed during scan; cleanup deferred", "library", name)
+			} else {
+				scanStarted = true
+				go func(libID, libName string) {
+					n, err := h.scanner.ScanLibrary(libID)
+					if err != nil {
+						h.log.Error("library scan failed", "library", libName, "err", err)
+						return
+					}
+					h.log.Info("library scan done", "library", libName, "strm", n)
+					h.notifyScanDone(libName, n)
+				}(id, name)
+			}
+		}
 		h.invalidateStats()
 		lib, _ := h.db.GetLibrary(id)
-		writeJSON(w, http.StatusOK, lib)
+		writeJSON(w, http.StatusOK, libraryUpdateResponse{
+			Library:      lib,
+			PathsChanged: pathsChanged,
+			ScanStarted:  scanStarted,
+		})
 
 	case http.MethodDelete:
 		if h.scanner.Status().Running {

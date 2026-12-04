@@ -134,6 +134,147 @@ WHERE strm_path >= ? AND strm_path < ?`, prefix, upper)
 	return out, rows.Err()
 }
 
+// pathsWithinSQL 生成「strm_path 位于 roots 任一目录内」的 SQL 条件。
+// roots 为空时返回空串。Linux 用索引范围查询；Windows 测试路径是反斜杠，
+// 退回 replace/instr 匹配，和 SourcePathsUnder 保持一致。
+func pathsWithinSQL(roots []string) (string, []any) {
+	roots = normalizePaths(roots)
+	if len(roots) == 0 {
+		return "", nil
+	}
+	var parts []string
+	var args []any
+	for _, root := range roots {
+		prefix := strings.TrimRight(filepath.ToSlash(root), "/") + "/"
+		if filepath.Separator == '\\' {
+			parts = append(parts, `instr(replace(strm_path, '\', '/'), ?) = 1`)
+			args = append(args, prefix)
+			continue
+		}
+		// 前缀以 "/" 结尾，把 "/" 递增成 "0" 得到范围上界，能走 idx_media_sources_strm。
+		upper := prefix[:len(prefix)-1] + "0"
+		parts = append(parts, `(strm_path >= ? AND strm_path < ?)`)
+		args = append(args, prefix, upper)
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
+// PruneResult 是 PruneItemsOutsidePaths 的清理结果。
+type PruneResult struct {
+	Sources int
+	Items   int
+}
+
+// PruneItemsOutsidePaths 清理「片源路径不在当前库路径下」的条目。
+// 全量扫描结束后调用：目录从库中移除后，扫描不会再到那个目录里走一遍，
+// 但文件还在磁盘上，靠 pruneStaleItems 的 os.Stat 永远删不掉。
+// 这里按当前库路径作为边界，先删越界片源，再删因此变空的条目。
+//
+// 只删「本次确实删掉了片源」的条目，不碰本来就因为云盘文件去重而
+// 没有片源的空壳，避免误伤。只动 libraryID 这个库，跨库不受影响。
+func (d *DB) PruneItemsOutsidePaths(libraryID string, roots []string) (PruneResult, error) {
+	var res PruneResult
+	inside, insideArgs := pathsWithinSQL(roots)
+	if inside == "" {
+		return res, nil
+	}
+
+	tx, err := d.Begin()
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback()
+
+	// 临时表只在当前连接可见；事务结束前一直复用同一个连接。
+	for _, q := range []string{
+		`CREATE TEMP TABLE IF NOT EXISTS prune_outside_items (id TEXT PRIMARY KEY)`,
+		`DELETE FROM prune_outside_items`,
+		`CREATE TEMP TABLE IF NOT EXISTS prune_outside_parents (id TEXT PRIMARY KEY)`,
+		`DELETE FROM prune_outside_parents`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return res, err
+		}
+	}
+
+	args := append([]any{libraryID}, insideArgs...)
+	if _, err := tx.Exec(`
+INSERT OR IGNORE INTO prune_outside_items (id)
+SELECT DISTINCT ms.item_id
+FROM media_sources ms
+JOIN items i ON i.id = ms.item_id
+WHERE i.library_id = ? AND ms.strm_path <> '' AND NOT `+inside, args...); err != nil {
+		return res, err
+	}
+
+	r, err := tx.Exec(`
+DELETE FROM media_sources
+WHERE item_id IN (SELECT id FROM prune_outside_items)
+  AND strm_path <> ''
+  AND NOT `+inside, insideArgs...)
+	if err != nil {
+		return res, err
+	}
+	if n, _ := r.RowsAffected(); n > 0 {
+		res.Sources = int(n)
+	}
+
+	// 被删片源的条目如果是单集，先记下它的季/剧，稍后按剩余子项兜底。
+	if _, err := tx.Exec(`
+INSERT OR IGNORE INTO prune_outside_parents (id)
+SELECT season_id FROM items
+WHERE id IN (SELECT id FROM prune_outside_items) AND COALESCE(season_id, '') <> ''
+UNION
+SELECT series_id FROM items
+WHERE id IN (SELECT id FROM prune_outside_items) AND COALESCE(series_id, '') <> ''`); err != nil {
+		return res, err
+	}
+
+	// 片源删完后，电影/单集为空说明只剩被移除目录的引用，条目一起删。
+	r, err = tx.Exec(`
+DELETE FROM items
+WHERE library_id = ?
+  AND id IN (SELECT id FROM prune_outside_items)
+  AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id)`, libraryID)
+	if err != nil {
+		return res, err
+	}
+	if n, _ := r.RowsAffected(); n > 0 {
+		res.Items += int(n)
+	}
+
+	// 季/剧只在「受影响的父项」里清空壳，别动本来就空的历史条目。
+	for _, q := range []string{
+		`DELETE FROM items
+		  WHERE id IN (SELECT id FROM prune_outside_parents) AND type = 'Season'
+		    AND NOT EXISTS (SELECT 1 FROM items e WHERE e.parent_id = items.id)`,
+		`DELETE FROM items
+		  WHERE id IN (SELECT id FROM prune_outside_parents) AND type = 'Series'
+		    AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = items.id AND e.type = 'Episode')`,
+	} {
+		r, err := tx.Exec(q)
+		if err != nil {
+			return res, err
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.Items += int(n)
+		}
+	}
+
+	for _, q := range []string{
+		`DROP TABLE IF EXISTS prune_outside_parents`,
+		`DROP TABLE IF EXISTS prune_outside_items`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return res, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
 // DeleteSourceByPath 删除指定 .strm 对应的片源，返回所属条目 ID。
 // 路径不存在时返回空 ID 和 nil。
 func (d *DB) DeleteSourceByPath(path string) (string, error) {

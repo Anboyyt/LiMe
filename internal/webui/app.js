@@ -2926,9 +2926,24 @@
         if (!name) throw new Error('库名称不能为空');
         if (!paths.length) throw new Error('请先添加至少一个文件夹');
         if (state.libEdit) {
-          await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}`,
+          const oldPaths = (state.libEdit.Paths && state.libEdit.Paths.length
+            ? state.libEdit.Paths : [state.libEdit.Path]).filter(Boolean);
+          const removed = oldPaths.filter((p) => !paths.includes(p));
+          if (removed.length && !confirm(
+            `移除 ${removed.length} 个文件夹后，扫描时会删除这些目录下的条目和播放记录（收藏也会一起删除）。继续保存？`)) {
+            break;
+          }
+          const res = await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}`,
             { method: 'PUT', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
-          toast('已保存');
+          if (res && res.ScanStarted) {
+            toast(removed.length
+              ? '已保存，正在扫描；移除目录的条目会在扫描完成后清理'
+              : '已保存，正在扫描新增的文件夹');
+          } else if (removed.length) {
+            toast('已保存；扫描进行中，移除目录的条目将在下次全量扫描后清理');
+          } else {
+            toast('已保存');
+          }
         } else {
           const lib = await api('/web/api/libraries',
             { method: 'POST', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });

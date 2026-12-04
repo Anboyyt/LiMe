@@ -737,8 +737,66 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 改成确认片源文件确实不存在后再删。
 	s.pruneStaleItems(lib, started)
 	s.cleanupOrphanItems(lib)
+	s.pruneOutsidePaths(lib)
 
 	return count, nil
+}
+
+// pruneOutsidePaths 清理「片源路径已经不在当前库路径下」的条目。
+// 只在全量扫描成功结束时调用：目录从库中移除后，扫描不会再去那个目录，
+// 但文件还在磁盘上，pruneStaleItems 的 os.Stat 判定仍然存活，条目会一直留着。
+// 扫描期间库路径被改过时直接跳过，避免用和本次遍历不一致的边界误删。
+func (s *Scanner) pruneOutsidePaths(lib *store.Library) {
+	fresh, err := s.db.GetLibrary(lib.ID)
+	if err != nil {
+		s.log.Warn("prune outside paths: get library", "library", lib.Name, "err", err)
+		return
+	}
+	roots := fresh.Paths
+	if len(roots) == 0 && fresh.Path != "" {
+		roots = []string{fresh.Path}
+	}
+	scanned := lib.Paths
+	if len(scanned) == 0 && lib.Path != "" {
+		scanned = []string{lib.Path}
+	}
+	if !samePathSet(roots, scanned) {
+		s.log.Info("skip path prune: library paths changed during scan", "library", lib.Name)
+		return
+	}
+	res, err := s.db.PruneItemsOutsidePaths(lib.ID, roots)
+	if err != nil {
+		s.log.Warn("prune outside paths", "library", lib.Name, "err", err)
+		return
+	}
+	if res.Sources > 0 || res.Items > 0 {
+		s.log.Info("pruned items outside library paths",
+			"library", lib.Name, "sources", res.Sources, "items", res.Items)
+	}
+}
+
+// samePathSet 判断两组路径是否等价（顺序无关，忽略空项）。
+func samePathSet(a, b []string) bool {
+	set := make(map[string]struct{}, len(a))
+	for _, p := range a {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." {
+			continue
+		}
+		set[p] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(b))
+	for _, p := range b {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." {
+			continue
+		}
+		if _, ok := set[p]; !ok {
+			return false
+		}
+		seen[p] = struct{}{}
+	}
+	return len(seen) == len(set)
 }
 
 // cleanupOrphanItems 先把空壳条目上的播放进度迁到同番号的新条目，

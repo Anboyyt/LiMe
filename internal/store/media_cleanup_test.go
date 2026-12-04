@@ -1,6 +1,150 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+// 移除库路径后，扫描不会再走那个目录；这里验证按路径边界清理时
+// 只删越界条目，多版本、嵌套和别的库都不受影响。
+func TestPruneItemsOutsidePaths(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.CreateLibrary("测试库", []string{"/strm/A", "/strm/B"}, "mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.CreateLibrary("别的库", []string{"/strm/C"}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items := []*Item{
+		{ID: "mA", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "A 片"},
+		{ID: "mB", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "B 片"},
+		{ID: "mMix", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "多版本"},
+		{ID: "sX", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeSeries, Name: "剧"},
+		{ID: "seX", LibraryID: lib.ID, ParentID: "sX", Type: TypeSeason, Name: "第 1 季", SeriesID: "sX"},
+		{ID: "eX", LibraryID: lib.ID, ParentID: "seX", Type: TypeEpisode, Name: "第 1 集", SeriesID: "sX", SeasonID: "seX"},
+		{ID: "mC", LibraryID: other.ID, ParentID: other.ID, Type: TypeMovie, Name: "C 片"},
+	}
+	for _, it := range items {
+		if err := db.UpsertItem(it); err != nil {
+			t.Fatalf("upsert %s: %v", it.ID, err)
+		}
+	}
+	sources := []*MediaSource{
+		{ID: "srcA", ItemID: "mA", StrmPath: "/strm/A/a.strm", URL: "http://x/a"},
+		{ID: "srcB", ItemID: "mB", StrmPath: "/strm/B/b.strm", URL: "http://x/b"},
+		{ID: "srcMixA", ItemID: "mMix", StrmPath: "/strm/A/mix.strm", URL: "http://x/mix-a"},
+		{ID: "srcMixB", ItemID: "mMix", StrmPath: "/strm/B/mix.strm", URL: "http://x/mix-b"},
+		{ID: "srcE", ItemID: "eX", StrmPath: "/strm/A/e.strm", URL: "http://x/e"},
+		{ID: "srcC", ItemID: "mC", StrmPath: "/strm/C/c.strm", URL: "http://x/c"},
+	}
+	for _, src := range sources {
+		if err := db.UpsertMediaSource(src); err != nil {
+			t.Fatalf("upsert source %s: %v", src.ID, err)
+		}
+	}
+
+	if _, err := db.Exec(`INSERT INTO users (id, name, password_hash, created_at) VALUES ('u1','admin','x',?)`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPlaystate("u1", "mA", 1234, false); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := db.PruneItemsOutsidePaths(lib.ID, []string{"/strm/B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sources != 3 || res.Items != 4 {
+		t.Fatalf("pruned = %+v, want sources=3 items=4", res)
+	}
+
+	exists := func(id string) bool {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	for _, id := range []string{"mA", "sX", "seX", "eX"} {
+		if exists(id) {
+			t.Fatalf("%s should be pruned", id)
+		}
+	}
+	for _, id := range []string{"mB", "mMix", "mC"} {
+		if !exists(id) {
+			t.Fatalf("%s should be kept", id)
+		}
+	}
+
+	var mixSources int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM media_sources WHERE item_id = 'mMix'`).Scan(&mixSources); err != nil {
+		t.Fatal(err)
+	}
+	if mixSources != 1 {
+		t.Fatalf("mixed sources = %d, want 1", mixSources)
+	}
+	var mixPath string
+	if err := db.QueryRow(`SELECT strm_path FROM media_sources WHERE item_id = 'mMix'`).Scan(&mixPath); err != nil {
+		t.Fatal(err)
+	}
+	if mixPath != "/strm/B/mix.strm" {
+		t.Fatalf("mixed path = %s", mixPath)
+	}
+
+	var playstates int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM playstates WHERE item_id = 'mA'`).Scan(&playstates); err != nil {
+		t.Fatal(err)
+	}
+	if playstates != 0 {
+		t.Fatalf("playstate for pruned item = %d, want 0", playstates)
+	}
+}
+
+// 库根收窄时（/strm/P -> /strm/P/sub），外层条目清掉，子目录条目保留。
+func TestPruneItemsOutsidePathsNestedKeep(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.CreateLibrary("嵌套", []string{"/strm/P"}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, name := range map[string]string{"outer": "外层", "inner": "内层"} {
+		if err := db.UpsertItem(&Item{ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, src := range []*MediaSource{
+		{ID: "srcOuter", ItemID: "outer", StrmPath: "/strm/P/o.strm", URL: "http://x/o"},
+		{ID: "srcInner", ItemID: "inner", StrmPath: "/strm/P/sub/i.strm", URL: "http://x/i"},
+	} {
+		if err := db.UpsertMediaSource(src); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := db.PruneItemsOutsidePaths(lib.ID, []string{"/strm/P/sub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Items != 1 {
+		t.Fatalf("items pruned = %d, want 1", res.Items)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = 'outer'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("outer item should be pruned")
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = 'inner'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatal("inner item should be kept")
+	}
+}
 
 // 归并键改成番号后，旧条目会变成没有片源的空壳；播放记录必须迁到
 // 同番号的新条目上，否则续播进度会丢。
