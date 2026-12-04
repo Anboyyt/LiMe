@@ -64,7 +64,16 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 		}
 		allowed, all = []string{parentID}, false
 	}
-	list, total, err := h.db.ListPersonsInLibraries(v.Get("SearchTerm"), start, limit, allowed, all)
+	// 带 ParentId 的请求（NGi 逐个媒体库拉演员）走物化表，避免每页
+	// 对全站 persons 做相关子查询；不带时保持原来的全站查询。
+	var list []store.PersonImage
+	var total int
+	var err error
+	if parentID != "" {
+		list, total, err = h.db.ListLibraryPersons(parentID, v.Get("SearchTerm"), start, limit)
+	} else {
+		list, total, err = h.db.ListPersonsInLibraries(v.Get("SearchTerm"), start, limit, allowed, all)
+	}
 	if err != nil {
 		h.log.Error("list persons", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
