@@ -1836,7 +1836,7 @@
         </div>
         <div class="row" style="margin-top:12px">
           <input id="tmdbKey" placeholder="添加一个 API Key（留空不改）" style="max-width:320px">
-          <input id="tmdbProxy" placeholder="代理，如 http://192.168.1.10:7890"
+          <input id="tmdbProxy" placeholder="代理，如 http://192.0.2.10:7890"
             style="max-width:320px" value="${esc(settings.TMDBProxy || '')}">
           <button class="primary" data-action="save-settings">保存 TMDB 设置</button>
           ${settings.TMDBKeyCount ? '<button data-action="clear-tmdb-keys">清空 Key</button>' : ''}
@@ -1936,7 +1936,7 @@
             <option value="on" ${settings.SameStreamMode === 'on' ? 'selected' : ''}>强制开启</option>
             <option value="off" ${settings.SameStreamMode === 'off' ? 'selected' : ''}>关闭</option>
           </select>
-          <input id="sameStreamEntries" placeholder="PanSave 反代地址，如 http://192.168.1.10:1886" style="min-width:250px"
+          <input id="sameStreamEntries" placeholder="PanSave 反代地址，如 http://192.0.2.10:1886" style="min-width:250px"
             value="${esc(settings.SameStreamEntries || '')}">
           <button data-action="test-same-entry">测试</button>
           <input id="sameStreamHosts" placeholder="对外域名（外网才需要），如 ps.example.com" style="min-width:210px"
@@ -2244,7 +2244,7 @@
           <input id="tgToken" type="password" placeholder="Bot Token（留空不改）" autocomplete="off" style="max-width:340px">
           <input id="tgChatId" placeholder="Chat ID，群组为负数" style="max-width:220px"
             value="${esc(settings.TGChatID || '')}">
-          <input id="tgProxy" placeholder="代理，如 http://192.168.1.10:7890" style="max-width:300px"
+          <input id="tgProxy" placeholder="代理，如 http://192.0.2.10:7890" style="max-width:300px"
             value="${esc(settings.TGProxy || '')}">
         </div>
         <div class="row" style="margin-top:12px">
@@ -2291,7 +2291,7 @@
           <input id="ingestTGToken" type="password" placeholder="独立 Bot Token（留空不改）" autocomplete="off" style="max-width:340px">
           <input id="ingestTGChatId" placeholder="Chat ID，群组为负数" style="max-width:220px"
             value="${esc(settings.IngestTGChatID || '')}">
-          <input id="ingestTGProxy" placeholder="代理，如 http://192.168.1.10:7890" style="max-width:300px"
+          <input id="ingestTGProxy" placeholder="代理，如 http://192.0.2.10:7890" style="max-width:300px"
             value="${esc(settings.IngestTGProxy || '')}">
         </div>
         <div class="row" style="margin-top:12px">

@@ -11,9 +11,7 @@ services:
       - "886:886"
 
     # 机器相关配置（密钥、代理、路径、SQLite/流缓存调参）放同目录 .env，
-    # 由 env_file 整体注入，不再逐条写 ${LIME_X:-} 管道。
-    # 面板里能改的业务设置（刮削时间、TG、备份、探测）写入数据库后优先生效，
-    # 不需要也不应该在这里重复配置。
+    # 由 env_file 整体注入。没有 .env 时先 cp .env.example .env。
     env_file:
       - .env
 
@@ -23,26 +21,24 @@ services:
       # 容器内数据目录，对应下面 ./data
       LIME_DATA_DIR: "/data"
 
-      # 启动不自动全量扫（29 万 STRM 约 16 分钟）；
-      # 日常靠实时监控 + 面板里的每日增量扫描。
+      # 大库建议启动不自动全量扫，改由实时监控 + 面板里的每日增量扫描；
+      # 小库可以删掉这行或改成 "true"。
       LIME_SCAN_ON_START: "false"
 
-      # 302 前先跟一跳 PanSave → 云盘 CDN
-      # 写 true 是严格模式；删掉或写 "auto" 则默认 auto（500ms 超时 + 失败回退）
-      LIME_RESOLVE_REDIRECT: "true"
+      # 面板里新建库允许的根路径。第二个媒体目录挂到 /media 时不用再改。
+      LIME_LIBRARY_ROOTS: "/strm,/media"
 
-      # 数据库每日快照写到独立挂载点，不和库抢 vol1 空间
-      LIME_BACKUP_DIR: "/backup"
-
-      # 面板里新建库允许的根路径
-      LIME_LIBRARY_ROOTS: "/strm"
+      # 数据库每日快照目录（可选，对应下面 /backup 挂载）
+      # LIME_BACKUP_DIR: "/backup"
 
     volumes:
       - ./data:/data
-      # 数据库备份独立放 vol2
-      - /vol2/1000/备份/lime:/backup
-      # 大库（约 29 万 STRM）
-      - /vol1/1000/影视:/strm:ro
+      # ← 改成你的 PanSave STRM 目录；只读即可
+      - /path/to/your/strm:/strm:ro
+      # 第二个媒体目录（可选）：
+      # - /path/to/your/second/strm:/media:ro
+      # 数据库备份（可选）：
+      # - /path/to/backup:/backup
 
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:886/health"]

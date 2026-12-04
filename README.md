@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.9** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.35** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -82,7 +82,7 @@
 | TMDB 刮削 | 按目录里的 `{tmdb-ID}` 精确刮削，海报 / 背景 / Logo / 简介 / 演员 |
 | 手动识别 | 详情页按标题搜索 TMDB，选中结果即可改绑并重新刮削；目录名缺 `{tmdb-ID}` 也能救回来 |
 | 图片尺寸 | 海报可选 w342 / w500 / w780 / original，剧照可选 w92 / w185 / w300 / original；单集封面可继承剧集海报，也可单独下载剧照 |
-| 待处理 | 没 TMDB ID、刮削失败、缺图、重复条目集中展示，支持识别、单条/批量重试 |
+| 待处理 | 没 TMDB ID、刮削失败、缺图、重复条目集中展示；支持单条重试、一键重试全部失败条目、一键补齐缺图；重复条目只提示不自动合并 |
 | 运维维护 | 图片孤儿清理、扫描/刮削/备份任务历史、卡顿阈值面板可调、运行诊断 |
 | 本地元数据 | 识别同目录 `.nfo` 与 `poster.jpg` / `fanart.jpg`，本地优先 |
 | 实时监控 | 新 `.strm` 落盘即增量解析并精准刮削，删除/改名同步清理 |
@@ -93,7 +93,7 @@
 | 相似推荐 | 按类型 / 演员 / 评分 / 年份打分，电影只推电影、剧集只推剧集 |
 | 本地播放器 | 唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u |
 | 自带 Web UI | `/` 原生媒体界面，`/web/` 运维面板，均无前端框架 |
-| 单二进制 | Go 静态编译 + SQLite，镜像约 58MB（含 ffmpeg） |
+| 单二进制 | Go 静态编译 + SQLite，镜像约 150MB（含 ffmpeg） |
 
 ---
 
@@ -125,6 +125,10 @@ services:
 媒体目录挂到容器内 `/strm` 即可，LiMe 会按 `/strm` 下的一级子目录
 （电影 / 剧集 / 动漫 …）自动建库并推断类型，不需要写
 `LIME_LIBRARIES` 或 `LIME_LIBRARY_ROOTS`。
+
+> 多个媒体目录：第二个目录挂到 `/media` 或 `/strm/xxx`（不要和 `/strm` 用同一个
+> 容器路径，Docker 会报 `Duplicate mount point`），然后到 `/web/` 的媒体库管理里
+> 新建库，或把该路径加成现有库的第二个路径。一个库可以挂多个互不包含的目录。
 
 ```bash
 docker compose up -d
@@ -652,7 +656,7 @@ environment:
 
 ```yaml
 environment:
-  LIME_INTERNAL_URL: "http://192.168.1.10:1886"   # PanSave Emby 反代端口
+  LIME_INTERNAL_URL: "http://192.0.2.10:1886"   # PanSave Emby 反代端口
 ```
 
 这种情况下只对私网请求生效，公网域名（Cloudflare 隧道）访问不受影响。
@@ -872,7 +876,7 @@ PanSave 反代会拿 `MediaSources[].Path` 去探测 302，这个地址必须是
 （日志：`302 探测失败，透明回退`）。所以：
 
 ```yaml
-LIME_INTERNAL_URL: "http://192.168.1.100:886"
+LIME_INTERNAL_URL: "http://192.0.2.100:886"
 # LIME_RESOLVE_REDIRECT 默认 auto，不用写；要强制严格解析再设 true
 ```
 
@@ -907,10 +911,36 @@ LIME_INTERNAL_URL: "http://192.168.1.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.9**。
+当前版本 **v1.9.35**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.35 | 待处理页「一键重试」「一键补齐缺图」按钮常驻，0 条时置灰；重复条目提示区分跨库/同库，只提示不自动合并 |
+| v1.9.34 | 演员列表按媒体库物化，修复 NGi 大库拉取超时；9.5 万演员单库 68 页从约 200 秒降到 2 秒级 |
+| v1.9.33 | 提升大库探测吞吐，统一夜间探测语义 |
+| v1.9.32 | 兼容旧类型 ID，自动清理孤儿刮削失败记录 |
+| v1.9.31 | 兼容重复 query 参数形式的 Genres / GenreIds |
+| v1.9.30 | 支持 GenreIds 筛选与类型关键词搜索 |
+| v1.9.29 | 修复同一云盘文件被多份 STRM 引用时产生的无片源空壳 |
+| v1.9.28 | 新增「一键重试失败条目」，锁定手动识别的 TMDB ID 不被重扫覆盖 |
+| v1.9.27 | 新增缺图回填，自动补齐缺失的海报 / 背景图 |
+| v1.9.26 | 后台任务支持停止、暂停和定时开关 |
+| v1.9.25 | 新增后台任务进度面板；待识别列表忽略已有本地元数据的条目 |
+| v1.9.24 | 无头像导演返回统一占位剪影 |
+| v1.9.23 | 演员列表 / 详情返回头像 ImageTag |
+| v1.9.22 | 扫描跳过 trailers / extras 等附加内容目录 |
+| v1.9.21 | 扫描跟随软链接目录，兼容 DT_UNKNOWN 挂载 |
+| v1.9.20 | 演员列表按 ParentId 过滤并补 DateCreated |
+| v1.9.19 | 演员列表只保留演员署名，过滤导演与片商 |
+| v1.9.18 | 演员 / 类型索引触发器去重，修复 UPSERT 报 UNIQUE |
+| v1.9.17 | 提升 Webhook 投递可靠性、安全与入库时效 |
+| v1.9.16 | 出站 Webhook 按 Emby 格式发送，通知页折叠简化 |
+| v1.9.15 | `/Users/{id}/Views` 按 userId 收缩媒体库 |
+| v1.9.14 | 支持本地视频库与演员头像写回 |
+| v1.9.13 | 新增出站 Webhook 与入库回调，兼容 mdc_ng userId |
+| v1.9.12 | 目录归并改看目录名，裸年份目录不再拆剧 |
+| v1.9.11 | compose 合并为一份标准模板 |
+| v1.9.10 | 自动建库同时探测 /strm 与 /media |
 | v1.9.9 | 支持客户端「移除观看记录」：新增 `POST/DELETE /Users/{id}/Items/{itemId}/HideFromResume`，SenPlayer / VidHub / Hills / Filmly / Yamby 不再报「操作未确认」；只从继续观看隐藏，不清进度，重新播放自动恢复 |
 | v1.9.8 | 播放记录可删除：面板每行「删除」、顶部「清空全部」（二次确认），只删记录不动观看进度；新增 `DELETE /web/api/playback-history/{id}` 与 `?all=1&confirm=1` |
 | v1.9.7 | 系统页首次打开不再等版本检查（GitHub 请求改为渲染后异步补）；导航分组「其他」改名「管理」 |

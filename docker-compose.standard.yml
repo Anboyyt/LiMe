@@ -41,6 +41,9 @@ services:
       - ./data:/data
       # ← 改成你的 PanSave STRM 目录；只读即可
       - /path/to/your/strm:/strm:ro
+      # 第二个媒体目录（可选）：挂到 /media 或 /strm/子目录。
+      # 不要和第一个目录用同一个容器路径，否则 Docker 报 Duplicate mount point。
+      # - /path/to/your/second/strm:/media:ro
 
 # ---------------------------------------------------------------------------
 # 可选配置，用到了再取消注释，全部有默认值

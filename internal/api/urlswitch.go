@@ -323,7 +323,7 @@ func hostOnly(raw string) string {
 }
 
 // rewriteHost 把 rawURL 的 host（以及可选的 scheme）替换成 target。
-// target 可以是 "192.168.1.155:16868"，也可以是 "https://pan.example.com"。
+// target 可以是 "192.0.2.155:16868"，也可以是 "https://pan.example.com"。
 func rewriteHost(rawURL, target string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {

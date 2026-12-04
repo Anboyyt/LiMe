@@ -4,7 +4,7 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE = os.environ.get("LIME_BASE", "http://192.168.1.100:886")
+BASE = os.environ.get("LIME_BASE", "http://192.0.2.100:886")
 PASS = os.environ["ADMIN_PASS"]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 

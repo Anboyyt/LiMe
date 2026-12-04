@@ -61,10 +61,10 @@ services:
       # STRM 文件里写的那个 PanSave host，必须完全一致才会改写；
       # 不一致（例如已经是 CDN 直链）就原样返回。
       # ← 用一个 .strm 文件确认：head -1 xxx.strm
-      LIME_REWRITE_FROM: "192.168.1.10:16868"
+      LIME_REWRITE_FROM: "192.0.2.10:16868"
 
       # 局域网客户端用的地址（NAS 的局域网 IP + PanSave 端口）
-      LIME_REWRITE_LOCAL: "192.168.1.10:16868"
+      LIME_REWRITE_LOCAL: "192.0.2.10:16868"
 
       # 公网客户端用的地址 ← 改成你的 PanSave 公网域名
       # 不带端口就写 https://pansave.example.com
@@ -106,7 +106,7 @@ services:
       - ./data:/data
       # ← 改成你的 STRM 目录；只读即可
       # 注意：目录不存在时 Docker 会静默建空目录，全量扫描会删光该库条目
-      - /vol1/1000/影视/123strm/影视:/strm:ro
+      - /path/to/your/strm:/strm:ro
 
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:886/health"]
@@ -131,7 +131,7 @@ services:
 #     | grep -i '^location'
 #   期望：location: https://pansave.example.com/strm/115/drive?...（不再是 192.168.x.x）
 #
-# 局域网访问时同一请求应返回 192.168.1.10:16868 开头的地址。
+# 局域网访问时同一请求应返回 192.0.2.10:16868 开头的地址。
 #
 # 如果公网拿到的是内网地址，检查反代是否透传了 X-Forwarded-Proto / Host；
 # 如果局域网也拿到公网地址，检查请求是否经过 DNS 回环到了公网入口。

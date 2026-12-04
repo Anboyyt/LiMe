@@ -85,7 +85,7 @@ type Handler struct {
 	// 多人同播（PanSave 115 复制）运行时配置，面板可改，热生效。
 	sameMu      sync.RWMutex
 	sameMode    string   // auto / on / off
-	sameEntries []string // 反代入口，如 http://192.168.1.10:1886
+	sameEntries []string // 反代入口，如 http://192.0.2.10:1886
 	sameHosts   []string // PanSave 反代的公网域名
 	// 最近见过的 Host / X-Forwarded-Host，面板里给用户勾选，避免手敲。
 	hostSeenMu sync.Mutex

@@ -40,7 +40,7 @@ type Config struct {
 	// 一次性塞进内存/响应（实测 179MB / 15s）。TotalRecordCount 仍是全量。
 	MaxItems int
 
-	// MediaSource.Path 使用这个上游地址（例如 http://192.168.1.133:886）。
+	// MediaSource.Path 使用这个上游地址（例如 http://192.0.2.133:886）。
 	// PanSave 反代需要探测上游的 302；如果返回公网地址会打回反代自身形成回环。
 	// 留空则沿用请求的 Host（适合客户端直连 LiMe）。
 	InternalURL string
