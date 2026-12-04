@@ -66,6 +66,11 @@
   <div id="dirModal" class="modal hidden">
     <div class="modal-card dir-modal-card">
       <h3>选择文件夹</h3>
+      <select id="dirRoots" style="width:100%;margin-bottom:8px"></select>
+      <div class="dir-manual" style="display:flex;gap:8px;margin-bottom:8px">
+        <input id="dirManual" placeholder="输入路径，例如 /资料库" style="flex:1">
+        <button type="button" id="dirGo">跳转</button>
+      </div>
       <div class="dir-current" id="dirCurrent"></div>
       <div class="dir-list" id="dirList"></div>
       <div class="modal-actions">
@@ -170,6 +175,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="app.js?v=62"></script>
+  <script src="app.js?v=63"></script>
 </body>
 </html>

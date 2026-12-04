@@ -42,7 +42,7 @@ services:
       # 媒体库显式写死：换库 / 重建 data 时不会退化成单个混合库
       # 类型：movies / tvshows / mixed；多个库用英文分号分隔
       LIME_LIBRARIES: "电影|/strm/电影|movies;剧集|/strm/剧集|tvshows;动漫|/strm/动漫|tvshows;综艺|/strm/综艺|tvshows;纪录片|/strm/纪录片|mixed;短剧|/strm/短剧|tvshows;儿童节目|/strm/儿童节目|mixed;演唱会|/strm/演唱会|movies"
-      # 面板里新建库时允许的根路径
+      # 可添加路径白名单；这里只允许 /strm，去掉则允许任意已挂载目录
       LIME_LIBRARY_ROOTS: "/strm"
 
       # ---- 扫描 ----

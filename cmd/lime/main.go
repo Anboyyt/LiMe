@@ -51,7 +51,7 @@ func autoDetectLibraries(roots []string) []config.LibrarySpec {
 			}
 		}
 		if len(names) == 0 {
-			out = append(out, config.LibrarySpec{Name: mediaLibraryName(root), Path: root, Kind: "mixed"})
+			out = addLibrarySpec(out, config.LibrarySpec{Name: mediaLibraryName(root), Path: root, Paths: []string{root}, Kind: "mixed"})
 			continue
 		}
 
@@ -62,21 +62,41 @@ func autoDetectLibraries(roots []string) []config.LibrarySpec {
 			if kind != "mixed" {
 				recognized++
 			}
+			path := filepath.Join(root, name)
 			specs = append(specs, config.LibrarySpec{
-				Name: name,
-				Path: filepath.Join(root, name),
-				Kind: kind,
+				Name:  name,
+				Path:  path,
+				Paths: []string{path},
+				Kind:  kind,
 			})
 		}
 		// 分类名识别不过半，说明根目录本身就是单个媒体库；
 		// 否则只有个别标题碰巧带「电影/剧/动漫」就会把每个标题建成一个库。
 		if recognized*2 < len(names) {
-			out = append(out, config.LibrarySpec{Name: mediaLibraryName(root), Path: root, Kind: "mixed"})
+			out = addLibrarySpec(out, config.LibrarySpec{Name: mediaLibraryName(root), Path: root, Paths: []string{root}, Kind: "mixed"})
 			continue
 		}
-		out = append(out, specs...)
+		for _, spec := range specs {
+			out = addLibrarySpec(out, spec)
+		}
 	}
 	return out
+}
+
+// addLibrarySpec 按「同名 + 同类型」合并自动探测出的库，把一个库的多个
+// 路径合到一起。典型场景是 /strm 和 /media 各挂一块盘：两个根目录都会被
+// 识别成「媒体库」，合并后只出现一个入口；分类目录（电影/剧集）同理。
+func addLibrarySpec(out []config.LibrarySpec, spec config.LibrarySpec) []config.LibrarySpec {
+	for i := range out {
+		if out[i].Name == spec.Name && out[i].Kind == spec.Kind {
+			out[i].Paths = append(out[i].Paths, spec.Paths...)
+			if out[i].Path == "" {
+				out[i].Path = spec.Path
+			}
+			return out
+		}
+	}
+	return append(out, spec)
 }
 
 // mediaLibraryName 给「根目录本身就是库」的情况取可读名字：
@@ -246,16 +266,28 @@ func main() {
 			// 当作分类（电影/剧集/动漫…），目录名用于推断类型。
 			specs = autoDetectLibraries(cfg.LibraryRoots)
 			for _, spec := range specs {
-				logger.Info("library auto-detected", "name", spec.Name, "path", spec.Path, "kind", spec.Kind)
+				logger.Info("library auto-detected", "name", spec.Name, "paths", strings.Join(spec.Paths, ","), "kind", spec.Kind)
 			}
 		}
 		for _, spec := range specs {
-			lib, err := db.UpsertLibrary(spec.Name, spec.Path, spec.Kind)
-			if err != nil {
-				logger.Error("register library", "name", spec.Name, "path", spec.Path, "err", err)
+			paths := spec.Paths
+			if len(paths) == 0 && spec.Path != "" {
+				paths = []string{spec.Path}
+			}
+			if len(paths) == 0 {
 				continue
 			}
-			logger.Info("library registered", "name", lib.Name, "path", lib.Path, "kind", lib.Kind)
+			var lib *store.Library
+			if len(paths) == 1 {
+				lib, err = db.UpsertLibrary(spec.Name, paths[0], spec.Kind)
+			} else {
+				lib, err = db.CreateLibrary(spec.Name, paths, spec.Kind)
+			}
+			if err != nil {
+				logger.Error("register library", "name", spec.Name, "paths", strings.Join(paths, ","), "err", err)
+				continue
+			}
+			logger.Info("library registered", "name", lib.Name, "paths", strings.Join(lib.Paths, ","), "kind", lib.Kind)
 		}
 	} else if len(cfg.Libraries) > 0 {
 		logger.Info("libraries managed in database; LIME_LIBRARIES seeding skipped", "count", len(existing))
@@ -264,6 +296,20 @@ func main() {
 	if err != nil {
 		logger.Error("list libraries", "err", err)
 		os.Exit(1)
+	}
+	// 库路径实际不存在时（常见于 compose 里路径拼错或没挂上）提前告警，
+	// 避免扫描完 0 条才发现。嵌套在只读挂载下的情况容器根本起不来，
+	// 这里管不到。
+	for _, lib := range libs {
+		paths := lib.Paths
+		if len(paths) == 0 && lib.Path != "" {
+			paths = []string{lib.Path}
+		}
+		for _, p := range paths {
+			if st, statErr := os.Stat(p); statErr != nil || !st.IsDir() {
+				logger.Warn("library path not found; check volume mount", "library", lib.Name, "path", p)
+			}
+		}
 	}
 	if len(libs) == 0 {
 		logger.Warn("no libraries configured; add one in /web/ or set LIME_LIBRARIES=\"名称|路径|类型\"")

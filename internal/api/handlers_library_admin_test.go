@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"lime/internal/config"
 )
 
 func TestBrowseLibraryDirs(t *testing.T) {
@@ -33,6 +35,76 @@ func TestBrowseLibraryDirs(t *testing.T) {
 	}
 	if len(out.Dirs) != 2 || out.Dirs[0].Name != "剧集" || out.Dirs[1].Name != "电影" {
 		t.Fatalf("dirs = %+v", out.Dirs)
+	}
+}
+
+// 没配 LIME_LIBRARY_ROOTS 时，面板可以直接添加任意已挂载目录（Emby 式）。
+func TestLibraryAdminAllowsAnyExistingDir(t *testing.T) {
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.LibraryRoots = nil
+	})
+	dir := t.TempDir()
+
+	rr := f.do(http.MethodPost, "/web/api/libraries", map[string]string{
+		"Name": "资料库", "Path": dir, "Kind": "mixed",
+	}, f.adminTok)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create outside default roots = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// 显式配了 LIME_LIBRARY_ROOTS 时仍然按白名单限制。
+func TestLibraryAdminHonorsExplicitRoots(t *testing.T) {
+	allowed := t.TempDir()
+	other := t.TempDir()
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.LibraryRoots = []string{allowed}
+	})
+
+	rr := f.do(http.MethodPost, "/web/api/libraries", map[string]string{
+		"Name": "越界", "Path": other, "Kind": "mixed",
+	}, f.adminTok)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("create outside explicit roots = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestParseMountInfoLine(t *testing.T) {
+	cases := []struct {
+		line   string
+		mount  string
+		fstype string
+		ok     bool
+	}{
+		{`1030 1 8:1 /data/media /资料库 rw,relatime - ext4 /dev/sda1 rw`, "/资料库", "ext4", true},
+		{`99 1 0:5 / /proc rw - proc proc rw`, "/proc", "proc", true},
+		{`100 1 8:2 /a\040b /media/with\040space rw - xfs /dev/sdb1 rw`, "/media/with space", "xfs", true},
+		{`bad line`, "", "", false},
+	}
+	for _, c := range cases {
+		mp, fs, ok := parseMountInfoLine(c.line)
+		if ok != c.ok || mp != c.mount || fs != c.fstype {
+			t.Errorf("parseMountInfoLine(%q) = %q,%q,%v; want %q,%q,%v", c.line, mp, fs, ok, c.mount, c.fstype, c.ok)
+		}
+	}
+}
+
+func TestLibraryRootsEndpoint(t *testing.T) {
+	root := t.TempDir()
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.LibraryRoots = []string{root}
+	})
+
+	rr := f.do(http.MethodGet, "/web/api/library-roots", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("roots = %d: %s", rr.Code, rr.Body.String())
+	}
+	var roots []struct{ Name, Path string }
+	if err := json.Unmarshal(rr.Body.Bytes(), &roots); err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 1 || roots[0].Path != filepath.ToSlash(filepath.Clean(root)) {
+		t.Fatalf("roots = %+v", roots)
 	}
 }
 

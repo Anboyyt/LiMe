@@ -25,8 +25,9 @@ services:
       # 不写默认启动全量扫。
       # LIME_SCAN_ON_START: "false"
 
-      # 面板里新建库允许的根路径。第二个媒体目录挂到 /media 时不用再改。
-      LIME_LIBRARY_ROOTS: "/strm,/media"
+      # 可添加路径白名单（可选）。留空 = 面板允许任意已存在的绝对路径，
+      # 挂 /资料库 这类自定义目录时不用改；配了就只允许列出的目录。
+      # LIME_LIBRARY_ROOTS: "/strm,/media"
 
       # 数据库每日快照目录（可选，对应下面 /backup 挂载）
       # LIME_BACKUP_DIR: "/backup"
@@ -35,8 +36,9 @@ services:
       - ./data:/data
       # ← 改成你的 PanSave STRM 目录；只读即可
       - /path/to/your/strm:/strm:ro
-      # 第二个媒体目录（可选）：
-      # - /path/to/your/second/strm:/media:ro
+      # 第二块及更多盘（可选）：挂到任意顶层路径，不要嵌套在只读的 /strm 下。
+      # 然后加进同一个库：LIME_LIBRARIES: "媒体库|/strm,/资料库|mixed"
+      # - /path/to/your/disk2:/资料库:ro
       # 数据库备份（可选）：
       # - /path/to/backup:/backup
 

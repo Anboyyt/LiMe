@@ -184,8 +184,12 @@ type Config struct {
 
 type LibrarySpec struct {
 	Name string
+	// Path 是单路径写法；多路径时等于 Paths[0]，保留给旧代码和日志使用。
 	Path string
-	Kind string // movies | tvshows | mixed | auto
+	// Paths 是一个库包含的多个互不包含的目录。多块盘分别挂到
+	// /media/<名字> 后，用 "媒体库|/strm,/media/*|mixed" 就能并成一个库。
+	Paths []string
+	Kind  string // movies | tvshows | mixed | auto
 }
 
 func Load() Config {
@@ -297,6 +301,8 @@ func getduration(key string, def time.Duration) time.Duration {
 }
 
 // parseLibraries 解析 "名称|路径|类型;名称|路径|类型"。
+// 路径可以写多个，用逗号分隔，例如 "媒体库|/strm,/media/a,/media/b|mixed"；
+// 单个路径也可以带通配符（如 /media/*），启动时展开成实际存在的目录。
 // 类型可省略，默认 auto；留空返回 nil，由启动阶段按挂载点自动探测建库。
 func parseLibraries(raw string) []LibrarySpec {
 	if strings.TrimSpace(raw) == "" {
@@ -314,19 +320,68 @@ func parseLibraries(raw string) []LibrarySpec {
 		if len(fields) > 0 {
 			spec.Name = strings.TrimSpace(fields[0])
 		}
+		var rawPaths string
 		if len(fields) > 1 {
-			spec.Path = strings.TrimSpace(fields[1])
+			rawPaths = fields[1]
 		}
 		if len(fields) > 2 {
 			spec.Kind = normalizeKind(fields[2])
 		}
-		if spec.Path == "" {
+		paths := expandLibraryPaths(rawPaths)
+		if len(paths) == 0 {
 			continue
 		}
+		spec.Paths = paths
+		spec.Path = paths[0]
 		if spec.Name == "" {
-			spec.Name = filepath.Base(spec.Path)
+			spec.Name = filepath.Base(paths[0])
 		}
 		out = append(out, spec)
+	}
+	return out
+}
+
+// expandLibraryPaths 解析一个库的路径字段：
+//   - 逗号分隔多个互不包含的目录："媒体库|/strm,/media/a,/media/b|mixed"
+//   - 支持通配符，启动时展开成实际存在的目录："/media/*"
+//
+// 通配符没有匹配时直接丢弃（还没挂盘时不产生无效路径）；显式写死的路径
+// 即使不存在也保留，交给启动自检告警。路径本身含逗号的场景不支持。
+func expandLibraryPaths(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.ContainsAny(p, "*?[") {
+			add(p)
+			continue
+		}
+		matches, err := filepath.Glob(p)
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			st, err := os.Stat(m)
+			if err != nil || !st.IsDir() {
+				continue
+			}
+			name := filepath.Base(m)
+			if strings.HasPrefix(name, ".") || name == "__MACOSX" {
+				continue
+			}
+			add(m)
+		}
 	}
 	return out
 }

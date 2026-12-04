@@ -59,6 +59,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/libraries", h.webLibraries)
 	mux.HandleFunc("POST /web/api/libraries", h.webLibraries)
 	mux.HandleFunc("GET /web/api/browse", h.webBrowseDirs)
+	mux.HandleFunc("GET /web/api/library-roots", h.webLibraryRoots)
 	mux.HandleFunc("PUT /web/api/libraries/{id}", h.webLibraryByID)
 	mux.HandleFunc("DELETE /web/api/libraries/{id}", h.webLibraryByID)
 	mux.HandleFunc("POST /web/api/libraries/{id}/scan", h.webLibraryScan)

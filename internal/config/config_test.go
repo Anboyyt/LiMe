@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -18,6 +20,90 @@ func unsetEnv(t *testing.T, key string) {
 			_ = os.Unsetenv(key)
 		}
 	})
+}
+
+func TestParseLibrariesMultiPath(t *testing.T) {
+	specs := parseLibraries("媒体库|/strm,/media/a , /media/b|mixed")
+	if len(specs) != 1 {
+		t.Fatalf("got %d specs, want 1: %+v", len(specs), specs)
+	}
+	want := []string{
+		filepath.Clean("/strm"),
+		filepath.Clean("/media/a"),
+		filepath.Clean("/media/b"),
+	}
+	if !reflect.DeepEqual(specs[0].Paths, want) {
+		t.Fatalf("paths = %v, want %v", specs[0].Paths, want)
+	}
+	if specs[0].Path != want[0] {
+		t.Fatalf("Path = %q, want %q", specs[0].Path, want[0])
+	}
+	if specs[0].Kind != "mixed" {
+		t.Fatalf("kind = %q, want mixed", specs[0].Kind)
+	}
+}
+
+func TestParseLibrariesCustomMountNames(t *testing.T) {
+	// 容器内挂载点名字随意，中文也照常解析。
+	specs := parseLibraries("媒体库|/strm,/资料库,/动画库|mixed")
+	if len(specs) != 1 {
+		t.Fatalf("got %d specs, want 1: %+v", len(specs), specs)
+	}
+	want := []string{
+		filepath.Clean("/strm"),
+		filepath.Clean("/资料库"),
+		filepath.Clean("/动画库"),
+	}
+	if !reflect.DeepEqual(specs[0].Paths, want) {
+		t.Fatalf("paths = %v, want %v", specs[0].Paths, want)
+	}
+}
+
+func TestParseLibrariesLegacySinglePath(t *testing.T) {
+	specs := parseLibraries("电影|/strm/Movies|movies;剧集|/strm/TV|tvshows")
+	if len(specs) != 2 {
+		t.Fatalf("got %d specs, want 2: %+v", len(specs), specs)
+	}
+	if specs[0].Name != "电影" || specs[0].Kind != "movies" || len(specs[0].Paths) != 1 {
+		t.Fatalf("unexpected first spec: %+v", specs[0])
+	}
+	if specs[1].Name != "剧集" || specs[1].Kind != "tvshows" {
+		t.Fatalf("unexpected second spec: %+v", specs[1])
+	}
+}
+
+func TestParseLibrariesGlob(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"disk1", "disk2"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 文件不应该被当成库路径，隐藏目录也跳过。
+	if err := os.WriteFile(filepath.Join(root, "not-a-dir"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".hidden"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	specs := parseLibraries("媒体库|" + filepath.Join(root, "*") + "|mixed")
+	if len(specs) != 1 {
+		t.Fatalf("got %d specs, want 1: %+v", len(specs), specs)
+	}
+	want := []string{
+		filepath.Join(root, "disk1"),
+		filepath.Join(root, "disk2"),
+	}
+	if !reflect.DeepEqual(specs[0].Paths, want) {
+		t.Fatalf("paths = %v, want %v", specs[0].Paths, want)
+	}
+}
+
+func TestParseLibrariesGlobNoMatchDropped(t *testing.T) {
+	if specs := parseLibraries("媒体库|" + filepath.Join(t.TempDir(), "nope", "*") + "|mixed"); len(specs) != 0 {
+		t.Fatalf("want no spec, got %+v", specs)
+	}
 }
 
 func TestGetboolAuto(t *testing.T) {

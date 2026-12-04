@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"lime/internal/config"
 )
 
 func TestAutoDetectLibraries(t *testing.T) {
@@ -79,6 +81,46 @@ func TestAutoDetectLibrariesTitleDirsNotCategories(t *testing.T) {
 	}
 	if specs[0].Path != root || specs[0].Kind != "mixed" {
 		t.Errorf("unexpected spec: %+v", specs[0])
+	}
+}
+
+func TestAddLibrarySpecMergesSameNameAndKind(t *testing.T) {
+	out := addLibrarySpec(nil, config.LibrarySpec{Name: "媒体库", Path: "/strm", Paths: []string{"/strm"}, Kind: "mixed"})
+	out = addLibrarySpec(out, config.LibrarySpec{Name: "媒体库", Path: "/media", Paths: []string{"/media"}, Kind: "mixed"})
+	if len(out) != 1 || len(out[0].Paths) != 2 {
+		t.Fatalf("mixed roots not merged: %+v", out)
+	}
+
+	// 分类库同样按同名同类型合并。
+	out = addLibrarySpec(out, config.LibrarySpec{Name: "电影", Path: "/strm/电影", Paths: []string{"/strm/电影"}, Kind: "movies"})
+	out = addLibrarySpec(out, config.LibrarySpec{Name: "电影", Path: "/media/电影", Paths: []string{"/media/电影"}, Kind: "movies"})
+	if len(out) != 2 || len(out[1].Paths) != 2 {
+		t.Fatalf("movies roots not merged: %+v", out)
+	}
+
+	// 同名但类型不同，保持为两个库。
+	out = addLibrarySpec(out, config.LibrarySpec{Name: "电影", Path: "/media/电影2", Paths: []string{"/media/电影2"}, Kind: "mixed"})
+	if len(out) != 3 {
+		t.Fatalf("different kind should not merge: %+v", out)
+	}
+}
+
+func TestAutoDetectMergesMultipleRoots(t *testing.T) {
+	var roots []string
+	for i := 0; i < 2; i++ {
+		root := filepath.Join(t.TempDir(), "strm")
+		if err := os.MkdirAll(filepath.Join(root, "Example 2024"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, root)
+	}
+
+	specs := autoDetectLibraries(roots)
+	if len(specs) != 1 {
+		t.Fatalf("got %d specs, want merged 1: %+v", len(specs), specs)
+	}
+	if len(specs[0].Paths) != 2 {
+		t.Fatalf("paths = %v, want 2", specs[0].Paths)
 	}
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -147,6 +148,33 @@ type browseEntry struct {
 	Path string `json:"Path"`
 }
 
+type libraryRootEntry struct {
+	Name string `json:"Name"`
+	Path string `json:"Path"`
+}
+
+// webLibraryRoots 给面板的「已挂载文件夹」下拉框返回候选路径。
+func (h *Handler) webLibraryRoots(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	seen := make(map[string]bool)
+	out := make([]libraryRootEntry, 0, 8)
+	for _, p := range h.libraryRoots() {
+		st, err := os.Stat(p)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		p = filepath.ToSlash(filepath.Clean(p))
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, libraryRootEntry{Name: filepath.Base(p), Path: p})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // webBrowseDirs 给面板的路径下拉框列出某个目录下的子目录。
 func (h *Handler) webBrowseDirs(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
@@ -154,7 +182,7 @@ func (h *Handler) webBrowseDirs(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Query().Get("path")
 	if path == "" {
-		path = h.libraryRoots()[0]
+		path = h.browseStart()
 	}
 	clean, err := h.checkLibraryDir(path)
 	if err != nil {
@@ -177,43 +205,148 @@ func (h *Handler) webBrowseDirs(w http.ResponseWriter, r *http.Request) {
 			truncated = true
 			break
 		}
-		dirs = append(dirs, browseEntry{Name: e.Name(), Path: filepath.Join(clean, e.Name())})
+		dirs = append(dirs, browseEntry{Name: e.Name(), Path: filepath.ToSlash(filepath.Join(clean, e.Name()))})
 	}
 	sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"Path":      clean,
+		"Path":      filepath.ToSlash(clean),
 		"Dirs":      dirs,
 		"Truncated": truncated,
 	})
 }
 
-// libraryRoots 返回面板允许建库/浏览的根路径。没配 LIME_LIBRARY_ROOTS 时
-// 回退到已注册的库路径和实际存在的 /media、/strm——标准版 compose 把媒体
-// 挂在 /media，只认 /strm 会让面板建库直接报「路径必须在这些目录下」。
+// browseStart 返回目录选择器的默认起点：第一个存在的已注册库路径，
+// 否则 /strm、/media，都没有就从根目录开始。
+func (h *Handler) browseStart() string {
+	for _, p := range h.libraryRoots() {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return p
+		}
+	}
+	// 容器内是 Linux，根目录就是 "/"；Windows 本地运行时 "/" 不算绝对
+	// 路径，回退到当前盘根（如 C:\），否则目录浏览器打不开。
+	if st, err := os.Stat(string(filepath.Separator)); err == nil && st.IsDir() && filepath.IsAbs(string(filepath.Separator)) {
+		return string(filepath.Separator)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if vol := filepath.VolumeName(wd); vol != "" {
+			return vol + string(filepath.Separator)
+		}
+	}
+	return "."
+}
+
+// libraryRoots 返回面板目录选择器的候选根路径。显式配置 LIME_LIBRARY_ROOTS
+// 时它同时作为白名单；没配时只用于给出默认起点，不代表其它目录不能选。
 func (h *Handler) libraryRoots() []string {
 	if len(h.cfg.LibraryRoots) > 0 {
 		return h.cfg.LibraryRoots
 	}
 	var roots []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if p == "" || p == "." || seen[p] {
+			return
+		}
+		seen[p] = true
+		roots = append(roots, p)
+	}
 	if libs, err := h.db.ListLibraries(); err == nil {
 		for _, l := range libs {
 			if len(l.Paths) > 0 {
-				roots = append(roots, l.Paths...)
+				for _, p := range l.Paths {
+					add(p)
+				}
 			} else if l.Path != "" {
-				roots = append(roots, l.Path)
+				add(l.Path)
 			}
 		}
 	}
 	for _, d := range []string{"/media", "/strm"} {
 		if st, err := os.Stat(d); err == nil && st.IsDir() {
-			roots = append(roots, d)
+			add(d)
 		}
+	}
+	// 容器里挂载进来的盘（/资料库、/动画库…）直接列出来，面板不用手输。
+	for _, d := range h.mountedLibraryRoots() {
+		add(d)
 	}
 	if len(roots) == 0 {
 		roots = []string{"/media", "/strm"}
 	}
 	return roots
+}
+
+// mountedLibraryRoots 从 /proc/self/mountinfo 里挑出看起来像媒体目录的挂载点：
+// 真实文件系统、目录、非系统路径。Windows 本地运行时没有这个文件，返回空。
+func (h *Handler) mountedLibraryRoots() []string {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var out []string
+	seen := make(map[string]bool)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		mp, fs, ok := parseMountInfoLine(sc.Text())
+		if !ok || mp == "/" || pseudoFilesystems[fs] {
+			continue
+		}
+		if h.reservedLibraryPath(mp) {
+			continue
+		}
+		st, err := os.Stat(mp)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		mp = filepath.Clean(mp)
+		if seen[mp] {
+			continue
+		}
+		seen[mp] = true
+		out = append(out, mp)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// parseMountInfoLine 解析 mountinfo 的一行，返回挂载点和文件系统类型。
+// 格式：id parent major:minor root mountpoint options - fstype source ...
+func parseMountInfoLine(line string) (mountPoint, fstype string, ok bool) {
+	parts := strings.SplitN(line, " - ", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	left := strings.Fields(parts[0])
+	right := strings.Fields(parts[1])
+	if len(left) < 5 || len(right) < 1 {
+		return "", "", false
+	}
+	return unescapeMountPath(left[4]), right[0], true
+}
+
+// mountinfo 里的空格、制表符、换行、反斜杠会被转义成 \040 这类八进制。
+func unescapeMountPath(p string) string {
+	return strings.NewReplacer(
+		`\040`, " ",
+		`\011`, "\t",
+		`\012`, "\n",
+		`\134`, `\`,
+	).Replace(p)
+}
+
+var pseudoFilesystems = map[string]bool{
+	"proc": true, "sysfs": true, "devtmpfs": true, "devpts": true,
+	"tmpfs": true, "ramfs": true, "mqueue": true, "shm": true,
+	"cgroup": true, "cgroup2": true, "overlay": true, "nsfs": true,
+	"securityfs": true, "debugfs": true, "tracefs": true, "configfs": true,
+	"fusectl": true, "efivarfs": true, "bpf": true, "pstore": true,
+	"autofs": true, "hugetlbfs": true,
 }
 
 func (h *Handler) checkLibraryDir(path string) (string, error) {
@@ -226,17 +359,22 @@ func (h *Handler) checkLibraryDir(path string) (string, error) {
 	}
 	path = filepath.Clean(path)
 
-	roots := h.libraryRoots()
-	allowed := false
-	for _, root := range roots {
-		root = filepath.Clean(root)
-		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
-			allowed = true
-			break
+	// 显式配了 LIME_LIBRARY_ROOTS 就按白名单限制；没配时允许任意已存在的
+	// 绝对路径（和 Emby/Jellyfin 一致），只排除程序、数据目录和系统目录。
+	if len(h.cfg.LibraryRoots) > 0 {
+		allowed := false
+		for _, root := range h.cfg.LibraryRoots {
+			root = filepath.Clean(root)
+			if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+				allowed = true
+				break
+			}
 		}
-	}
-	if !allowed {
-		return "", fmt.Errorf("路径必须在这些目录下：%s", strings.Join(roots, ", "))
+		if !allowed {
+			return "", fmt.Errorf("路径必须在这些目录下：%s", strings.Join(h.cfg.LibraryRoots, ", "))
+		}
+	} else if h.reservedLibraryPath(path) {
+		return "", fmt.Errorf("不能把系统目录或数据目录设为媒体库：%s", path)
 	}
 
 	st, err := os.Stat(path)
@@ -247,6 +385,32 @@ func (h *Handler) checkLibraryDir(path string) (string, error) {
 		return "", fmt.Errorf("路径不是目录：%s", path)
 	}
 	return path, nil
+}
+
+// reservedLibraryPath 判断路径是否属于程序、数据或系统目录。只在没有
+// 显式配置 LIME_LIBRARY_ROOTS、允许任意路径时生效，避免管理员误选。
+func (h *Handler) reservedLibraryPath(path string) bool {
+	reserved := []string{
+		"/proc", "/sys", "/dev", "/etc", "/boot", "/run",
+		"/app", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+		"/backup",
+	}
+	if h.cfg.DataDir != "" {
+		reserved = append(reserved, h.cfg.DataDir)
+	}
+	if h.cfg.BackupDir != "" {
+		reserved = append(reserved, h.cfg.BackupDir)
+	}
+	for _, r := range reserved {
+		r = filepath.Clean(r)
+		if r == "" || r == "." || r == string(filepath.Separator) {
+			continue
+		}
+		if path == r || strings.HasPrefix(path, r+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) validateLibraryPayload(p libraryPayload) (name string, paths []string, kind string, err error) {

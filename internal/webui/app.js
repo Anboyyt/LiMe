@@ -17,6 +17,7 @@
     libPaths: null,
     libDraft: null,
     libCache: [],
+    libRoots: [],
   };
 
   // ---------- 主题 ----------
@@ -788,6 +789,9 @@
     state.libCache = libs || [];
     const admin = isAdmin();
     const covers = admin ? await api('/web/api/library-covers').catch(() => null) : null;
+    // 容器里挂载进来的文件夹，直接列成下拉选项，避免每次手输路径。
+    const roots = admin ? await api('/web/api/library-roots').catch(() => []) : [];
+    state.libRoots = (roots || []).filter((r) => r && r.Path);
     const edit = state.libEdit
       ? ((libs || []).find((l) => l.ID === state.libEdit.ID) || state.libEdit)
       : null;
@@ -799,6 +803,9 @@
       : [];
     const kindOptions = ['movies', 'tvshows', 'mixed', 'auto']
       .map((k) => `<option value="${k}" ${kindVal === k ? 'selected' : ''}>${KIND_LABEL[k]}</option>`)
+      .join('');
+    const rootOptions = state.libRoots
+      .map((r) => `<option value="${esc(r.Path)}">${esc(r.Path)}</option>`)
       .join('');
 
     // 目录浏览器：当前目录就是选中的路径，下拉框进入下一级。
@@ -832,6 +839,12 @@
           <button class="primary" data-action="save-lib">${edit ? '保存' : '创建媒体库'}</button>
           ${edit ? '<button data-action="cancel-lib">关闭</button>' : ''}
         </div>
+        ${state.libRoots.length ? `
+        <div class="row" style="margin-top:10px">
+          <span class="muted">已挂载的文件夹</span>
+          <select id="libRootPick" style="max-width:360px">${rootOptions}</select>
+          <button data-action="add-lib-root">添加</button>
+        </div>` : ''}
         <div class="lib-folders">
           <div class="folders-head">
             <span class="muted">媒体文件夹</span>
@@ -840,7 +853,8 @@
           <div class="path-list" id="libPathList"></div>
         </div>
         <p class="muted" style="margin-bottom:0">
-          可以添加多个文件夹；新目录要先在 docker-compose 的 volumes 里挂载。
+          下拉里是容器内已挂载的目录，选一个点「添加」即可；也能进入子目录或手动输入路径。
+          新目录要先在 docker-compose 的 volumes 里挂载。
         </p>
       </div>` : '';
 
@@ -939,7 +953,8 @@
   let dirState = null;
 
   async function openDirPicker(start) {
-    dirState = { path: start || '/strm', dirs: [] };
+    // 不传起始路径时由后端选第一个已挂载目录；也可以直接从根目录开始浏览。
+    dirState = { path: start || '', dirs: [] };
     $('#dirModal').classList.remove('hidden');
     await loadDirPicker();
   }
@@ -947,8 +962,11 @@
   async function loadDirPicker() {
     if (!dirState) return;
     try {
-      const b = await api('/web/api/browse?path=' + encodeURIComponent(dirState.path));
-      dirState.path = b.Path || dirState.path;
+      const url = dirState.path
+        ? '/web/api/browse?path=' + encodeURIComponent(dirState.path)
+        : '/web/api/browse';
+      const b = await api(url);
+      dirState.path = b.Path || dirState.path || '/';
       dirState.dirs = b.Dirs || [];
     } catch (e) {
       toast(e.message || '读取目录失败', true);
@@ -959,6 +977,15 @@
 
   function renderDirPicker() {
     $('#dirCurrent').textContent = dirState.path;
+    const manual = $('#dirManual');
+    if (manual && document.activeElement !== manual) manual.value = dirState.path;
+    const rootsSel = $('#dirRoots');
+    if (rootsSel) {
+      rootsSel.innerHTML = '<option value="">选择已挂载的文件夹…</option>' +
+        (state.libRoots || []).map((r) =>
+          `<option value="${esc(r.Path)}" ${r.Path === dirState.path ? 'selected' : ''}>${esc(r.Path)}</option>`
+        ).join('');
+    }
     const list = $('#dirList');
     list.innerHTML = dirState.dirs.length
       ? dirState.dirs.map((d) => `<div class="dir-row">
@@ -2916,8 +2943,17 @@
         break;
       }
       case 'open-dir-picker':
-        await openDirPicker('/strm');
+        await openDirPicker();
         break;
+      case 'add-lib-root': {
+        const p = $('#libRootPick') ? $('#libRootPick').value : '';
+        if (!p) break;
+        if (!state.libPaths) state.libPaths = [];
+        if (!state.libPaths.includes(p)) state.libPaths.push(p);
+        renderLibPathList();
+        toast('已添加：' + p);
+        break;
+      }
       case 'remove-lib-path':
         state.libPaths = (state.libPaths || []).filter((_, i) => i !== Number(el.dataset.idx));
         renderLibPathList();
@@ -3429,9 +3465,30 @@
   });
   $('#dirUp').addEventListener('click', async () => {
     if (!dirState) return;
-    const parent = dirState.path.replace(/\/[^/]+\/?$/, '') || '/strm';
-    dirState.path = parent.startsWith('/strm') ? parent : '/strm';
+    // 一直可以退到根目录，方便选择 /资料库 这类自定义挂载点。
+    dirState.path = dirState.path.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/';
     await loadDirPicker();
+  });
+  const goManualDir = async () => {
+    if (!dirState) return;
+    const p = ($('#dirManual').value || '').trim();
+    if (!p) return;
+    dirState.path = p;
+    await loadDirPicker();
+  };
+  $('#dirGo').addEventListener('click', goManualDir);
+  $('#dirRoots').addEventListener('change', async (e) => {
+    if (!dirState) return;
+    const p = (e.target.value || '').trim();
+    if (!p) return;
+    dirState.path = p;
+    await loadDirPicker();
+  });
+  $('#dirManual').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      goManualDir();
+    }
   });
   $('#dirCancel').addEventListener('click', () => $('#dirModal').classList.add('hidden'));
   $('#dirModal').addEventListener('click', (e) => {

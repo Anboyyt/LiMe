@@ -12,6 +12,14 @@
 #   LIME_LIBRARY_ROOTS。启动后按 /strm 一级子目录（电影/剧集/动漫…）
 #   自动建库；一级目录是标题目录时自动合并成一个「媒体库」。
 #   宿主机路径不存在时 Docker 会静默建空目录，扫完 0 条，部署前先 ls 确认。
+#
+# 多块盘：每块盘挂到任意顶层路径，名字随意（/资料库、/动画库…），互相平级。
+#   不要把盘挂到只读的 /strm 子目录下：Docker 需要在该挂载点里创建目录，
+#   只读文件系统会直接启动失败。
+#   挂好后打开 /web/ 的媒体库管理，直接添加这些路径即可，不需要环境变量。
+#   想启动时零配置建库，也可以显式写 LIME_LIBRARIES：
+#     LIME_LIBRARIES: "媒体库|/strm,/资料库,/动画库|mixed"
+#   只有显式配置 LIME_LIBRARY_ROOTS 时，可添加范围才会被限制在该白名单内。
 
 services:
   lime:
@@ -25,6 +33,11 @@ services:
       TZ: Asia/Shanghai
       # 初始管理员账号默认 admin，密码必须显式设置
       LIME_ADMIN_PASSWORD: "change-me"
+      # 启动时零配置建库（可选）：一个库多个路径，逗号分隔。
+      # 不写也可以，挂好盘后在 /web/ 面板里手动添加任意已挂载目录。
+      # LIME_LIBRARIES: "媒体库|/strm,/资料库,/动画库|mixed"
+      # 可添加路径白名单（可选；不写就允许任意已存在的绝对路径）：
+      # LIME_LIBRARY_ROOTS: "/strm,/media,/资料库,/动画库"
       # 夜间维护时间（错开执行：扫描 → 备份 → 刮削 → 封面 → 夜间探测）
       LIME_SCAN_DAILY_AT: "01:00"
       LIME_BACKUP_DAILY_AT: "01:30"
@@ -41,9 +54,10 @@ services:
       - ./data:/data
       # ← 改成你的 PanSave STRM 目录；只读即可
       - /path/to/your/strm:/strm:ro
-      # 第二个媒体目录（可选）：挂到 /media 或 /strm/子目录。
-      # 不要和第一个目录用同一个容器路径，否则 Docker 报 Duplicate mount point。
-      # - /path/to/your/second/strm:/media:ro
+      # 第二块及更多盘（可选）：挂到任意顶层路径，名字自己定，互不嵌套。
+      # 不要挂到 /strm 下面（只读挂载里无法创建挂载点），也不要用同一个容器路径。
+      # - /path/to/your/disk2:/资料库:ro
+      # - /path/to/your/disk3:/动画库:ro
 
 # ---------------------------------------------------------------------------
 # 可选配置，用到了再取消注释，全部有默认值
