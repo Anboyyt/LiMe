@@ -21,9 +21,9 @@ services:
       # 容器内数据目录，对应下面 ./data
       LIME_DATA_DIR: "/data"
 
-      # 大库建议启动不自动全量扫，改由实时监控 + 面板里的每日增量扫描；
-      # 小库可以删掉这行或改成 "true"。
-      LIME_SCAN_ON_START: "false"
+      # 大库（十万级 STRM）可以取消注释，启动后到面板手动触发扫描；
+      # 不写默认启动全量扫。
+      # LIME_SCAN_ON_START: "false"
 
       # 面板里新建库允许的根路径。第二个媒体目录挂到 /media 时不用再改。
       LIME_LIBRARY_ROOTS: "/strm,/media"
