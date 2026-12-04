@@ -523,7 +523,7 @@
           <td><a class="btn" href="/#/item/${encodeURIComponent(it.Id)}" target="_blank">详情</a></td>
         </tr>`).join('')}
         </tbody></table></div>`).join('') || '<div class="empty">没有重复条目</div>';
-      body = groups;
+      body = `<p class="muted" style="margin:0 0 8px">同一 TMDB ID 对应多个条目。分属不同媒体库的，通常是同一部片放在不同分类下的正常情况，不需要处理；只有同一媒体库内出现重复才需要检查。这里只做提示，不会自动合并或删除。</p>${groups}`;
     } else {
       const rows = (d.NoTmdb || []).map((it) => `<tr>
         <td><a href="/#/item/${encodeURIComponent(it.Id)}" target="_blank">${esc(it.Name)}</a></td>
@@ -535,17 +535,27 @@
     }
 
     const canRetry = tab === 'failures' || tab === 'missing';
+    const disabledTip = '当前没有可重试的条目';
+    const oneClick = tab === 'failures'
+      ? `<button data-action="retry-all-failures"${n('Failures') > 0 ? '' : ` disabled title="${disabledTip}"`}>一键重试</button>`
+      : tab === 'missing'
+        ? `<button data-action="art-backfill"${n('MissingArtwork') > 0 ? '' : ` disabled title="${disabledTip}"`}>一键补齐缺图</button>`
+        : '';
+    const hint = tab === 'failures'
+      ? '「一键重试」会在后台重新刮削全部失败条目，完成后刷新列表；ID 失效的条目重试仍会失败，请打开详情页使用「手动识别」。'
+      : tab === 'missing'
+        ? '「一键补齐缺图」会按 TMDB 重新下载缺失的海报/背景图；已确认 TMDB 本身没有图的条目会自动忽略。'
+        : tab === 'dups'
+          ? '跨媒体库重复通常是同一部片放在不同分类下的正常情况，不需要处理；只有同一媒体库内出现重复才需要检查。'
+          : '待识别条目没有 TMDB ID，也没有本地 .nfo 元数据；已有本地 .nfo 的条目不会列在这里。';
     $('#view').innerHTML = `
       <div class="panel">
         <div class="tabs">${tabHTML}</div>
         <div class="row" style="margin:10px 0">
           ${canRetry ? '<button class="primary" data-action="retry-selected">重试选中</button>' : ''}
-          ${tab === 'failures' && n('Failures') > 0
-            ? '<button data-action="retry-all-failures">一键重试全部</button>' : ''}
-          ${tab === 'missing' && n('MissingArtwork') > 0
-            ? '<button data-action="art-backfill">一键补齐缺图</button>' : ''}
+          ${oneClick}
           <button data-action="attention-refresh">刷新</button>
-          <span class="muted">重试会在后台重新刮削，完成后刷新列表；ID 失效的条目重试仍会失败，请打开详情页使用「手动识别」。已有本地 .nfo 元数据的条目不算待识别。</span>
+          <span class="muted">${hint}</span>
         </div>
         ${body}
       </div>`;
