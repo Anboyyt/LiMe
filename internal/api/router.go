@@ -48,6 +48,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/featured", h.webFeatured)
 	mux.HandleFunc("GET /web/api/logs", h.webLogs)
 	mux.HandleFunc("GET /web/api/logs/export", h.webLogsExport)
+	mux.HandleFunc("POST /web/api/logs/debug", h.webLogsDebug)
+	mux.HandleFunc("DELETE /web/api/logs/debug", h.webLogsDebugOff)
 	mux.HandleFunc("POST /web/api/segments/scan", h.webSegmentsScan)
 	mux.HandleFunc("POST /web/api/segments", h.webSetSegments)
 	mux.HandleFunc("POST /web/api/segments/reset", h.webSegmentsReset)

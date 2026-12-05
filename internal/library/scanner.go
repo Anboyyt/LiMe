@@ -66,9 +66,12 @@ type Scanner struct {
 	lastCount    int
 	lastError    string
 
-	curLibrary  string
-	scanCurrent int
-	scanTotal   int
+	curLibrary       string
+	scanCurrent      int
+	scanTotal        int
+	scanPhase        string
+	scanLastPath     string
+	scanLastProgress time.Time
 
 	// 判断目录是否「一部片一个目录」，决定电影能否按目录归并。
 	// 扁平仓库（按年份平铺）必须按标题归并，否则整个目录塌缩成一个条目。
@@ -87,6 +90,8 @@ type Status struct {
 	Library      string `json:"Library"`
 	Current      int    `json:"Current"`
 	Total        int    `json:"Total"`
+	Phase        string `json:"Phase,omitempty"`
+	IdleSeconds  int    `json:"IdleSeconds,omitempty"`
 }
 
 func (s *Scanner) setLastError(msg string) {
@@ -98,6 +103,10 @@ func (s *Scanner) setLastError(msg string) {
 func (s *Scanner) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	idle := 0
+	if s.running && !s.scanLastProgress.IsZero() {
+		idle = int(time.Since(s.scanLastProgress).Seconds())
+	}
 	return Status{
 		Running:      s.running,
 		Canceled:     s.canceled,
@@ -108,6 +117,8 @@ func (s *Scanner) Status() Status {
 		Library:      s.curLibrary,
 		Current:      s.scanCurrent,
 		Total:        s.scanTotal,
+		Phase:        s.scanPhase,
+		IdleSeconds:  idle,
 	}
 }
 
@@ -123,7 +134,7 @@ func (s *Scanner) Cancel() bool {
 }
 
 func New(db *store.DB, log *slog.Logger) *Scanner {
-	s := &Scanner{db: db, log: log, workers: 12}
+	s := &Scanner{db: db, log: log.With("component", "scan"), workers: 12}
 	s.loadScanStatus()
 	return s
 }
@@ -238,6 +249,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 	s.lastError = ""
 	s.mu.Unlock()
 	s.saveScanStatus()
+	runStart := time.Now()
 
 	total := 0
 	defer func() {
@@ -262,13 +274,20 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 			detail += "：" + errMsg
 		}
 		_ = s.db.RecordTaskRun("scan", startedAt, time.Now().Unix(), status, detail)
+		s.log.Info("scan all finished", "event", "scan.all_finish",
+			"fast", fast, "total", total, "status", status,
+			"dur", time.Since(runStart).Round(time.Millisecond).String(),
+			"canceled", stopped)
 	}()
 
 	libs, err := s.db.ListLibraries()
 	if err != nil {
 		s.setLastError(err.Error())
+		s.log.Error("scan list libraries failed", "event", "scan.error", "err", err)
 		return 0, err
 	}
+	s.log.Info("scan all started", "event", "scan.all_start",
+		"fast", fast, "libraries", len(libs))
 
 	for _, lib := range libs {
 		if ctx.Err() != nil {
@@ -280,11 +299,12 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 			if errors.Is(err, context.Canceled) {
 				break
 			}
-			s.log.Error("scan library failed", "library", lib.Name, "path", lib.Path, "err", err)
+			s.log.Error("scan library failed", "event", "scan.error",
+				"library", lib.Name, "path", lib.Path, "err", err)
 			s.setLastError(lib.Name + ": " + err.Error())
 			continue
 		}
-		s.log.Info("library scanned",
+		s.log.Info("library scanned", "event", "scan.library_done",
 			"library", lib.Name, "strm", n, "fast", fast, "dur", time.Since(start).String())
 		total += n
 	}
@@ -364,7 +384,7 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	}
 	total = n
 	_ = s.db.Optimize()
-	s.log.Info("library scanned", "library", lib.Name, "strm", n, "fast", fast)
+	s.log.Info("library scanned", "event", "scan.library_done", "library", lib.Name, "strm", n, "fast", fast)
 	return n, nil
 }
 
@@ -517,7 +537,28 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	s.curLibrary = lib.Name
 	s.scanCurrent = 0
 	s.scanTotal = total
+	s.scanPhase = "walk"
+	s.scanLastPath = ""
+	s.scanLastProgress = time.Now()
 	s.mu.Unlock()
+
+	mode := "full"
+	if fast {
+		mode = "fast"
+	}
+	s.log.Info("scan started", "event", "scan.start",
+		"library", lib.Name, "mode", mode, "roots", strings.Join(roots, ","),
+		"total", total, "workers", s.workers)
+	stopHeartbeat := s.startScanHeartbeat(ctx, lib.Name, total)
+	defer stopHeartbeat()
+	scanStart := time.Now()
+	count := 0
+	defer func() {
+		s.log.Info("scan finished", "event", "scan.finish",
+			"library", lib.Name, "mode", mode, "current", count, "total", total,
+			"dur", time.Since(scanStart).Round(time.Millisecond).String(),
+			"canceled", ctx.Err() != nil)
+	}()
 
 	var skipped int64
 	go func() {
@@ -592,7 +633,6 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	cache := newApplyCache()
 	sawEpisode := false
 	sawMovie := false
-	count := 0
 	pending := 0
 
 	var batch *store.Batch
@@ -603,19 +643,32 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		if batch == nil {
 			return
 		}
+		s.setScanPhase("commit")
+		commitStart := time.Now()
+		batchPending := pending
 		if pending > 0 {
 			if err := batch.Commit(); err != nil {
-				s.log.Error("commit batch", "err", err)
+				s.log.Error("commit batch", "event", "scan.commit_error",
+					"library", lib.Name, "pending", batchPending, "err", err)
 			}
 		} else {
 			_ = batch.Rollback()
 		}
 		batch = nil
 		pending = 0
+		if dur := time.Since(commitStart); dur > 2*time.Second {
+			s.log.Warn("scan commit slow", "event", "scan.commit_slow",
+				"library", lib.Name, "pending", batchPending,
+				"dur", dur.Round(time.Millisecond).String())
+		}
+		s.setScanPhase("apply")
 	}
 	defer commit()
 
+	s.setScanPhase("apply")
+	lastPath := ""
 	for e := range results {
+		lastPath = e.Path
 		// 已请求停止：继续排空 results 让 worker 退出，但不再写库。
 		if ctx.Err() != nil {
 			continue
@@ -667,12 +720,11 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		count++
 
 		if count%100 == 0 {
-			s.mu.Lock()
-			s.scanCurrent = count
-			s.mu.Unlock()
+			s.noteScanProgress(count, lastPath)
 		}
 		if count%20000 == 0 {
-			s.log.Info("scan progress", "library", lib.Name, "done", count)
+			s.log.Info("scan progress", "event", "scan.progress",
+				"library", lib.Name, "done", count, "total", total, "phase", "apply")
 		}
 	}
 
@@ -684,6 +736,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 
 	// 本地 NFO 的演员只会写进 items.people，扫描后展开到 persons 表，
 	// 客户端按 PersonIds 筛演员时才能反查到名字。
+	s.setScanPhase("index")
 	if count > 0 {
 		var n int
 		var err error
@@ -700,10 +753,11 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	}
 
 	if fast {
-		s.log.Info("fast scan done",
+		s.log.Info("fast scan done", "event", "scan.fast_done",
 			"library", lib.Name, "changed", count, "skipped", atomic.LoadInt64(&skipped))
 		// 快速模式也清理「遍历没看到 + 文件确实不存在」的片源：
 		// 容器停机期间删掉的内容不会产生 fsnotify 事件，不兜底就会一直留在库里。
+		s.setScanPhase("prune")
 		s.pruneUnseenSources(lib, known)
 		if count > 0 {
 			s.cleanupOrphanItems(lib)
@@ -735,6 +789,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 不能简单地「没被本次扫描写入就删」：文件临时读不到（挂载抖动、
 	// 权限变化）时条目没被 upsert，会被误删并级联删掉播放进度。
 	// 改成确认片源文件确实不存在后再删。
+	s.setScanPhase("prune")
 	s.pruneStaleItems(lib, started)
 	s.cleanupOrphanItems(lib)
 	s.pruneOutsidePaths(lib)

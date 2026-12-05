@@ -193,7 +193,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		cfg:        cfg,
 		personHTTP: &http.Client{Timeout: 20 * time.Second, Transport: tr},
 		db:         db,
-		log:        log,
+		log:        log.With("component", "api"),
 		scanner:    scanner,
 		scraper:    scraper,
 		realtime:   realtime,
@@ -217,7 +217,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.loadPlaybackSettings()
 	h.reloadGeo()
 	h.loadAccessControl()
-	log.Info("playback acceleration",
+	h.log.Info("playback acceleration", "event", "startup.playback",
 		"resolve", h.resolveModeLabel(),
 		"direct_stream_url", h.directModeLabel(),
 		"stream_auth", h.streamAuth.Load())

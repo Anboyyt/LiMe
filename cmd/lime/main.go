@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"lime/internal/nightly"
 	"lime/internal/scrape"
 	"lime/internal/store"
+	"lime/internal/version"
 )
 
 // autoDetectLibraries 在没配 LIME_LIBRARIES 时按目录结构自动建库：
@@ -130,20 +132,44 @@ func inferLibraryKind(name string) string {
 
 func main() {
 	cfg := config.Load()
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "create data dir: %v\n", err)
+		os.Exit(1)
+	}
 
-	textLog := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+	logbuf.SetBaseLevel(logbuf.ParseLevel(cfg.LogLevel))
+	var logFile *logbuf.RotatingWriter
+	sinks := []io.Writer{os.Stdout}
+	if cfg.LogFileMB > 0 {
+		f, err := logbuf.NewRotatingWriter(cfg.LogDir, int64(cfg.LogFileMB)<<20, cfg.LogKeep)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "open log file: %v\n", err)
+		} else {
+			logFile = f
+			defer func() { _ = logFile.Close() }()
+			sinks = append(sinks, f)
+		}
+	}
+	textLog := slog.NewTextHandler(io.MultiWriter(sinks...), &slog.HandlerOptions{Level: logbuf.LevelVar()})
 	logger := slog.New(logbuf.NewHandler(textLog, logbuf.Default()))
 	slog.SetDefault(logger)
-
-	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		logger.Error("create data dir", "err", err)
-		os.Exit(1)
+	baseLogger := logger
+	logger = logger.With("component", "startup")
+	if logFile != nil {
+		logger.Info("file log enabled", "event", "log.file", "dir", cfg.LogDir,
+			"max_mb", cfg.LogFileMB, "keep", cfg.LogKeep)
 	}
 
 	dbPath := cfg.DBPath
 	if dbPath == "" {
 		dbPath = filepath.Join(cfg.DataDir, "lime.db")
 	}
+	logger.Info("LiMe starting", "event", "startup.begin",
+		"version", version.Version, "protocol", cfg.Version, "http", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath,
+		"log_level", logbuf.LevelName(logbuf.LevelVar().Level()), "log_dir", cfg.LogDir,
+		"libraries_env", len(cfg.Libraries), "scan_on_start", cfg.ScanOnStart,
+		"realtime", cfg.RealtimeMonitor, "probe", cfg.ProbeEnabled,
+		"scrape", len(cfg.TMDBAPIKeys) > 0, "backup_at", cfg.BackupDailyAt)
 
 	db, err := store.Open(dbPath, store.OpenOptions{
 		CacheMB: cfg.SQLiteCacheMB,
@@ -155,10 +181,14 @@ func main() {
 	}
 	defer db.Close()
 
+	logger.Info("database migrating", "event", "db.migrate.start")
+	migrateStart := time.Now()
 	if err := db.Migrate(); err != nil {
-		logger.Error("migrate", "err", err)
+		logger.Error("migrate", "event", "db.migrate.error", "err", err)
 		os.Exit(1)
 	}
+	logger.Info("database ready", "event", "db.migrate.done",
+		"dur", time.Since(migrateStart).Round(time.Millisecond).String())
 	// 老版本只在 Stopped 时判定已播，补齐进度已到 90% 但仍是未播的记录。
 	if n, err := db.BackfillPlayedFromProgress(store.PlayedPercent); err != nil {
 		logger.Warn("backfill played states", "err", err)
@@ -249,7 +279,7 @@ func main() {
 
 	// 每日数据库备份，避免误删/迁移出错时无法回滚。
 	if cfg.BackupDailyAt != "" {
-		go runBackupScheduler(cfg, db, logger)
+		go runBackupScheduler(cfg, db, baseLogger)
 	}
 
 	// 只在数据库还没有库时用环境变量初始化；之后以面板管理为准，
@@ -315,7 +345,7 @@ func main() {
 		logger.Warn("no libraries configured; add one in /web/ or set LIME_LIBRARIES=\"名称|路径|类型\"")
 	}
 
-	scanner := library.New(db, logger)
+	scanner := library.New(db, baseLogger)
 	// 面板里保存的运行时配置优先于环境变量。
 	if v, err := db.GetSetting("tmdb_api_keys"); err == nil && v != "" {
 		keys := make([]string, 0, 4)
@@ -336,14 +366,14 @@ func main() {
 		cfg.TMDBProxy = v
 	}
 
-	scraper := scrape.New(cfg, db, logger)
+	scraper := scrape.New(cfg, db, baseLogger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// handler 在 monitor 之后创建，用指针让 onIngest 回调能拿到 prober。
 	var apiHandler *api.Handler
-	monitor := library.NewMonitor(db, scanner, logger, cfg.RealtimeMonitor, func(ids []string) {
+	monitor := library.NewMonitor(db, scanner, baseLogger, cfg.RealtimeMonitor, func(ids []string) {
 		if scraper.Enabled() {
 			go func() {
 				if _, err := scraper.ScrapeItems(ids); err != nil {
@@ -358,7 +388,7 @@ func main() {
 		}
 	})
 
-	handler, apiHandler, err := api.New(cfg, db, logger, scanner, scraper, monitor)
+	handler, apiHandler, err := api.New(cfg, db, baseLogger, scanner, scraper, monitor)
 	if err != nil {
 		logger.Error("init api", "err", err)
 		os.Exit(1)
@@ -379,7 +409,7 @@ func main() {
 					logger.Error("initial scan failed", "err", err)
 				}
 			} else {
-				logger.Info("initial scan done", "strm", count, "dur", time.Since(start).String())
+				logger.Info("initial scan done", "event", "scan.initial_finish", "strm", count, "dur", time.Since(start).String())
 			}
 			// 扫描失败也要开监控，否则整个实时功能都没了。
 			go monitor.Run(ctx)
@@ -405,7 +435,7 @@ func main() {
 					}
 					continue
 				}
-				logger.Info("periodic scan done", "strm", count, "dur", time.Since(start).String())
+				logger.Info("periodic scan done", "event", "scan.periodic_finish", "strm", count, "dur", time.Since(start).String())
 			}
 		}()
 	}
@@ -413,9 +443,9 @@ func main() {
 	// 每日定时增量扫描：适合 PanSave 每天入库新片的场景。
 	// 时间可在面板里修改，调度器每分钟重新读取。
 	if len(libs) > 0 {
-		go runDailyScan(cfg, db, scanner, scraper, logger)
-		go runDailyScrape(cfg, db, scraper, logger)
-		go runDailyCovers(db, api.NewCoverGenerator(cfg, db, logger), logger)
+		go runDailyScan(cfg, db, scanner, scraper, baseLogger)
+		go runDailyScrape(cfg, db, scraper, baseLogger)
+		go runDailyCovers(db, api.NewCoverGenerator(cfg, db, baseLogger), baseLogger)
 	}
 
 	// 实时监控媒体库（Emby 的实时监控行为）：PanSave 写入新 .strm 后
@@ -430,7 +460,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("LiMe listening", "addr", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath)
+		logger.Info("LiMe listening", "event", "startup.ready", "addr", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("listen", "err", err)
 			os.Exit(1)
@@ -439,7 +469,7 @@ func main() {
 
 	<-ctx.Done()
 
-	logger.Info("shutting down")
+	logger.Info("shutting down", "event", "shutdown")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
@@ -448,6 +478,7 @@ func main() {
 // runDailyScan 每天在 HH:MM（容器本地时区）做一次增量扫描，
 // 扫完按配置决定是否继续刮削。
 func runDailyScan(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, logger *slog.Logger) {
+	logger = logger.With("component", "scan")
 	lastRun := ""
 	for {
 		// 面板里可以随时改时间，每分钟重新读一次。
@@ -480,12 +511,13 @@ func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner,
 		logger.Error("daily scan failed", "err", err)
 		return
 	}
-	logger.Info("daily scan done", "strm", count, "dur", time.Since(start).String())
+	logger.Info("daily scan done", "event", "scan.daily_finish", "strm", count, "dur", time.Since(start).String())
 	cleanupImageCache(cfg.DataDir, logger)
 }
 
 // runDailyScrape 独立的每日刮削任务，和扫描互不联动。
 func runDailyScrape(cfg config.Config, db *store.DB, scraper *scrape.Scraper, logger *slog.Logger) {
+	logger = logger.With("component", "scrape")
 	lastRun := ""
 	for {
 		raw, _ := db.GetSetting("scrape_daily_at")
@@ -521,6 +553,7 @@ func runDailyScrape(cfg config.Config, db *store.DB, scraper *scrape.Scraper, lo
 // runDailyCovers 每天夜间给所有库预生成封面，避免客户端首次打开时等待。
 // 默认 02:30，可用 settings.cover_daily_at 覆盖。
 func runDailyCovers(db *store.DB, handler *api.Handler, logger *slog.Logger) {
+	logger = logger.With("component", "cover")
 	lastRun := ""
 	for {
 		at := "02:30"
@@ -621,6 +654,7 @@ func parseClock(v string) (int, bool) {
 // runBackupScheduler 每天在固定时间做一次 SQLite 快照，只保留最近 keep 份。
 // 时间可以随时在面板修改（每分钟重新读一次设置）。
 func runBackupScheduler(cfg config.Config, db *store.DB, log *slog.Logger) {
+	log = log.With("component", "backup")
 	lastRun := ""
 	for {
 		at := normalizeDaily(cfg.BackupDailyAt)
@@ -665,25 +699,25 @@ func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) {
 	name := "lime.db.bak-" + time.Now().Format("20060102-150405")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
-		log.Error("database backup failed", "dir", dir, "err", err)
+		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
 		return
 	}
 	dest := filepath.Join(dir, name)
 	if err := db.BackupTo(dest); err != nil {
 		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
-		log.Error("database backup failed", "dir", dir, "err", err)
+		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
 		return
 	}
 	if removed, err := store.PruneBackups(dir, keep); err != nil {
 		log.Warn("prune old backups failed", "dir", dir, "err", err)
 	} else if removed > 0 {
-		log.Info("old database backups pruned", "dir", dir, "removed", removed)
+		log.Info("old database backups pruned", "event", "backup.prune", "dir", dir, "removed", removed)
 	}
 	var size int64
 	if st, err := os.Stat(dest); err == nil {
 		size = st.Size()
 	}
-	log.Info("database backup created",
+	log.Info("database backup created", "event", "backup.finish",
 		"file", name, "dir", dir, "mb", size>>20, "dur", time.Since(start).Round(time.Second).String())
 	_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "ok",
 		fmt.Sprintf("自动备份 %s（%d MB）", name, size>>20))

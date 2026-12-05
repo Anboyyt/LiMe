@@ -135,7 +135,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 		episodeStills = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
 	}
 	s := &Scraper{
-		cfg: cfg, db: db, client: client, log: log,
+		cfg: cfg, db: db, client: client, log: log.With("component", "scrape"),
 		workers: workers, paceInterval: interval, timeout: timeout,
 		posterSize: posterSize, backdropSize: backdropSize, stillSize: stillSize, episodeStills: episodeStills,
 	}
@@ -434,7 +434,7 @@ func (s *Scraper) advance() {
 			rate = float64(n) / sec
 		}
 	}
-	s.log.Info("scrape progress", "done", n, "total", total, "pct", pct, "items_per_sec", rate)
+	s.log.Info("scrape progress", "event", "scrape.progress", "done", n, "total", total, "pct", pct, "items_per_sec", rate)
 	s.saveStatus()
 }
 
@@ -657,7 +657,7 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 	}
 	_ = s.db.RecordTaskRun(kind, start.Unix(), time.Now().Unix(), status, detail)
 
-	s.log.Info(label+" finished", "items", processed, "dur", time.Since(start).String(),
+	s.log.Info(label+" finished", "event", "scrape.finish", "items", processed, "dur", time.Since(start).String(),
 		"err", err, "partial", partial, "note", note)
 	return processed, err
 }
@@ -758,7 +758,7 @@ func (s *Scraper) runAvatars(ctx context.Context) (int, error) {
 	if total == 0 {
 		return 0, nil
 	}
-	s.log.Info("avatar backfill started", "movies", len(movies), "series", len(series))
+	s.log.Info("avatar backfill started", "event", "scrape.avatar_start", "movies", len(movies), "series", len(series))
 	n := s.backfillAvatars(ctx, movies, series)
 	if ctx.Err() != nil {
 		s.markPartial(n)
@@ -874,7 +874,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 	if total == 0 {
 		return 0, nil
 	}
-	s.log.Info("scrape started", "movies", len(movies), "series", len(series),
+	s.log.Info("scrape started", "event", "scrape.start", "movies", len(movies), "series", len(series),
 		"seasons", len(seasons), "runtime_movies", len(missingMovies),
 		"runtime_seasons", len(missingSeasons), "genres_movies", len(missingGenresMovies),
 		"genres_series", len(missingGenresSeries), "stills_seasons", len(missingStills),
@@ -950,7 +950,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 							// 404 也算尝试过，避免补齐队列每天重查同一批死 ID。
 							_ = s.db.UpdateItemMetadata(j.item.ID, store.MetadataUpdate{MetadataChecked: true})
 						}
-						s.log.Info("scrape skipped (tmdb 404)", "item", j.item.ID, "name", j.item.Name)
+						s.log.Debug("scrape skipped (tmdb 404)", "event", "scrape.item_404", "item", j.item.ID, "name", j.item.Name)
 						// 404 说明 TMDB 是通的，重置连续失败计数。
 						s.noteSuccess()
 					} else if ctx.Err() != nil {
@@ -958,7 +958,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 						// 也不写 failures 表，下次运行会重新处理。
 					} else {
 						_ = s.db.RecordScrapeFailure(j.item.ID, store.FailureAPI, err.Error())
-						s.log.Warn("scrape failed", "item", j.item.ID, "name", j.item.Name, "err", err)
+						s.log.Warn("scrape failed", "event", "scrape.item_fail", "item", j.item.ID, "name", j.item.Name, "err", err)
 						s.noteFailure(err)
 					}
 				} else {

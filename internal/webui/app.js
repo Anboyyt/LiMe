@@ -3,6 +3,7 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   let routeSeq = 0;
+  let taskPollTimer = null;
   const boot = $('#boot');
   const hideBoot = () => { if (boot) boot.remove(); };
   const state = {
@@ -273,28 +274,39 @@
 
   const STATS_TTL = 15000;
   let statsPromise = null;
+  let statsPromiseSeq = -1;
 
   // 概览、媒体库、系统页都会用到统计。统计要扫全库，跨页面来回切时
   // 没必要每次都重算：15 秒内复用，库有增删改时强制刷新。
   // 并发调用共享同一个 in-flight 请求，避免概览页路由和 renderOverview
   // 各发一次 /web/api/stats。
+  // 只共享同一路由代次的请求：切页后旧请求会按 stale 失败，不能把
+  // 这个 rejected promise 交给新页面，否则新页面会直接不渲染。
   async function ensureStats(force = false) {
     if (!force && state.stats && state.statsAt && Date.now() - state.statsAt < STATS_TTL) {
       renderAlerts(state.stats);
       return state.stats;
     }
-    if (!force && statsPromise) return statsPromise;
-    statsPromise = (async () => {
+    if (!force && statsPromise && statsPromiseSeq === routeSeq) return statsPromise;
+    const seq = routeSeq;
+    const p = (async () => {
       const data = await api('/web/api/stats');
+      if (seq !== routeSeq) return null;
       state.stats = data;
       state.statsAt = Date.now();
       renderSideFoot();
       renderAlerts(data);
       return data;
-    })().finally(() => {
-      statsPromise = null;
-    });
-    return statsPromise;
+    })();
+    statsPromise = p;
+    statsPromiseSeq = seq;
+    p.finally(() => {
+      if (statsPromise === p) {
+        statsPromise = null;
+        statsPromiseSeq = -1;
+      }
+    }).catch(() => {});
+    return p;
   }
 
   // ---------- 说明文字折叠 ----------
@@ -435,6 +447,7 @@
   // ---------- 路由 ----------
   async function route() {
     routeSeq++;
+    if (taskPollTimer) { clearInterval(taskPollTimer); taskPollTimer = null; }
     markActiveNav();
     watchHints();
     // 顶栏告警在所有页面都要刷新；有缓存时不会多发请求。
@@ -458,6 +471,7 @@
         case 'system': await renderSystem(); break;
         default: await renderOverview();
       }
+      if (!name || name === 'overview') startTaskPolling();
     } catch (e) {
       if (e && e.stale) return;
       $('#view').innerHTML = `<div class="empty">加载失败：${esc(e.message)}<br><br>
@@ -614,6 +628,71 @@
     }
   }
 
+  const TASK_STATE_LABEL = {
+    running: '运行中', paused: '已暂停', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
+  };
+  const TASK_PHASE_LABEL = {
+    walk: '遍历目录', apply: '写库', commit: '提交事务', index: '建索引', prune: '清理',
+  };
+  function taskDot(st) {
+    return st === 'running' ? 'running'
+      : st === 'error' ? 'fail'
+        : st === 'partial' ? 'partial'
+          : st === 'paused' ? '' : st === 'off' ? '' : 'done';
+  }
+  function renderTaskRows(taskAct) {
+    return ((taskAct && taskAct.Tasks) || []).map((t) => {
+      const pct = t.Total > 0 ? Math.min(100, Math.round((t.Processed * 100) / t.Total)) : 0;
+      const meta = [];
+      if (t.Detail) meta.push(esc(t.Detail));
+      if (t.Phase) meta.push(`阶段 ${esc(TASK_PHASE_LABEL[t.Phase] || t.Phase)}`);
+      if (t.IdleSeconds > 45) meta.push(`无进度 ${t.IdleSeconds}s`);
+      if (t.Schedule) {
+        meta.push(`定时 ${esc(t.Schedule)}${t.NextRunAt ? `，下次 ${esc(fmtNextRun(t.NextRunAt))}` : ''}`);
+      } else if (t.State !== 'running' && t.LastFinished) {
+        meta.push(`上次 ${esc(fmtUnix(t.LastFinished))}`);
+      }
+      const actions = (t.Actions || []).map((a) =>
+        `<button class="task-btn${a.Key === 'stop' || a.Key === 'disable' ? ' danger' : ''}"
+           data-action="task-ctrl" data-key="${esc(t.Key)}" data-ctrl="${esc(a.Key)}">${esc(a.Label)}</button>`).join('');
+      return `<div class="task-row">
+        <span class="dot ${taskDot(t.State)}"></span>
+        <div class="task-main">
+          <div class="task-title">${esc(t.Title)}
+            <span class="task-state state-${esc(t.State)}">${esc(TASK_STATE_LABEL[t.State] || t.State)}</span></div>
+          <div class="task-meta muted">${meta.join(' · ') || '—'}</div>
+          ${t.State === 'running' && t.Total > 0
+            ? `<div class="task-bar"><div class="play-bar"><i style="width:${pct}%"></i></div>
+                 <span class="muted">${t.Processed || 0}/${t.Total}（${pct}%）</span></div>`
+            : ''}
+        </div>
+        ${actions ? `<div class="task-actions">${actions}</div>` : ''}
+      </div>`;
+    }).join('') || '<p class="muted" style="margin:0">没有后台任务</p>';
+  }
+
+  function startTaskPolling() {
+    if (taskPollTimer) clearInterval(taskPollTimer);
+    taskPollTimer = setInterval(refreshTaskPanel, 5000);
+  }
+
+  async function refreshTaskPanel() {
+    if (document.hidden) return;
+    const hash = location.hash || '#/overview';
+    if (hash !== '#/' && hash !== '#/overview') return;
+    const panel = $('#taskPanel');
+    if (!panel) return;
+    try {
+      const data = await api('/web/api/tasks/active');
+      if (!panel.isConnected) return;
+      panel.innerHTML = `<h3>后台任务 ${data && data.Running
+        ? `<span class="task-running-tag">${data.Running} 个进行中</span>` : ''}</h3>
+        <div class="task-list">${renderTaskRows(data)}</div>`;
+    } catch (e) {
+      // 路由切走后旧请求按 stale 失败，忽略即可。
+    }
+  }
+
   // ---------- 概览 ----------
   async function renderOverview() {
     const [s, sessions, attention, taskAct] = await Promise.all([
@@ -692,42 +771,8 @@
     const diskPct = s.DiskTotalBytes > 0
       ? Math.round(((s.DiskTotalBytes - s.DiskFreeBytes) * 100) / s.DiskTotalBytes) : 0;
 
-    // 后台任务：在跑的带进度条，空闲的显示上次结果，定时任务显示下次运行时间。
-    const TASK_STATE_LABEL = {
-      running: '运行中', paused: '已暂停', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
-    };
-    const taskDot = (st) =>
-      st === 'running' ? 'running'
-        : st === 'error' ? 'fail'
-          : st === 'partial' ? 'partial'
-            : st === 'paused' ? '' : st === 'off' ? '' : 'done';
-    const taskRows = ((taskAct && taskAct.Tasks) || []).map((t) => {
-      const pct = t.Total > 0 ? Math.min(100, Math.round((t.Processed * 100) / t.Total)) : 0;
-      const meta = [];
-      if (t.Detail) meta.push(esc(t.Detail));
-      if (t.Schedule) {
-        meta.push(`定时 ${esc(t.Schedule)}${t.NextRunAt ? `，下次 ${esc(fmtNextRun(t.NextRunAt))}` : ''}`);
-      } else if (t.State !== 'running' && t.LastFinished) {
-        meta.push(`上次 ${esc(fmtUnix(t.LastFinished))}`);
-      }
-      const actions = (t.Actions || []).map((a) =>
-        `<button class="task-btn${a.Key === 'stop' || a.Key === 'disable' ? ' danger' : ''}"
-           data-action="task-ctrl" data-key="${esc(t.Key)}" data-ctrl="${esc(a.Key)}">${esc(a.Label)}</button>`).join('');
-      return `<div class="task-row">
-        <span class="dot ${taskDot(t.State)}"></span>
-        <div class="task-main">
-          <div class="task-title">${esc(t.Title)}
-            <span class="task-state state-${esc(t.State)}">${esc(TASK_STATE_LABEL[t.State] || t.State)}</span></div>
-          <div class="task-meta muted">${meta.join(' · ') || '—'}</div>
-          ${t.State === 'running' && t.Total > 0
-            ? `<div class="task-bar"><div class="play-bar"><i style="width:${pct}%"></i></div>
-                 <span class="muted">${t.Processed || 0}/${t.Total}（${pct}%）</span></div>`
-            : ''}
-        </div>
-        ${actions ? `<div class="task-actions">${actions}</div>` : ''}
-      </div>`;
-    }).join('') || '<p class="muted" style="margin:0">没有后台任务</p>';
-    const taskPanel = `<div class="panel">
+    const taskRows = renderTaskRows(taskAct);
+    const taskPanel = `<div class="panel" id="taskPanel">
         <h3>后台任务 ${taskAct && taskAct.Running
           ? `<span class="task-running-tag">${taskAct.Running} 个进行中</span>` : ''}</h3>
         <div class="task-list">${taskRows}</div>
@@ -1700,28 +1745,39 @@
   // ---------- 日志 ----------
   async function renderLogs() {
     $('#crumb').textContent = '日志';
-    const data = await api('/web/api/logs?limit=300');
+    const data = await api('/web/api/logs?limit=1000');
     state.logs = data.Entries || [];
+    state.logLevelNow = data.Level || '';
+    state.logDebugUntil = data.DebugUntil || 0;
 
     const levels = ['', 'DEBUG', 'INFO', 'WARN', 'ERROR'];
     const opts = levels.map((v) =>
       `<option value="${v}" ${(state.logLevel || '') === v ? 'selected' : ''}>${v || '全部级别'}</option>`
     ).join('');
+    const components = [...new Set((state.logs || [])
+      .map((e) => (e.Attrs && e.Attrs.component) || '')
+      .filter(Boolean))].sort();
+    const compOpts = ['', ...components].map((v) =>
+      `<option value="${v}" ${(state.logComponent || '') === v ? 'selected' : ''}>${v || '全部功能'}</option>`
+    ).join('');
 
     $('#view').innerHTML = `<div class="panel">
-      <h3>运行日志（最近 300 条）</h3>
+      <h3>运行日志（最近 1000 条，当前级别 ${esc(state.logLevelNow || 'INFO')}）</h3>
       <div class="row" style="margin-bottom:10px">
         <select id="logLevel" style="max-width:130px">${opts}</select>
+        <select id="logComponent" style="max-width:150px">${compOpts}</select>
         <input id="logSearch" placeholder="搜索关键词" style="max-width:220px" value="${esc(state.logQuery || '')}">
         <button data-action="refresh-logs">刷新</button>
-        <button data-action="export-logs">导出日志</button>
+        <button data-action="export-logs">下载诊断包</button>
+        <button data-action="enable-debug-logs">诊断模式 30 分钟</button>
+        <button data-action="disable-debug-logs">关闭诊断</button>
         <span class="muted" id="logCount"></span>
       </div>
       <table>
         <thead><tr><th>时间</th><th>级别</th><th>内容</th></tr></thead>
         <tbody id="logBody"></tbody>
       </table>
-      <p class="muted" style="margin:8px 0 0">内存里只保留最近 1000 条；完整日志在 docker logs</p>
+      <p class="muted" style="margin:8px 0 0">诊断包包含日志、版本、脱敏配置和任务状态；日志文件在 ${esc(data.LogDir || '/data/logs')}，重启后仍保留。</p>
     </div>`;
     paintLogRows();
   }
@@ -1730,10 +1786,12 @@
     const tbody = $('#logBody');
     if (!tbody) return;
     const level = (state.logLevel || '').toUpperCase();
+    const component = (state.logComponent || '').toLowerCase();
     const q = (state.logQuery || '').trim().toLowerCase();
     const all = state.logs || [];
     const list = all.filter((e) => {
       if (level && String(e.Level || '').toUpperCase() !== level) return false;
+      if (component && String((e.Attrs && e.Attrs.component) || '').toLowerCase() !== component) return false;
       if (!q) return true;
       const attrs = Object.entries(e.Attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ');
       return (String(e.Message || '') + ' ' + attrs).toLowerCase().includes(q);
@@ -2740,6 +2798,18 @@
         } catch (_) { /* 队列计数刷新失败不影响入队 */ }
         break;
       }
+      case 'enable-debug-logs': {
+        await api('/web/api/logs/debug', { method: 'POST', body: JSON.stringify({ Minutes: 30 }) });
+        toast('诊断日志已开启，30 分钟后自动恢复');
+        await renderLogs();
+        break;
+      }
+      case 'disable-debug-logs': {
+        await api('/web/api/logs/debug', { method: 'DELETE' });
+        toast('诊断日志已关闭');
+        await renderLogs();
+        break;
+      }
       case 'export-logs': {
         const res = await fetch('/web/api/logs/export', {
           headers: state.token ? { 'X-Emby-Token': state.token } : {},
@@ -2748,7 +2818,7 @@
         const blob = await res.blob();
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'lime-logs-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.txt';
+        a.download = 'lime-diagnostics-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.zip';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3472,6 +3542,11 @@
   document.addEventListener('change', (e) => {
     if (e.target.id === 'logLevel') {
       state.logLevel = e.target.value;
+      paintLogRows();
+      return;
+    }
+    if (e.target.id === 'logComponent') {
+      state.logComponent = e.target.value;
       paintLogRows();
       return;
     }

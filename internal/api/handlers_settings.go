@@ -884,6 +884,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		h.log.Info("settings updated", "event", "settings.update")
 		w.WriteHeader(http.StatusNoContent)
 
 	default:

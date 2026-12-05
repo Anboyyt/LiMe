@@ -36,6 +36,13 @@ type Config struct {
 	// 是否把 API 请求记录到 Info 日志（排查第三方集成用，跳过图片/静态资源）。
 	HTTPLog bool
 
+	// 日志级别（debug/info/warn/error）和落盘轮转。文件日志用于面板导出诊断包，
+	// 进程重启后仍然保留；stdout 继续给 docker logs。
+	LogLevel  string
+	LogDir    string
+	LogFileMB int
+	LogKeep   int
+
 	// 单次列表查询最多返回多少条。防止客户端不带 Limit 时把 26 万条
 	// 一次性塞进内存/响应（实测 179MB / 15s）。TotalRecordCount 仍是全量。
 	MaxItems int
@@ -209,6 +216,10 @@ func Load() Config {
 		RewritePublic:           os.Getenv("LIME_REWRITE_PUBLIC"),
 		StreamRequireAuth:       getbool("LIME_STREAM_REQUIRE_AUTH", false),
 		HTTPLog:                 getbool("LIME_HTTP_LOG", false),
+		LogLevel:                getenv("LIME_LOG_LEVEL", "info"),
+		LogDir:                  strings.TrimSpace(os.Getenv("LIME_LOG_DIR")),
+		LogFileMB:               getint("LIME_LOG_FILE_MB", 16),
+		LogKeep:                 getint("LIME_LOG_KEEP", 5),
 		MaxItems:                getint("LIME_MAX_ITEMS", 20000),
 		InternalURL:             strings.TrimRight(os.Getenv("LIME_INTERNAL_URL"), "/"),
 		MediaPathStrm:           strings.ToLower(strings.TrimSpace(getenv("LIME_MEDIA_PATH_STRM", "auto"))),
@@ -267,6 +278,9 @@ func Load() Config {
 	}
 	if len(cfg.TMDBAPIKeys) == 0 && cfg.TMDBAPIKey != "" {
 		cfg.TMDBAPIKeys = []string{cfg.TMDBAPIKey}
+	}
+	if cfg.LogDir == "" {
+		cfg.LogDir = filepath.Join(cfg.DataDir, "logs")
 	}
 	// 显式设置了 LIME_TG_NOTIFY 就听它的；否则 token 和 chat 都齐了就默认开启。
 	cfg.TelegramNotify = getbool("LIME_TG_NOTIFY", false)

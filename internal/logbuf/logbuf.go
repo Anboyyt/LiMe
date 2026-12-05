@@ -6,10 +6,25 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+// 日志可能被用户导出并发给开发者，凭据一律在这里兜底脱敏。
+var (
+	secretValue = regexp.MustCompile(`(?i)(api[_-]?key|token|password|passwd|secret|authorization)=?[^\s&,;]+`)
+	bearerValue = regexp.MustCompile(`(?i)bearer\s+\S+`)
+)
+
+func sensitiveKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	return strings.Contains(k, "password") || strings.Contains(k, "passwd") ||
+		strings.Contains(k, "token") || strings.Contains(k, "secret") ||
+		strings.Contains(k, "api_key") || strings.Contains(k, "apikey") ||
+		k == "authorization" || k == "pw"
+}
 
 // Entry 是面板展示用的一条日志。
 type Entry struct {
@@ -26,7 +41,7 @@ type Buffer struct {
 	max     int
 }
 
-var defaultBuffer = &Buffer{max: 1000}
+var defaultBuffer = &Buffer{max: 5000}
 
 // Default 返回进程级共享缓存。
 func Default() *Buffer { return defaultBuffer }
@@ -168,5 +183,17 @@ func addAttr(dst map[string]string, a slog.Attr) {
 	if a.Key == "" {
 		return
 	}
-	dst[a.Key] = fmt.Sprint(a.Value.Any())
+	if sensitiveKey(a.Key) {
+		dst[a.Key] = "***"
+		return
+	}
+	val := fmt.Sprint(a.Value.Any())
+	if strings.Contains(val, "=") {
+		val = secretValue.ReplaceAllString(val, "$1=***")
+	}
+	val = bearerValue.ReplaceAllString(val, "Bearer ***")
+	if len(val) > 4096 {
+		val = val[:4096] + "…"
+	}
+	dst[a.Key] = val
 }

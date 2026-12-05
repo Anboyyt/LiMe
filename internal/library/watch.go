@@ -51,7 +51,7 @@ func NewWatcher(db *store.DB, scanner *Scanner, log *slog.Logger, debounce time.
 	return &Watcher{
 		db:       db,
 		scanner:  scanner,
-		log:      log,
+		log:      log.With("component", "watch"),
 		debounce: debounce,
 		onIngest: onIngest,
 	}
@@ -75,7 +75,7 @@ func (w *Watcher) Run(ctx context.Context) {
 	// 库路径的父目录也要 watch：库整体被删除/改名时，只有父目录能收到事件。
 	w.addParentWatches(fsw, roots)
 	w.warnWatchUsage()
-	w.log.Info("realtime monitor watching", "roots", len(roots), "dirs", w.WatchDirs())
+	w.log.Info("realtime monitor watching", "event", "watch.start", "roots", len(roots), "dirs", w.WatchDirs())
 
 	// 启动后补一次对账，把停机期间漏掉的增删补上。
 	go w.reconcile(ctx)
@@ -349,7 +349,7 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			added += n
 		}
 	}
-	w.log.Info("realtime reconcile done", "roots", len(roots), "files", files,
+	w.log.Info("realtime reconcile done", "event", "watch.reconcile_done", "roots", len(roots), "files", files,
 		"removed", removed, "added", added, "dur", time.Since(start).String())
 }
 
@@ -481,7 +481,7 @@ func (w *Watcher) refresh(paths []string) (int, bool) {
 	if n <= 0 {
 		return 0, true
 	}
-	w.log.Info("realtime ingest", "paths", len(paths), "changed", n)
+	w.log.Info("realtime ingest", "event", "watch.ingest", "paths", len(paths), "changed", n)
 	if w.onIngest != nil && len(ids) > 0 {
 		w.onIngest(ids)
 	}

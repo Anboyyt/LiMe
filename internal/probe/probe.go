@@ -72,7 +72,7 @@ type probeJob struct {
 func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	p := &Prober{
 		db:             db,
-		log:            log,
+		log:            log.With("component", "probe"),
 		timeout:        cfg.ProbeTimeout,
 		queue:          make(chan probeJob, 4096),
 		ingestMax:      cfg.ProbeIngestMax,
@@ -89,7 +89,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		return p
 	}
 	if !ffprobeAvailable() {
-		log.Warn("ffprobe not found; media probing disabled")
+		p.log.Warn("ffprobe not found; media probing disabled")
 		return p
 	}
 	bin, err := exec.LookPath("ffprobe")
@@ -101,7 +101,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	if fb, err := exec.LookPath("ffmpeg"); err == nil {
 		p.ffmpegBin = fb
 	} else {
-		log.Warn("ffmpeg not found; audio fingerprint disabled")
+		p.log.Warn("ffmpeg not found; audio fingerprint disabled")
 	}
 
 	workers := cfg.ProbeWorkers
@@ -115,7 +115,8 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	for i := 0; i < workers; i++ {
 		go p.worker()
 	}
-	log.Info("media probe enabled", "ffprobe", bin, "workers", workers, "timeout", cfg.ProbeTimeout.String())
+	p.log.Info("media probe enabled", "event", "probe.start",
+		"ffprobe", bin, "workers", workers, "timeout", cfg.ProbeTimeout.String())
 	return p
 }
 
@@ -136,9 +137,9 @@ func (p *Prober) SetPaused(on bool) {
 	}
 	p.paused.Store(on)
 	if on {
-		p.log.Info("media probe paused")
+		p.log.Info("media probe paused", "event", "probe.pause")
 	} else {
-		p.log.Info("media probe resumed")
+		p.log.Info("media probe resumed", "event", "probe.resume")
 	}
 }
 
@@ -1036,7 +1037,7 @@ func (p *Prober) probeOne(id string) {
 	}
 
 	// 日志里不要出现 URL（可能带鉴权参数）。
-	p.log.Info("media probed", "item", src.ItemID, "streams", len(streams),
+	p.log.Debug("media probed", "event", "probe.item_done", "item", src.ItemID, "streams", len(streams),
 		"duration_sec", int(ticks/10_000_000))
 }
 
@@ -1128,7 +1129,7 @@ func (p *Prober) saveChaptersForItem(item *store.Item, chapters []ffChapter) err
 		return err
 	}
 	if len(segs) > 0 {
-		p.log.Info("media segments extracted", "item", item.ID, "segments", len(segs), "method", "chapter")
+		p.log.Debug("media segments extracted", "event", "probe.segments", "item", item.ID, "segments", len(segs), "method", "chapter")
 	}
 	return nil
 }

@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.40** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.41** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -380,8 +380,9 @@ healthcheck:
   定时任务、最近任务历史、TMDB 与图片尺寸、单集封面、卡顿阈值、图片清理、运行诊断
 - **播放设置**：起播加速（跟跳 / DirectStreamUrl 三态）、播放端点鉴权、多人同播
   （模式 + 反代入口 + 反代域名），保存即时生效，不用改 compose 或重启
-- **运行日志**：进程内环形缓存最近 1000 条，可按级别筛选、一键导出
-  `.txt`（`GET /web/api/logs/export`）；日志不落盘，`docker logs lime` 才是完整来源
+- **运行日志**：同时写 stdout 和 `/data/logs/lime.log`（按大小轮转），进程重启后仍保留；
+  面板可看最近 5000 条、按级别/功能筛选、临时开启 DEBUG 诊断模式；
+  一键下载诊断包 `.zip`（日志 + 脱敏配置 + 任务状态/历史），用户排障只需发一个文件
 - 片头片尾：展示每集片段、触发提取、跑本季音频指纹
 - 一键触发全量扫描 / 增量扫描 / 刮削 / 海报与背景图回填
 
@@ -554,6 +555,10 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 | `LIME_HTTP_ADDR` | 监听地址 | `:886` |
 | `LIME_DATA_DIR` | 数据目录（SQLite、缓存） | `./data` |
 | `LIME_BACKUP_DIR` | 数据库每日快照输出目录，留空写数据目录；可指到独立挂载点 | 空 |
+| `LIME_LOG_LEVEL` | 日志级别：`debug` / `info` / `warn` / `error` | `info` |
+| `LIME_LOG_DIR` | 日志文件目录（写 `lime.log` 并按大小轮转） | `<数据目录>/logs` |
+| `LIME_LOG_FILE_MB` | 单个日志文件大小上限；`0` 关闭文件日志 | `16` |
+| `LIME_LOG_KEEP` | 轮转日志保留份数 | `5` |
 | `LIME_BACKUP_KEEP` | 数据库备份保留份数（1-30） | `3` |
 | `LIME_GEOIP_DIR` | ip2region 数据目录（`ip2region_v4.xdb` / `_v6.xdb`），留空用 `<数据目录>/geoip` | 空 |
 | `LIME_MAX_ITEMS` | 单次列表查询最大返回条数，防大库一次性返回；客户端传 `EnableTotalRecordCount=false` 时跳过 COUNT | `20000` |
@@ -944,10 +949,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.40**。
+当前版本 **v1.9.41**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.41 | 诊断日志升级：日志落盘轮转、面板按功能筛选、临时 DEBUG、下载诊断包（日志+脱敏配置+任务状态）；扫描增加阶段/心跳/卡住告警和 goroutine 堆栈，HTTP 5xx/慢请求/面板写操作带 request_id；扫描/刮削/探测/监控补生命周期日志；任务面板实时刷新；修复清理剧集播放记录时误删收藏；面板统计请求按路由隔离，切页不再串 |
 | v1.9.40 | Web UI 优化：运维面板切页防串页、请求超时与错误重试，媒体库页并行请求；首页媒体库最新只加载前 6 个、滚动加载其余；首屏主题初始化与启动占位；图片失败占位；弹窗 Esc/焦点、toast aria-live、媒体界面减少动态；加载更多改为追加 |
 | v1.9.39 | Infuse 媒体库封面兼容：GIF 库封面对 Infuse 返回首帧静态 JPEG，SenPlayer / VidHub 继续返回动态 GIF；同一 URL 按 User-Agent 区分并加 Vary/private 缓存 |
 | v1.9.38 | 安全与稳定性：Go 1.26 + x/image 0.48 修复 31 个可达漏洞；TMDB 错误日志脱敏 api_key；刮削连续失败 20 次自动熔断并标记失败；即时探测超过 50 条改为分批入队，不再整批跳过 |
@@ -1145,7 +1151,9 @@ GET  /                 → 媒体界面
 GET  /web/             运维面板（管理员）
 GET  /web/api/stats    统计 + 扫描/刮削状态 + 磁盘/DB 延迟/WatchDirs
 GET  /web/api/logs     运行日志（环形缓存 1000 条）
-GET  /web/api/logs/export  导出日志 .txt
+GET  /web/api/logs/export  下载诊断包 .zip
+POST /web/api/logs/debug   临时开启 DEBUG（默认 30 分钟）
+DELETE /web/api/logs/debug 关闭临时 DEBUG
 GET|POST /web/api/scan 查询 / 触发扫描
 GET|POST /web/api/libraries             列出 / 新建媒体库
 PUT|DELETE /web/api/libraries/{id}      修改 / 删除媒体库

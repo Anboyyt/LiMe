@@ -4,7 +4,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-当前版本 **v1.9.40**。
+当前版本 **v1.9.41**。
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -117,6 +117,9 @@ docker run -d --name lime \
 | `LIME_ADMIN_PASSWORD` | 初始密码（仅首次生效） | `password` |
 | `LIME_LIBRARIES` | 媒体库定义：`名称\|容器内路径\|类型` | 自动按 `/strm`、`/media` 一级子目录建库 |
 | `LIME_BACKUP_DIR` | 数据库每日快照目录，留空写数据目录 | 空 |
+| `LIME_LOG_LEVEL` | 日志级别 `debug` / `info` / `warn` / `error` | `info` |
+| `LIME_LOG_DIR` | 日志目录，自动轮转 | `<数据目录>/logs` |
+| `LIME_LOG_FILE_MB` / `LIME_LOG_KEEP` | 单文件大小 / 保留份数；`0` 关闭文件日志 | `16` / `5` |
 | `LIME_BACKUP_KEEP` | 备份保留份数 | `3` |
 | `LIME_LIBRARY_ROOTS` | 面板新建库允许的根路径 | 自动：已建库路径 + 存在的 `/strm`、`/media` |
 | `LIME_SCAN_ON_START` | 启动时全量扫描 | `true` |

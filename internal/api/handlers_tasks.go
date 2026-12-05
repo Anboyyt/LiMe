@@ -44,6 +44,8 @@ type taskActivity struct {
 	State        string       `json:"State"`    // running / paused / idle / partial / error / off
 	Processed    int          `json:"Processed"`
 	Total        int          `json:"Total"`
+	Phase        string       `json:"Phase,omitempty"`
+	IdleSeconds  int          `json:"IdleSeconds,omitempty"`
 	Detail       string       `json:"Detail"`
 	StartedAt    int64        `json:"StartedAt"`
 	LastFinished int64        `json:"LastFinished"`
@@ -121,6 +123,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			Key: "scan", Title: "媒体库扫描", Category: "task",
 			State:     scanState,
 			Processed: st.Current, Total: st.Total,
+			Phase: st.Phase, IdleSeconds: st.IdleSeconds,
 			Detail:       detail,
 			StartedAt:    st.LastStarted,
 			LastFinished: st.LastFinished,

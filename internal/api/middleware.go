@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -191,35 +192,61 @@ func isStreamPath(path string) bool {
 	return strings.Contains(path, "/stream") || strings.HasSuffix(path, "/original")
 }
 
+var requestSeq uint64
+
+func newRequestID() string {
+	return fmt.Sprintf("%x-%x", time.Now().UnixNano(), atomic.AddUint64(&requestSeq, 1))
+}
+
 func withLogging(log *slog.Logger, verbose bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		requestID := strings.TrimSpace(r.Header.Get("X-Request-Id"))
+		if requestID == "" {
+			requestID = newRequestID()
+		}
+		w.Header().Set("X-Request-Id", requestID)
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
 
 		path := r.URL.Path
-		quiet := strings.HasPrefix(path, "/health") || strings.HasPrefix(path, "/app/") ||
-			strings.HasPrefix(path, "/web/style.css") || strings.HasPrefix(path, "/web/app.js")
+		dur := time.Since(start)
+		httpErr := sw.status >= http.StatusBadRequest
+		slow := dur > 2*time.Second
+		adminWrite := strings.HasPrefix(path, "/web/api/") &&
+			r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+		// 静态资源和健康检查正常时不刷日志；健康检查失败仍要留证据。
+		quiet := sw.status < http.StatusBadRequest &&
+			(strings.HasPrefix(path, "/health") || strings.HasPrefix(path, "/app/") ||
+				strings.HasPrefix(path, "/web/style.css") || strings.HasPrefix(path, "/web/app.js"))
 		// 串流请求量大，只在出错时记录，避免正常播放把日志刷满。
-		streamErr := isStreamPath(path) && sw.status >= http.StatusBadRequest
-		// /web/api/ 也记录：面板排障时能看到实际请求和状态码。
-		if !quiet && (verbose || alwaysLoggable(path) || streamErr) {
-			log.Info("http",
+		streamErr := isStreamPath(path) && httpErr
+		if !quiet && (verbose || alwaysLoggable(path) || streamErr || httpErr || slow || adminWrite) {
+			level := slog.LevelInfo
+			if sw.status >= http.StatusInternalServerError {
+				level = slog.LevelWarn
+			}
+			log.Log(r.Context(), level, "http", "event", "http.request",
+				"request_id", requestID,
 				"method", r.Method,
 				"path", path,
 				"query", loggableQuery(r),
 				"status", sw.status,
-				"dur", time.Since(start).String(),
+				"bytes", sw.bytes,
+				"dur", dur.Round(time.Millisecond).String(),
+				"slow", slow,
 				"ip", clientIP(r),
 				"ua", r.UserAgent(),
 			)
 			return
 		}
-		log.Debug("http",
+		log.Debug("http", "event", "http.request",
+			"request_id", requestID,
 			"method", r.Method,
 			"path", path,
 			"status", sw.status,
-			"dur", time.Since(start).String(),
+			"bytes", sw.bytes,
+			"dur", dur.Round(time.Millisecond).String(),
 		)
 	})
 }
@@ -304,11 +331,18 @@ func loggableQuery(r *http.Request) string {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	bytes  int
 }
 
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += n
+	return n, err
 }
 
 // Hijack 让 WebSocket 升级能穿过日志中间件。
