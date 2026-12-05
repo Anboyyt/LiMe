@@ -267,6 +267,19 @@ func (h *Handler) serveLibraryImage(w http.ResponseWriter, r *http.Request, lib 
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=604800")
+	// Infuse 的媒体库封面只认静态图，遇到 GIF 直接返回第一帧 JPEG；
+	// SenPlayer / VidHub 等继续拿原 GIF，动态封面不受影响。
+	// 同一 URL 会按 UA 返回不同格式，必须带 Vary，避免 CDN/浏览器缓存串味。
+	ext := strings.ToLower(filepath.Ext(full))
+	if ext == ".gif" {
+		// 同一 URL 按 UA 返回 GIF/JPEG，不能让 Cloudflare 等共享缓存混用。
+		w.Header().Set("Cache-Control", "private, max-age=604800")
+		w.Header().Set("Vary", "User-Agent")
+		if isInfuseClient(r) && r.URL.Query().Get("animated") != "1" {
+			serveCoverStill(w, r, full, atoiDefault(r.URL.Query().Get("maxWidth"), 480))
+			return
+		}
+	}
 	// 面板预览用：still=1 时只取首帧压成小 JPEG。lime-cover 的 GIF
 	// 分辨率只有 320x180 但文件 2MB+，按宽度缩放不会变小，只能转静态图。
 	if r.URL.Query().Get("still") == "1" {
@@ -280,6 +293,13 @@ func (h *Handler) serveLibraryImage(w http.ResponseWriter, r *http.Request, lib 
 		return
 	}
 	http.ServeFile(w, r, full)
+}
+
+// isInfuseClient 识别 Infuse 的 UA。Infuse 7.7+ 会发 Infuse-Direct/、
+// Infuse-Library/ 等前缀，旧版是 Infuse/；统一按前缀判断。
+func isInfuseClient(r *http.Request) bool {
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	return strings.HasPrefix(ua, "infuse")
 }
 
 // serveCoverStill 解码封面第一帧并等比缩到 maxW，输出 JPEG，供面板预览。

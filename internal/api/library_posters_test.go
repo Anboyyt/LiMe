@@ -2,6 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/gif"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -86,5 +89,52 @@ func TestLibraryPosterGenerated(t *testing.T) {
 	}
 	if rr.Body.Len() == 0 {
 		t.Fatal("empty library image")
+	}
+}
+
+// Infuse 的库封面只认静态图：GIF 要转首帧 JPEG；SenPlayer/VidHub 仍拿 GIF。
+func TestLibraryGIFCoverInfuseStatic(t *testing.T) {
+	f := newUserFixture(t)
+	lib, err := f.env.db.UpsertLibrary("动画", "/strm/动画", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gifPath := filepath.Join(f.env.cfg.DataDir, "library-images", lib.ID+"-custom.gif")
+	if err := os.MkdirAll(filepath.Dir(gifPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(gifPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewPaletted(image.Rect(0, 0, 32, 18), color.Palette{color.Black, color.White})
+	if err := gif.Encode(out, img, nil); err != nil {
+		_ = out.Close()
+		t.Fatal(err)
+	}
+	_ = out.Close()
+
+	path := "/Items/" + lib.ID + "/Images/Primary?maxWidth=440"
+	rr := f.doUA(http.MethodGet, path, nil, "Infuse-Direct/8.5.7", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("infuse image = %d: %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/jpeg") {
+		t.Fatalf("infuse content type = %q, want jpeg", ct)
+	}
+	if !strings.Contains(rr.Header().Get("Vary"), "User-Agent") {
+		t.Fatalf("vary = %q", rr.Header().Get("Vary"))
+	}
+
+	for _, ua := range []string{"SenPlayer/2.0", "VidHub/1.0"} {
+		rr = f.doUA(http.MethodGet, path, nil, ua, "")
+		if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/gif") {
+			t.Fatalf("%s content type = %q, want gif", ua, ct)
+		}
+	}
+
+	rr = f.doUA(http.MethodGet, path+"&animated=1", nil, "Infuse-Direct/8.5.7", "")
+	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/gif") {
+		t.Fatalf("animated content type = %q, want gif", ct)
 	}
 }
