@@ -442,6 +442,7 @@ func (p *Prober) runFingerprintBackfill() {
 // 间隔 30 秒，避免和播放抢 PanSave / CDN。
 func (p *Prober) runRuntimeBackfill() {
 	time.Sleep(10 * time.Minute)
+	lastLog := time.Time{}
 	for {
 		cfg := p.warmupConfig()
 		if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
@@ -459,17 +460,37 @@ func (p *Prober) runRuntimeBackfill() {
 			continue
 		}
 		queued := 0
+		busyCount := 0
 		for _, s := range srcs {
+			// Enqueue 对已在探测中的片源会返回现有 channel。这里先跳过，
+			// 否则每 30 秒都会把同一批 inflight 当成新任务，日志刷屏。
+			p.mu.Lock()
+			_, busy := p.inflight[s.ID]
+			p.mu.Unlock()
+			if busy {
+				busyCount++
+				continue
+			}
 			if p.Enqueue(s) != nil {
 				queued++
 			}
 		}
 		if queued == 0 {
-			// 这批都因为 done/失败冷却被跳过，歇久一点，避免空转。
-			time.Sleep(5 * time.Minute)
+			// 有在跑的探测就等它结束再补；全都是失败冷却才歇久一点。
+			if busyCount > 0 {
+				time.Sleep(30 * time.Second)
+			} else {
+				time.Sleep(5 * time.Minute)
+			}
 			continue
 		}
-		p.log.Info("runtime backfill queued", "sources", len(srcs), "queued", queued)
+		// 低优先级补时长本来就会跑很久，30 秒一条会把日志刷满。
+		// 改成最多 5 分钟记一次，保留进度但不干扰排障。
+		if time.Since(lastLog) >= 5*time.Minute {
+			p.log.Info("runtime backfill queued", "event", "probe.runtime_backfill",
+				"sources", len(srcs), "queued", queued)
+			lastLog = time.Now()
+		}
 		time.Sleep(30 * time.Second)
 	}
 }

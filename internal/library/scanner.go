@@ -558,6 +558,12 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			"library", lib.Name, "mode", mode, "current", count, "total", total,
 			"dur", time.Since(scanStart).Round(time.Millisecond).String(),
 			"canceled", ctx.Err() != nil)
+		// 空闲任务不要再显示上一轮的「阶段 清理」。
+		s.mu.Lock()
+		s.scanPhase = ""
+		s.scanLastPath = ""
+		s.scanLastProgress = time.Time{}
+		s.mu.Unlock()
 	}()
 
 	var skipped int64
