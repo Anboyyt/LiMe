@@ -2,6 +2,8 @@ package scrape
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,5 +98,24 @@ func TestGenresJSONNormalizesAliases(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("genres = %v, want %v", got, want)
 		}
+	}
+}
+
+// 连续失败到阈值后要熔断，避免代理不可用时整轮跑满 6 小时。
+func TestNoteFailureAborts(t *testing.T) {
+	s := &Scraper{}
+	for i := 0; i < 19; i++ {
+		s.noteFailure(errors.New("boom"))
+	}
+	if s.aborted.Load() {
+		t.Fatal("aborted too early")
+	}
+	s.noteFailure(errors.New("proxy auth"))
+	if !s.aborted.Load() {
+		t.Fatal("should abort after 20 failures")
+	}
+	err := s.abortErr()
+	if err == nil || !strings.Contains(err.Error(), "proxy auth") {
+		t.Fatalf("abort err = %v", err)
 	}
 }

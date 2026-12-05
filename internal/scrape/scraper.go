@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lime/internal/config"
@@ -52,6 +53,7 @@ type Scraper struct {
 	partial      bool
 	lastNote     string
 	failStreak   int // 连续失败条数，用于区分单个坏条目和 TMDB 整体不可用
+	aborted      atomic.Bool
 
 	workers      int
 	paceInterval time.Duration
@@ -613,6 +615,7 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 	s.partial = false
 	s.lastNote = ""
 	s.failStreak = 0
+	s.aborted.Store(false)
 	s.mu.Unlock()
 	s.saveStatus()
 
@@ -693,11 +696,37 @@ func (s *Scraper) markPartial(processed int) {
 // failures 表，不把整个面板标红；只有连续失败很多才认为是 TMDB/代理不可用。
 func (s *Scraper) noteFailure(err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.failStreak++
-	if s.failStreak == 20 && s.lastError == "" {
-		s.lastError = "TMDB 请求连续失败 20 次，最后一次：" + err.Error()
+	if s.failStreak >= 20 && !s.aborted.Load() {
+		s.lastError = fmt.Sprintf("TMDB 请求连续失败 %d 次，本轮提前中止。最后一次：%v", s.failStreak, err)
+		s.aborted.Store(true)
 	}
+	s.mu.Unlock()
+}
+
+// noteTMDBError 区分「条目在 TMDB 不存在」和「TMDB/代理不可用」：
+// 404 说明请求是通的，不能计入连续失败，否则一批坏 ID 会误触发熔断。
+func (s *Scraper) noteTMDBError(err error) {
+	var nf *tmdb.NotFoundError
+	if errors.As(err, &nf) {
+		s.noteSuccess()
+		return
+	}
+	s.noteFailure(err)
+}
+
+// abortErr 返回熔断原因；没有熔断时返回 nil。
+func (s *Scraper) abortErr() error {
+	if !s.aborted.Load() {
+		return nil
+	}
+	s.mu.Lock()
+	msg := s.lastError
+	s.mu.Unlock()
+	if msg == "" {
+		msg = "TMDB 连续失败，本轮提前中止"
+	}
+	return errors.New(msg)
 }
 
 func (s *Scraper) noteSuccess() {
@@ -892,9 +921,9 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 		go func() {
 			defer wg.Done()
 			for j := range ch {
-				if ctx.Err() != nil {
-					// 预算已用完，剩下的条目这次不处理，也不推进进度，
-					// 面板显示的 processed/total 才是真实的完成量。
+				if ctx.Err() != nil || s.aborted.Load() {
+					// 预算用完或连续失败熔断：剩下的条目这次不处理，
+					// 也不推进进度，面板显示的 processed/total 才是真实的完成量。
 					continue
 				}
 				var err error
@@ -944,7 +973,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 		}()
 	}
 	for _, j := range jobs {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.aborted.Load() {
 			break
 		}
 		ch <- j
@@ -956,31 +985,49 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 		s.markPartial(count)
 		return count, nil
 	}
+	if err := s.abortErr(); err != nil {
+		return count, err
+	}
 
 	count += s.backfillEpisodes(ctx, unscrapedEpisodes)
 	if ctx.Err() != nil {
 		s.markPartial(count)
 		return count, nil
 	}
+	if err := s.abortErr(); err != nil {
+		return count, err
+	}
 	count += s.backfillRuntime(ctx, missingMovies, missingSeasons)
 	if ctx.Err() != nil {
 		s.markPartial(count)
 		return count, nil
+	}
+	if err := s.abortErr(); err != nil {
+		return count, err
 	}
 	count += s.backfillGenres(ctx, missingGenresMovies, missingGenresSeries)
 	if ctx.Err() != nil {
 		s.markPartial(count)
 		return count, nil
 	}
+	if err := s.abortErr(); err != nil {
+		return count, err
+	}
 	count += s.backfillStills(ctx, missingStills)
 	if ctx.Err() != nil {
 		s.markPartial(count)
 		return count, nil
 	}
+	if err := s.abortErr(); err != nil {
+		return count, err
+	}
 	count += s.backfillRatings(ctx, missingRatingsMovies, missingRatingsSeries)
 	if ctx.Err() != nil {
 		s.markPartial(count)
 		return count, nil
+	}
+	if err := s.abortErr(); err != nil {
+		return count, err
 	}
 	if n, err := s.db.PropagateSeriesRatings(); err != nil {
 		s.log.Warn("propagate series ratings failed", "err", err)
@@ -994,7 +1041,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 func (s *Scraper) backfillEpisodes(ctx context.Context, groups []store.SeasonEpisodes) int {
 	count := 0
 	for _, g := range groups {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
 		it := &store.Item{
@@ -1016,8 +1063,10 @@ func (s *Scraper) backfillEpisodes(ctx context.Context, groups []store.SeasonEpi
 			} else {
 				s.log.Warn("backfill episodes failed",
 					"season", g.SeasonID, "episodes", len(g.EpisodeIDs), "err", err)
+				s.noteFailure(err)
 			}
 		} else {
+			s.noteSuccess()
 			count += len(g.EpisodeIDs)
 		}
 		for range g.EpisodeIDs {
@@ -1032,36 +1081,44 @@ func (s *Scraper) backfillEpisodes(ctx context.Context, groups []store.SeasonEpi
 func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.Item) int {
 	count := 0
 	for _, it := range movies {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
 		m, err := s.client.Movie(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("rating movie failed", "item", it.ID, "err", err)
+			s.noteTMDBError(err)
 		} else if rating := m.Certification(); rating != "" {
+			s.noteSuccess()
 			if err := s.db.UpdateItemRating(it.ID, rating); err != nil {
 				s.log.Warn("update movie rating failed", "item", it.ID, "err", err)
 			} else {
 				count++
 			}
+		} else {
+			s.noteSuccess()
 		}
 		s.advance()
 		s.pace()
 	}
 
 	for _, it := range series {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
 		tv, err := s.client.TVShow(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("rating series failed", "item", it.ID, "err", err)
+			s.noteTMDBError(err)
 		} else if rating := tv.ContentRating(); rating != "" {
+			s.noteSuccess()
 			if err := s.db.UpdateItemRating(it.ID, rating); err != nil {
 				s.log.Warn("update series rating failed", "item", it.ID, "err", err)
 			} else {
 				count++
 			}
+		} else {
+			s.noteSuccess()
 		}
 		s.advance()
 		s.pace()
@@ -1336,18 +1393,22 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 	count := 0
 
 	for _, it := range movies {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
 		m, err := s.client.Movie(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("runtime movie failed", "item", it.ID, "err", err)
+			s.noteTMDBError(err)
 		} else if ticks := minutesToTicks(m.Runtime); ticks > 0 {
+			s.noteSuccess()
 			if err := s.db.UpdateItemRuntime(it.ID, ticks); err != nil {
 				s.log.Warn("update movie runtime failed", "item", it.ID, "err", err)
 			} else {
 				count++
 			}
+		} else {
+			s.noteSuccess()
 		}
 		s.advance()
 		s.pace()
@@ -1355,7 +1416,7 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 
 	tvRuntime := map[string]int{}
 	for _, ss := range seasons {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
 		fallback, ok := tvRuntime[ss.TmdbID]
@@ -1370,10 +1431,12 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 		sd, err := s.client.SeasonDetail(ctx, ss.TmdbID, ss.Season)
 		if err != nil {
 			s.log.Warn("runtime season failed", "series", ss.SeriesID, "season", ss.Season, "err", err)
+			s.noteTMDBError(err)
 			s.advance()
 			s.pace()
 			continue
 		}
+		s.noteSuccess()
 		for _, ep := range sd.Episodes {
 			runtime := ep.Runtime
 			if runtime <= 0 {

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -586,7 +587,9 @@ func (c *Client) getLang(ctx context.Context, path string, params url.Values, ou
 
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return err
+			// url.Error 会带完整请求 URL，里面有 api_key；错误会被日志和面板
+			// 导出，必须先脱敏再返回。
+			return redactAPIKey(err)
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		_ = resp.Body.Close()
@@ -617,6 +620,21 @@ type NotFoundError struct {
 }
 
 func (e *NotFoundError) Error() string { return "tmdb " + e.Status + ": " + e.Body }
+
+var apiKeyPattern = regexp.MustCompile(`api_key=[^&\s"]+`)
+
+// redactAPIKey 把网络错误里的 api_key 参数替换掉。Go 的 url.Error 会带
+// 完整请求 URL，直接写日志会把 TMDB Key 暴露到 docker logs 和面板导出。
+func redactAPIKey(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "api_key=") {
+		return err
+	}
+	return errors.New(apiKeyPattern.ReplaceAllString(msg, "api_key=***"))
+}
 
 func firstN(s string, n int) string {
 	if len(s) <= n {

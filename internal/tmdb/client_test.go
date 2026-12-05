@@ -2,9 +2,11 @@ package tmdb
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -204,5 +206,18 @@ func TestSearch(t *testing.T) {
 	}
 	if got := c.ImageURL("/p.jpg", "w185"); got != srv.URL+"/w185/p.jpg" {
 		t.Fatalf("image url = %q", got)
+	}
+}
+
+func TestRedactAPIKey(t *testing.T) {
+	err := redactAPIKey(errors.New(`Get "https://api.themoviedb.org/3/movie/1?api_key=secret-key&language=zh-CN": Proxy Authentication Required`))
+	if strings.Contains(err.Error(), "secret-key") {
+		t.Fatalf("api key leaked: %s", err)
+	}
+	if !strings.Contains(err.Error(), "api_key=***") {
+		t.Fatalf("api key not redacted: %s", err)
+	}
+	if redactAPIKey(nil) != nil {
+		t.Fatal("nil should stay nil")
 	}
 }

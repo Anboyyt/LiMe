@@ -417,7 +417,7 @@ func TestConvertAttachedPicture(t *testing.T) {
 }
 
 // 一次入库超过上限时整批跳过即时探测，片源保持 none，交给夜间探测。
-func TestWarmIngestedItemsSkipsLargeBatch(t *testing.T) {
+func TestWarmIngestedItemsChunksLargeBatch(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "lime.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -450,11 +450,12 @@ func TestWarmIngestedItemsSkipsLargeBatch(t *testing.T) {
 		inflight:  make(map[string]chan struct{}),
 		ingestMax: 1,
 	}
-	if n := p.WarmIngestedItems([]string{"m1", "m2"}); n != 0 {
-		t.Fatalf("large batch queued = %d, want 0", n)
+	// 超过 limit 时先排第一批，剩下的由后台按批补队；不能整批丢掉。
+	if n := p.WarmIngestedItems([]string{"m1", "m2"}); n != 1 {
+		t.Fatalf("large batch queued = %d, want 1", n)
 	}
-	if len(p.queue) != 0 {
-		t.Fatalf("queue length = %d, want 0", len(p.queue))
+	if len(p.queue) != 1 {
+		t.Fatalf("queue length = %d, want 1", len(p.queue))
 	}
 }
 

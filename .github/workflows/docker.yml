@@ -1,5 +1,9 @@
 name: docker
 
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
@@ -26,7 +30,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: true
 
       - name: go vet
@@ -97,21 +101,63 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
 
-          # 上一个 tag 到本次 tag 的提交，去掉 docs/ci/chore 这类噪音
+          # 上一个 tag 到本次 tag 的完整提交（标题 + 正文），去掉 docs/ci/chore
           PREV=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
           if [ -n "$PREV" ]; then
-            CHANGES=$(git log --no-merges --pretty=format:'• %s' "${PREV}..${TAG}" \
-              | grep -vE '^• (docs|ci|chore)(\(|:| )' | head -12 || true)
+            git log --no-merges --pretty=format:'%H%x1f%s%x1f%b%x1e' "${PREV}..${TAG}" > /tmp/commits.raw
           else
-            CHANGES=$(git log --no-merges --pretty=format:'• %s' -n 10 "$TAG" || true)
+            git log --no-merges --pretty=format:'%H%x1f%s%x1f%b%x1e' -n 30 "$TAG" > /tmp/commits.raw
           fi
-          [ -z "$CHANGES" ] && CHANGES="• 无功能变更（仅文档 / CI）"
-          # 去掉 feat:/fix: 这类前缀，再按 parse_mode=HTML 转义
-          CHANGES=$(printf '%s' "$CHANGES" \
-            | sed -E 's/^• (feat|fix|perf|refactor)(\([^)]*\))?: /• /' \
-            | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
 
-          MSG=$(printf '<b>LiMe %s 已发布</b>\n\n<b>本次更新</b>\n%s\n\n镜像：<code>lixxh/lime:%s</code> / <code>latest</code>\n平台：linux/amd64 · linux/arm64\n升级：<code>docker compose pull && docker compose up -d</code>\n\n%s' "$TAG" "$CHANGES" "$VER" "https://github.com/${GITHUB_REPOSITORY}")
+          # 把每条提交格式化成「标题 + 正文要点」，控制长度，避免 TG 4096 上限。
+          python3 - <<'PY' > /tmp/changes.txt
+          import html, re
+          raw = open('/tmp/commits.raw', encoding='utf-8', errors='replace').read()
+          items = []
+          for rec in raw.split('\x1e'):
+              rec = rec.strip('\n')
+              if not rec:
+                  continue
+              parts = rec.split('\x1f', 2)
+              if len(parts) < 2:
+                  continue
+              subj = parts[1].strip()
+              body = parts[2] if len(parts) > 2 else ''
+              if re.match(r'^(docs|ci|chore)(\(|:| )', subj):
+                  continue
+              subj = re.sub(r'^(feat|fix|perf|refactor|style|test)(\([^)]*\))?:\s*', '', subj)
+              details = []
+              for line in body.splitlines():
+                  line = line.strip()
+                  if not line or line.startswith(('Co-Authored-By:', 'Signed-off-by:')):
+                      continue
+                  line = re.sub(r'^[-*]\s+', '', line)
+                  if len(line) > 180:
+                      line = line[:177] + '…'
+                  details.append(line)
+              items.append((subj, details[:6]))
+
+          lines = []
+          truncated = False
+          for subj, details in items[:30]:
+              block = ['• <b>%s</b>' % html.escape(subj, quote=False)]
+              block += ['   – %s' % html.escape(d, quote=False) for d in details]
+              if len('\n'.join(lines + block)) > 3000:
+                  truncated = True
+                  break
+              lines += block
+          if truncated:
+              lines.append('…')
+          if not lines:
+              lines = ['• 无功能变更（仅文档 / CI）']
+          print('\n'.join(lines))
+          open('/tmp/count.txt', 'w').write(str(len(items)))
+          PY
+          CHANGES=$(cat /tmp/changes.txt)
+          COUNT=$(cat /tmp/count.txt)
+          [ -z "$COUNT" ] && COUNT=0
+
+          MSG=$(printf '<b>LiMe %s 已发布</b>\n\n<b>本次更新 · %s 个提交</b>\n%s\n\n<b>镜像</b>\n<code>lixxh/lime:%s</code> · <code>latest</code>\n平台：linux/amd64 · linux/arm64\n\n<b>升级</b>\n<code>docker compose pull && docker compose up -d</code>\n\n<a href="https://github.com/%s/releases/tag/%s">GitHub Release</a>' "$TAG" "$COUNT" "$CHANGES" "$VER" "${GITHUB_REPOSITORY}" "$TAG")
           resp=$(curl -sS --retry 3 --retry-delay 5 \
             -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TG_CHAT}" \

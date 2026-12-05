@@ -746,11 +746,53 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 		p.log.Warn("ingest source query failed", "items", len(itemIDs), "err", err)
 		return 0
 	}
-	if limit := p.ingestLimit(); limit > 0 && len(srcs) > limit {
-		p.log.Warn("instant probe skipped: batch too large",
-			"items", len(itemIDs), "sources", len(srcs), "max", limit)
-		return 0
+	limit := p.ingestLimit()
+	if limit <= 0 || len(srcs) <= limit {
+		queued, chans := p.queueIngestedSources(srcs)
+		if queued > 0 {
+			p.log.Info("instant probe queued", "items", len(itemIDs), "sources", len(srcs), "queued", queued)
+		}
+		// 章节扫描完成后如果一条片段都没有，再用音频指纹补这一季。
+		if len(chans) > 0 && p.segmentsOn.Load() {
+			go p.fingerprintIngested(itemIDs, chans)
+		}
+		return queued
 	}
+
+	// 大批量入库不能一次性把队列打满，也不能整批丢掉：先排 limit 条，
+	// 剩下的每 10 秒补一批，既保留即时探测，又不会和播放抢带宽。
+	first := srcs[:limit]
+	rest := srcs[limit:]
+	queued, chans := p.queueIngestedSources(first)
+	p.log.Info("instant probe chunked",
+		"items", len(itemIDs), "sources", len(srcs), "first", len(first), "remaining", len(rest))
+	go func() {
+		all := chans
+		for len(rest) > 0 {
+			time.Sleep(10 * time.Second)
+			if !p.enabled || p.paused.Load() {
+				break
+			}
+			n := limit
+			if n > len(rest) {
+				n = len(rest)
+			}
+			q, cs := p.queueIngestedSources(rest[:n])
+			all = append(all, cs...)
+			if q > 0 {
+				p.log.Debug("instant probe chunk queued", "queued", q, "remaining", len(rest)-n)
+			}
+			rest = rest[n:]
+		}
+		if len(all) > 0 && p.segmentsOn.Load() && !p.paused.Load() {
+			p.fingerprintIngested(itemIDs, all)
+		}
+	}()
+	return queued
+}
+
+// queueIngestedSources 把片源排进即时探测队列，返回成功入队数和完成信号。
+func (p *Prober) queueIngestedSources(srcs []*store.MediaSource) (int, []<-chan struct{}) {
 	queued := 0
 	chans := make([]<-chan struct{}, 0, len(srcs))
 	for _, s := range srcs {
@@ -765,14 +807,7 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 			chans = append(chans, ch)
 		}
 	}
-	if queued > 0 {
-		p.log.Info("instant probe queued", "items", len(itemIDs), "sources", len(srcs), "queued", queued)
-	}
-	// 章节扫描完成后如果一条片段都没有，再用音频指纹补这一季。
-	if len(chans) > 0 && p.segmentsOn.Load() {
-		go p.fingerprintIngested(itemIDs, chans)
-	}
-	return queued
+	return queued, chans
 }
 
 // fingerprintIngested 等探测跑完后，只对「章节扫描成功但没有片段」的

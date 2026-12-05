@@ -1,5 +1,5 @@
 # ---- build ----
-FROM golang:1.24-alpine AS build
+FROM golang:1.26-alpine AS build
 
 # 默认走国内源（NAS 直连 proxy.golang.org 会超时）。
 # GitHub Actions 等海外环境可传 build-arg GOPROXY=https://proxy.golang.org,direct
