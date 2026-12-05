@@ -3,6 +3,8 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const view = $('#view');
+  const boot = $('#boot');
+  const hideBoot = () => { if (boot) boot.remove(); };
 
   const state = {
     token: localStorage.getItem('lime.app.token') || '',
@@ -82,8 +84,10 @@
     const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
     if (state.token) headers['X-Emby-Token'] = state.token;
     setPending(1);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
     try {
-      const res = await fetch(path, { ...opts, headers });
+      const res = await fetch(path, { ...opts, headers, signal: ctrl.signal });
       if (res.status === 401) {
         logout();
         throw new Error('登录已失效');
@@ -95,13 +99,18 @@
       if (res.status === 204) return null;
       const ct = res.headers.get('content-type') || '';
       return ct.includes('json') ? res.json() : res.text();
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('请求超时，请检查网络');
+      throw e;
     } finally {
+      clearTimeout(timer);
       setPending(-1);
     }
   }
 
   // ---------- 登录 ----------
   function showLogin() {
+    hideBoot();
     $('#app').classList.add('hidden');
     $('#login').classList.remove('hidden');
     $('#luser').focus();
@@ -151,6 +160,7 @@
   async function enterApp() {
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
+    hideBoot();
     state.user = await api('/Users/Me');
     localStorage.setItem('lime.app.user', JSON.stringify(state.user));
     $('#userName').textContent = state.user.Name;
@@ -225,8 +235,10 @@
     const playable = it.Type === 'Movie' || it.Type === 'Episode';
     const hint = playable ? '<div class="play-hint"><span>▶</span></div>' : '';
     if (url) {
-      return `<div class="poster"><img class="poster-img" loading="lazy" src="${esc(url)}" alt=""
-        onload="this.classList.add('loaded')">${hint}</div>`;
+      const fallback = esc((it.Name || '?').slice(0, 1));
+      return `<div class="poster" data-fallback="${fallback}"><img class="poster-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
+        onload="this.classList.add('loaded')"
+        onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">${hint}</div>`;
     }
     return `<div class="poster"><div class="placeholder">${esc((it.Name || '?').slice(0, 1))}</div>${hint}</div>`;
   }
@@ -293,6 +305,10 @@
 
   async function route() {
     const seq = ++routeSeq;
+    if (homeObserver) {
+      homeObserver.disconnect();
+      homeObserver = null;
+    }
     document.querySelectorAll('.identify-overlay').forEach((el) => el.remove());
     renderNav();
 
@@ -327,13 +343,25 @@
   }
 
   // ---------- 首页 ----------
+  const HOME_RAIL_BATCH = 6;
+  let homeRailCursor = 0;
+  let homeRailSeq = -1;
+  let homeRailLoading = false;
+  let homeObserver = null;
+
   async function renderHome(seq) {
+    if (homeObserver) {
+      homeObserver.disconnect();
+      homeObserver = null;
+    }
     const uid = state.user.Id;
     if (!state.views.length) await loadViews();
     if (seq !== undefined && seq !== routeSeq) return;
 
-    // 每个媒体库各拉一屏最新入库；某个库失败不影响整页。
-    const libRequests = state.views.map((v) =>
+    // 首页先只拉前 6 个库的最新入库，其余滚到底部再加载，
+    // 避免 16 个库一次发 16 个 /Items/Latest 请求。
+    const initialViews = state.views.slice(0, HOME_RAIL_BATCH);
+    const libRequests = initialViews.map((v) =>
       api(`/Items/Latest?ParentId=${encodeURIComponent(v.Id)}&Limit=12`).catch(() => ({ Items: [] })));
     const [hero, resume, latest, ...libLatest] = await Promise.all([
       api('/web/api/featured?limit=8').catch(() => ({ Items: [] })),
@@ -380,7 +408,7 @@
 
     // 每个媒体库单独一行「最新入库」。Jellyfin 的 /Items/Latest 返回的是
     // 数组本身（不是 {Items:[]}），两种形态都兼容一下。
-    state.views.forEach((v, i) => {
+    initialViews.forEach((v, i) => {
       const res = libLatest[i];
       const items = Array.isArray(res) ? res : (res && res.Items) || [];
       if (!items.length) return;
@@ -389,6 +417,13 @@
       });
     });
 
+    homeRailCursor = initialViews.length;
+    homeRailSeq = seq === undefined ? routeSeq : seq;
+    if (state.views.length > homeRailCursor) {
+      html += `<div class="home-rails-more" id="homeRailMore" style="text-align:center;margin:20px 0 8px">
+        <button class="btn" id="homeRailMoreBtn">加载更多媒体库</button></div>`;
+    }
+
     if (!html) html = '<div class="empty">媒体库还是空的</div>';
     if (seq !== undefined && seq !== routeSeq) return;
     view.innerHTML = html;
@@ -396,7 +431,64 @@
       b.onclick = () => playById(b.dataset.heroPlay);
     });
     view.querySelectorAll('.rail-wrap').forEach(wireRail);
+    setupHomeMore(homeRailSeq);
     window.scrollTo({ top: 0 });
+  }
+
+  // 滚到首页底部再加载下一批媒体库的最新入库。
+  function setupHomeMore(seq) {
+    if (homeObserver) {
+      homeObserver.disconnect();
+      homeObserver = null;
+    }
+    const more = $('#homeRailMore');
+    if (!more) return;
+    const btn = $('#homeRailMoreBtn');
+    if (btn) btn.onclick = () => loadMoreHomeRails(seq);
+    if (!('IntersectionObserver' in window)) return;
+    homeObserver = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      if (homeObserver) {
+        homeObserver.disconnect();
+        homeObserver = null;
+      }
+      loadMoreHomeRails(seq);
+    }, { rootMargin: '600px' });
+    homeObserver.observe(more);
+  }
+
+  async function loadMoreHomeRails(seq) {
+    if (homeRailLoading || seq !== routeSeq || seq !== homeRailSeq) return;
+    const batch = state.views.slice(homeRailCursor, homeRailCursor + HOME_RAIL_BATCH);
+    if (!batch.length) return;
+    homeRailLoading = true;
+    try {
+      const results = await Promise.all(batch.map((v) =>
+        api(`/Items/Latest?ParentId=${encodeURIComponent(v.Id)}&Limit=12`).catch(() => ({ Items: [] }))));
+      if (seq !== routeSeq || seq !== homeRailSeq) return;
+      let html = '';
+      batch.forEach((v, i) => {
+        const res = results[i];
+        const items = Array.isArray(res) ? res : (res && res.Items) || [];
+        if (!items.length) return;
+        html += rail(`${v.Name} · 最新`, items, card, {
+          href: `#/library/${encodeURIComponent(v.Id)}`,
+        });
+      });
+      const more = $('#homeRailMore');
+      if (html && more) {
+        more.insertAdjacentHTML('beforebegin', html);
+        view.querySelectorAll('.rail-wrap').forEach(wireRail);
+      }
+      homeRailCursor += batch.length;
+      if (homeRailCursor >= state.views.length) {
+        if (more) more.remove();
+      } else {
+        setupHomeMore(seq);
+      }
+    } finally {
+      homeRailLoading = false;
+    }
   }
 
   function rail(title, items, cardFn = card, opts = {}) {
@@ -415,6 +507,8 @@
 
   // 横向列表的左右按钮：滚到边界时禁用对应方向。
   function wireRail(wrap) {
+    if (wrap.dataset.wired) return;
+    wrap.dataset.wired = '1';
     const scroller = wrap.querySelector('.rail-scroll');
     const prev = wrap.querySelector('.rail-arrow.prev');
     const next = wrap.querySelector('.rail-arrow.next');
@@ -442,13 +536,15 @@
 
   function libraryTile(v) {
     const url = libraryCoverUrl(v);
+    const fallback = esc((v.Name || '?').slice(0, 1));
     const cover = url
-      ? `<img class="library-cover-img" loading="lazy" src="${esc(url)}" alt=""
-           onload="this.classList.add('loaded')">`
-      : `<div class="library-cover-fallback">${esc((v.Name || '?').slice(0, 1))}</div>`;
+      ? `<img class="library-cover-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
+           onload="this.classList.add('loaded')"
+           onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">`
+      : `<div class="library-cover-fallback">${fallback}</div>`;
     const kind = v.CollectionType === 'tvshows' ? '剧集' : v.CollectionType === 'movies' ? '电影' : '';
     return `<a class="library-tile" href="#/library/${encodeURIComponent(v.Id)}">
-      <div class="library-cover">${cover}${kind ? `<span class="library-kind">${kind}</span>` : ''}</div>
+      <div class="library-cover" data-fallback="${fallback}">${cover}${kind ? `<span class="library-kind">${kind}</span>` : ''}</div>
       <div class="library-name">${esc(v.Name)}</div>
     </a>`;
   }
@@ -508,18 +604,13 @@
     window.scrollTo({ top: 0 });
   }
 
-  function paintGrid() {
+  function updateListFooter() {
     const list = state.list;
-    const grid = $('#grid');
-    if (!list || !grid) return;
-    grid.innerHTML = list.items.length
-      ? list.items.map(card).join('')
-      : '<div class="empty" style="grid-column:1/-1">没有条目</div>';
     const meta = $('#listMeta');
-    if (meta) meta.textContent = `共 ${list.total} 条，已加载 ${list.items.length} 条`;
+    if (meta && list) meta.textContent = `共 ${list.total} 条，已加载 ${list.items.length} 条`;
     const more = $('#moreWrap');
     if (more) {
-      if (list.items.length < list.total) {
+      if (list && list.items.length < list.total) {
         more.innerHTML = '<button class="btn" id="loadMore">加载更多</button>';
         $('#loadMore').onclick = loadMore;
       } else {
@@ -528,9 +619,20 @@
     }
   }
 
+  function paintGrid() {
+    const list = state.list;
+    const grid = $('#grid');
+    if (!list || !grid) return;
+    grid.innerHTML = list.items.length
+      ? list.items.map(card).join('')
+      : '<div class="empty" style="grid-column:1/-1">没有条目</div>';
+    updateListFooter();
+  }
+
   async function loadMore() {
     const list = state.list;
     if (!list) return;
+    const before = list.items.length;
     const data = await api('/Items?' + new URLSearchParams({
       ParentId: list.id,
       Recursive: 'true',
@@ -538,11 +640,15 @@
       SortBy: list.sort,
       SortOrder: list.order || sortOrder(list.sort),
       Limit: '60',
-      StartIndex: String(list.items.length),
+      StartIndex: String(before),
     }));
-    list.items.push(...(data.Items || []));
+    const newItems = data.Items || [];
+    list.items.push(...newItems);
     list.total = data.TotalRecordCount || list.total;
-    paintGrid();
+    // 只追加新卡片，避免整块网格重绘导致图片闪烁和滚动跳动。
+    const grid = $('#grid');
+    if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+    updateListFooter();
   }
 
   // ---------- 搜索 ----------
@@ -651,10 +757,12 @@
     if (f.genre) params.set('Genres', f.genre);
     if (f.year) params.set('Years', f.year);
     const data = await api('/Items?' + params);
-    s.items.push(...(data.Items || []));
+    const newItems = data.Items || [];
+    s.items.push(...newItems);
     s.total = data.TotalRecordCount || s.total;
+    // 只追加新卡片，避免整块搜索结果重绘。
     const grid = $('#searchGrid');
-    if (grid) grid.innerHTML = s.items.map(card).join('');
+    if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
     paintSearchMore();
   }
 
@@ -1117,6 +1225,7 @@
     $('#playerTitle').textContent = it.Name;
     $('#playerHint').textContent = '浏览器直接播放，失败请用官方客户端';
     player.classList.remove('hidden');
+    $('#playerClose').focus();
     video.src = url;
     const rate = savedPlaybackRate();
     video.playbackRate = rate;

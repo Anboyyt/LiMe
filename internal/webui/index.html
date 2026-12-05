@@ -3,11 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070c09">
+  <meta name="color-scheme" content="dark light">
   <title>LiMe · 运维面板</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('lime.theme');
+        if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="icon" href="/Branding/brand-icon.png">
   <link rel="stylesheet" href="style.css?v=39">
 </head>
 <body>
+  <div id="boot" class="boot"><div class="boot-spinner"></div><span>LiMe</span></div>
+
   <!-- 登录 -->
   <div id="login" class="login hidden">
     <form class="login-card" id="loginForm">
@@ -63,7 +76,7 @@
   </div>
 
   <!-- 文件夹选择弹窗 -->
-  <div id="dirModal" class="modal hidden">
+  <div id="dirModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="选择文件夹">
     <div class="modal-card dir-modal-card">
       <h3>选择文件夹</h3>
       <select id="dirRoots" style="width:100%;margin-bottom:8px"></select>
@@ -174,7 +187,7 @@
     </form>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script src="app.js?v=63"></script>
 </body>
 </html>

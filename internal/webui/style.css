@@ -1585,3 +1585,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   margin: 10px 0;
 }
 .login-list .device-row { align-items: flex-start; }
+
+/* 启动占位：两套界面都用，避免 JS 加载前一片空白。 */
+.boot{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--bg,#070c09);color:var(--text,#d7e3da);font:600 13px/1 var(--font,system-ui,sans-serif);letter-spacing:.12em}
+.boot-spinner{width:18px;height:18px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:boot-spin .8s linear infinite}
+@keyframes boot-spin{to{transform:rotate(360deg)}}

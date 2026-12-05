@@ -6,10 +6,20 @@
   <meta name="theme-color" content="#070c09">
   <meta name="color-scheme" content="dark light">
   <title>LiMe</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('lime.theme');
+        if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="icon" href="/Branding/brand-icon.png">
   <link rel="stylesheet" href="/app/app.css?v=11">
 </head>
 <body>
+  <div id="boot" class="boot"><div class="boot-spinner"></div><span>LiMe</span></div>
   <div id="loadingBar" class="loading-bar"></div>
 
   <!-- 登录 -->
@@ -62,7 +72,7 @@
   </div>
 
   <!-- 播放器 -->
-  <div id="player" class="player hidden">
+  <div id="player" class="player hidden" role="dialog" aria-modal="true" aria-label="播放器">
     <div class="player-box">
       <div class="player-head">
         <span id="playerTitle"></span>
@@ -94,7 +104,7 @@
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script src="/app/app.js?v=10"></script>
 </body>
 </html>

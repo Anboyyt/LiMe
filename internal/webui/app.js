@@ -2,6 +2,9 @@
   'use strict';
 
   const $ = (sel, root = document) => root.querySelector(sel);
+  let routeSeq = 0;
+  const boot = $('#boot');
+  const hideBoot = () => { if (boot) boot.remove(); };
   const state = {
     token: localStorage.getItem('lime.token') || '',
     user: JSON.parse(localStorage.getItem('lime.user') || 'null'),
@@ -118,9 +121,26 @@
 
   // ---------- API ----------
   async function api(path, opts = {}) {
+    const seq = routeSeq;
     const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
     if (state.token) headers['X-Emby-Token'] = state.token;
-    const res = await fetch(path, { ...opts, headers });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let res;
+    try {
+      res = await fetch(path, { ...opts, headers, signal: ctrl.signal });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('请求超时，请检查网络');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+    // 页面已经切走：慢请求的结果不能再覆盖当前页面。
+    if (seq !== routeSeq) {
+      const e = new Error('请求已取消');
+      e.stale = true;
+      throw e;
+    }
     if (res.status === 401) {
       logout();
       throw new Error('登录已失效，请重新登录');
@@ -156,6 +176,7 @@
   function showLogin() {
     // 登录成功时卡片带着 leaving（opacity:0 的退场动画）被隐藏了，
     // 退出登录时去掉这些状态类，否则重新显示出来是一块空白。
+    hideBoot();
     const card = $('#loginForm');
     if (card) card.classList.remove('leaving', 'authing', 'shake');
     $('#app').classList.add('hidden');
@@ -237,6 +258,7 @@
     }
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
+    hideBoot();
     state.user = me;
     localStorage.setItem('lime.user', JSON.stringify(me));
     $('#userName').textContent = me.Name;
@@ -250,19 +272,29 @@
   }
 
   const STATS_TTL = 15000;
+  let statsPromise = null;
 
   // 概览、媒体库、系统页都会用到统计。统计要扫全库，跨页面来回切时
   // 没必要每次都重算：15 秒内复用，库有增删改时强制刷新。
+  // 并发调用共享同一个 in-flight 请求，避免概览页路由和 renderOverview
+  // 各发一次 /web/api/stats。
   async function ensureStats(force = false) {
     if (!force && state.stats && state.statsAt && Date.now() - state.statsAt < STATS_TTL) {
       renderAlerts(state.stats);
       return state.stats;
     }
-    state.stats = await api('/web/api/stats');
-    state.statsAt = Date.now();
-    renderSideFoot();
-    renderAlerts(state.stats);
-    return state.stats;
+    if (!force && statsPromise) return statsPromise;
+    statsPromise = (async () => {
+      const data = await api('/web/api/stats');
+      state.stats = data;
+      state.statsAt = Date.now();
+      renderSideFoot();
+      renderAlerts(data);
+      return data;
+    })().finally(() => {
+      statsPromise = null;
+    });
+    return statsPromise;
   }
 
   // ---------- 说明文字折叠 ----------
@@ -402,6 +434,7 @@
 
   // ---------- 路由 ----------
   async function route() {
+    routeSeq++;
     markActiveNav();
     watchHints();
     // 顶栏告警在所有页面都要刷新；有缓存时不会多发请求。
@@ -426,7 +459,11 @@
         default: await renderOverview();
       }
     } catch (e) {
-      $('#view').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+      if (e && e.stale) return;
+      $('#view').innerHTML = `<div class="empty">加载失败：${esc(e.message)}<br><br>
+        <button class="primary" id="routeRetry">重试</button></div>`;
+      const btn = $('#routeRetry');
+      if (btn) btn.onclick = () => route();
     }
   }
 
@@ -765,6 +802,7 @@
     const fastRunning = scan.Running || sc.Running;
     if (fastRunning || (taskAct && taskAct.Running > 0)) {
       setTimeout(() => {
+        if (document.hidden) return;
         if ((location.hash || '#/overview') === '#/overview') route();
       }, fastRunning ? 3000 : 8000);
     }
@@ -785,12 +823,14 @@
 
   async function renderLibraries() {
     $('#crumb').textContent = '媒体库管理';
-    const libs = await api('/web/api/libraries');
-    state.libCache = libs || [];
     const admin = isAdmin();
-    const covers = admin ? await api('/web/api/library-covers').catch(() => null) : null;
-    // 容器里挂载进来的文件夹，直接列成下拉选项，避免每次手输路径。
-    const roots = admin ? await api('/web/api/library-roots').catch(() => []) : [];
+    // 三个接口互不依赖，并行拉取；公网访问时少两次串行往返。
+    const [libs, covers, roots] = await Promise.all([
+      api('/web/api/libraries'),
+      admin ? api('/web/api/library-covers').catch(() => null) : Promise.resolve(null),
+      admin ? api('/web/api/library-roots').catch(() => []) : Promise.resolve([]),
+    ]);
+    state.libCache = libs || [];
     state.libRoots = (roots || []).filter((r) => r && r.Path);
     const edit = state.libEdit
       ? ((libs || []).find((l) => l.ID === state.libEdit.ID) || state.libEdit)
@@ -876,7 +916,8 @@
         <div class="cover-grid">
           ${(covers.Libraries || []).map((l) => `
             <figure class="cover-tile">
-              <img loading="lazy" alt="${esc(l.Name)}" src="/Items/${encodeURIComponent(l.ID)}/Images/Primary?tag=${encodeURIComponent(l.Tag || covers.Style)}&v=${encodeURIComponent(covers.Style)}&still=1&maxWidth=480">
+              <img loading="lazy" alt="${esc(l.Name)}" src="/Items/${encodeURIComponent(l.ID)}/Images/Primary?tag=${encodeURIComponent(l.Tag || covers.Style)}&v=${encodeURIComponent(covers.Style)}&still=1&maxWidth=480"
+                decoding="async" onerror="this.style.display='none'">
               <figcaption><span>${esc(l.Name)}</span><em>${l.Custom ? '自定义' : (COVER_STYLE_LABEL[covers.Style] || '')}</em></figcaption>
             </figure>`).join('') || '<p class="muted">还没有媒体库</p>'}
         </div>
@@ -957,6 +998,8 @@
     dirState = { path: start || '', dirs: [] };
     $('#dirModal').classList.remove('hidden');
     await loadDirPicker();
+    const focusEl = $('#dirPick') || $('#dirManual');
+    if (focusEl) focusEl.focus();
   }
 
   async function loadDirPicker() {
@@ -1151,7 +1194,8 @@
     const poster = !showPoster ? ''
       : tag
         ? `<img class="poster" loading="lazy" alt=""
-             src="/Items/${esc(it.Id)}/Images/Primary?tag=${esc(tag)}&maxWidth=400">`
+             src="/Items/${esc(it.Id)}/Images/Primary?tag=${esc(tag)}&maxWidth=400"
+             decoding="async" onerror="this.style.display='none'">`
         : `<div class="poster placeholder">${esc((it.Name || '?').slice(0, 1))}</div>`;
 
     const canPlay = it.Type === 'Movie' || it.Type === 'Episode';
@@ -1219,7 +1263,8 @@
 
     const posterTag = it.ImageTags && it.ImageTags.Primary;
     const posterHTML = posterTag
-      ? `<img class="detail-poster" alt="" src="/Items/${esc(it.Id)}/Images/Primary?tag=${esc(posterTag)}&maxWidth=700">`
+      ? `<img class="detail-poster" alt="" src="/Items/${esc(it.Id)}/Images/Primary?tag=${esc(posterTag)}&maxWidth=700"
+        decoding="async" onerror="this.style.display='none'">`
       : '';
     const logoTag = it.ImageTags && it.ImageTags.Logo;
     const logoHTML = logoTag
@@ -3471,6 +3516,15 @@
   });
   $('#themeBtn').addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const dir = $('#dirModal');
+    if (dir && !dir.classList.contains('hidden')) {
+      dir.classList.add('hidden');
+      return;
+    }
+    if (pwTarget) closePwModal();
   });
   $('#logout').addEventListener('click', logout);
   $('#pwForm').addEventListener('submit', submitPwModal);
