@@ -270,6 +270,7 @@ func (h *Handler) chaptersForItem(it *store.Item) []dto.ChapterInfoDto {
 	if err != nil {
 		return nil
 	}
+	segs = applySegmentRule(it.ID, segs, h.segmentRule(it.LibraryID), it.RunTimeTicks)
 	return segmentsToChapters(segs)
 }
 
@@ -451,9 +452,13 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	}
 
 	ids := make([]string, 0, len(items))
+	libByID := make(map[string]string, len(items))
+	runtimeByID := make(map[string]int64, len(items))
 	var seriesIDs, seasonIDs, episodeParentIDs []string
 	for _, it := range items {
 		ids = append(ids, it.ID)
+		libByID[it.ID] = it.LibraryID
+		runtimeByID[it.ID] = it.RunTimeTicks
 		switch it.Type {
 		case store.TypeSeries:
 			seriesIDs = append(seriesIDs, it.ID)
@@ -525,6 +530,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		} else {
 			chaptersByItem = make(map[string][]dto.ChapterInfoDto, len(segsByItem))
 			for id, segs := range segsByItem {
+				segs = applySegmentRule(id, segs, h.segmentRule(libByID[id]), runtimeByID[id])
 				chaptersByItem[id] = segmentsToChapters(segs)
 			}
 		}

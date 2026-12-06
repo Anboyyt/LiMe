@@ -1882,10 +1882,50 @@
       </div>`;
   }
 
+  function segmentModeLabel(v) {
+    return ({ auto: '自动', fixed: '固定', off: '关闭' })[v] || v || '自动';
+  }
+
+  function renderSegmentLibraryRules(segLibs) {
+    const libs = (segLibs && segLibs.Libraries) || [];
+    if (!libs.length) return '<p class="muted" style="margin:0">还没有媒体库</p>';
+    const modeOptions = (cur) => ['auto', 'fixed', 'off'].map((v) =>
+      `<option value="${v}" ${((cur || 'auto') === v) ? 'selected' : ''}>${segmentModeLabel(v)}</option>`).join('');
+    const extractOptions = (cur) => [
+      ['inherit', '跟随全局'], ['on', '开启'], ['off', '关闭'],
+    ].map(([v, label]) =>
+      `<option value="${v}" ${((cur || 'inherit') === v) ? 'selected' : ''}>${label}</option>`).join('');
+    return libs.map((lib) => {
+      const id = esc(lib.LibraryId);
+      const num = (v) => esc(String(v == null ? 0 : v));
+      const extract = lib.Extract || 'inherit';
+      const summary = `提取:${extract === 'inherit' ? '跟随' : (extract === 'on' ? '开' : '关')} · 片头:${segmentModeLabel(lib.IntroMode)} · 片尾:${segmentModeLabel(lib.OutroMode)}`;
+      return `<details class="seg-lib" data-lib-id="${id}" style="border:1px solid #ffffff18;border-radius:8px;padding:8px 10px;margin:6px 0">
+        <summary style="cursor:pointer"><b>${esc(lib.Name)}</b> <span class="muted">${esc(summary)}</span></summary>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px">
+          <label>自动提取<select data-f="Extract">${extractOptions(extract)}</select></label>
+          <label>片头模式<select data-f="IntroMode">${modeOptions(lib.IntroMode)}</select></label>
+          <label>片头开始偏移(秒)<input type="number" data-f="IntroStartOffsetSec" value="${num(lib.IntroStartOffsetSec)}"></label>
+          <label>片头结束偏移(秒)<input type="number" data-f="IntroEndOffsetSec" value="${num(lib.IntroEndOffsetSec)}"></label>
+          <label>片头固定开始(秒)<input type="number" data-f="IntroFixedStartSec" value="${num(lib.IntroFixedStartSec)}"></label>
+          <label>片头固定结束(秒)<input type="number" data-f="IntroFixedEndSec" value="${num(lib.IntroFixedEndSec)}"></label>
+          <label>片尾模式<select data-f="OutroMode">${modeOptions(lib.OutroMode)}</select></label>
+          <label>片尾开始偏移(秒)<input type="number" data-f="OutroStartOffsetSec" value="${num(lib.OutroStartOffsetSec)}"></label>
+          <label>片尾结束偏移(秒)<input type="number" data-f="OutroEndOffsetSec" value="${num(lib.OutroEndOffsetSec)}"></label>
+          <label>片尾固定最后(秒)<input type="number" data-f="OutroFixedSec" value="${num(lib.OutroFixedSec)}"></label>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="primary" data-action="save-segment-library" data-id="${id}">保存本库</button>
+          <button data-action="reset-segment-library" data-id="${id}">恢复默认</button>
+        </div>
+      </details>`;
+    }).join('');
+  }
+
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -1896,6 +1936,7 @@
       api('/web/api/scrape/failures?limit=1'),
       api('/web/api/tasks/history?limit=10'),
       ensureStats(),
+      api('/web/api/segments/libraries').catch(() => null),
     ]);
     const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
     // 版本检查要请求 GitHub，首次打开会额外等一会；先渲染「检查中…」，
@@ -2162,6 +2203,10 @@
         </div>
         <div id="segmentSearchResults" class="muted" style="margin-top:8px"></div>
         <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列。</p>
+      </div>
+      <div class="panel" data-sys="playback"><h3>按媒体库规则</h3>
+        <p class="muted" style="margin:0 0 8px">没有单独配置的库跟随上面的全局设置。规则只影响自动识别结果和返回给客户端的片段，不会删除已有片段；手动标记始终优先。</p>
+        <div id="segmentLibraryRules">${renderSegmentLibraryRules(segLibs)}</div>
       </div>
       <div class="panel" data-sys="playback"><h3>卡顿告警</h3>
         <div class="kv">
@@ -2746,6 +2791,46 @@
       }
       case 'refresh-logs': {
         await renderLogs();
+        break;
+      }
+      case 'save-segment-library': {
+        const id = el.dataset.id;
+        const box = Array.from(document.querySelectorAll('details.seg-lib')).find((x) => x.dataset.libId === id);
+        if (!box) break;
+        const get = (f) => box.querySelector(`[data-f="${f}"]`);
+        const num = (f) => parseInt((get(f) && get(f).value) || '0', 10) || 0;
+        const body = {
+          Extract: get('Extract').value,
+          IntroMode: get('IntroMode').value,
+          IntroStartOffsetSec: num('IntroStartOffsetSec'),
+          IntroEndOffsetSec: num('IntroEndOffsetSec'),
+          IntroFixedStartSec: num('IntroFixedStartSec'),
+          IntroFixedEndSec: num('IntroFixedEndSec'),
+          OutroMode: get('OutroMode').value,
+          OutroStartOffsetSec: num('OutroStartOffsetSec'),
+          OutroEndOffsetSec: num('OutroEndOffsetSec'),
+          OutroFixedSec: num('OutroFixedSec'),
+        };
+        try {
+          await api(`/web/api/segments/libraries/${encodeURIComponent(id)}`, {
+            method: 'PUT', body: JSON.stringify(body),
+          });
+          toast('本库片头片尾规则已保存');
+          await route();
+        } catch (e) {
+          toast('保存失败：' + e.message, true);
+        }
+        break;
+      }
+      case 'reset-segment-library': {
+        if (!confirm('恢复这个媒体库的默认片头片尾规则？不会删除已有片段。')) break;
+        try {
+          await api(`/web/api/segments/libraries/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
+          toast('已恢复默认规则');
+          await route();
+        } catch (e) {
+          toast('恢复失败：' + e.message, true);
+        }
         break;
       }
       case 'scan-segments': {

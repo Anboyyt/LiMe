@@ -43,6 +43,9 @@ type Prober struct {
 	mu       sync.Mutex
 	inflight map[string]chan struct{}
 
+	segmentRulesMu sync.RWMutex
+	segmentRules   map[string]store.LibrarySegmentRule
+
 	warmupMu  sync.Mutex
 	warmupCfg WarmupConfig
 	warmupOn  bool
@@ -78,6 +81,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		ingestMax:      cfg.ProbeIngestMax,
 		recentDays:     cfg.ProbeRecentDays,
 		inflight:       make(map[string]chan struct{}),
+		segmentRules:   make(map[string]store.LibrarySegmentRule),
 		segTriggers:    make(map[string]time.Time),
 		fpSeasonLast:   make(map[string]time.Time),
 		fpSeasonFocus:  make(map[string]map[string]bool),
@@ -85,6 +89,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		segPreferLow:   cfg.SegmentPreferLowBitrate,
 	}
 	p.segmentsOn.Store(cfg.SegmentExtract)
+	p.ReloadSegmentRules()
 	if !cfg.ProbeEnabled {
 		return p
 	}
@@ -123,6 +128,34 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 func ffprobeAvailable() bool {
 	_, err := exec.LookPath("ffprobe")
 	return err == nil
+}
+
+// ReloadSegmentRules 刷新库级片头片尾规则缓存。面板保存后调用。
+func (p *Prober) ReloadSegmentRules() {
+	if p == nil {
+		return
+	}
+	rules, err := p.db.ListLibrarySegmentRules()
+	if err != nil {
+		p.log.Warn("load library segment rules failed", "err", err)
+		return
+	}
+	p.segmentRulesMu.Lock()
+	p.segmentRules = rules
+	p.segmentRulesMu.Unlock()
+}
+
+func (p *Prober) segmentRule(libraryID string) store.LibrarySegmentRule {
+	if p == nil || libraryID == "" {
+		return store.DefaultLibrarySegmentRule(libraryID)
+	}
+	p.segmentRulesMu.RLock()
+	r, ok := p.segmentRules[libraryID]
+	p.segmentRulesMu.RUnlock()
+	if !ok {
+		return store.DefaultLibrarySegmentRule(libraryID)
+	}
+	return r
 }
 
 // Enabled 表示 ffprobe 可用且配置打开了探测。
@@ -1141,10 +1174,14 @@ func (p *Prober) saveChapters(src *store.MediaSource, chapters []ffChapter) {
 }
 
 func (p *Prober) saveChaptersForItem(item *store.Item, chapters []ffChapter) error {
-	segs := chaptersToSegments(item.ID, chapters)
+	rule := p.segmentRule(item.LibraryID)
+	if !rule.NeedsAutoExtraction() {
+		return nil
+	}
+	segs := filterSegmentsForRule(chaptersToSegments(item.ID, chapters), rule)
 	note := ""
 	if len(segs) == 0 {
-		note = "no named intro/outro chapters"
+		note = "no named intro/outro chapters (or disabled by library rule)"
 	}
 	if err := p.db.ReplaceMediaSegments(item.ID, segs, "chapter", note); err != nil {
 		return err
@@ -1157,6 +1194,28 @@ func (p *Prober) saveChaptersForItem(item *store.Item, chapters []ffChapter) err
 
 // chaptersToSegments 只认有意义的章节名。普通 Chapter 01 / Scene 1 不做猜测，
 // 留给后续音频指纹分析。
+func filterSegmentsForRule(segs []store.MediaSegment, rule store.LibrarySegmentRule) []store.MediaSegment {
+	if rule.AutoIntro() && rule.AutoOutro() {
+		return segs
+	}
+	out := make([]store.MediaSegment, 0, len(segs))
+	for _, s := range segs {
+		switch s.Type {
+		case store.SegmentIntro:
+			if rule.AutoIntro() {
+				out = append(out, s)
+			}
+		case store.SegmentOutro:
+			if rule.AutoOutro() {
+				out = append(out, s)
+			}
+		default:
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func chaptersToSegments(itemID string, chapters []ffChapter) []store.MediaSegment {
 	out := make([]store.MediaSegment, 0, len(chapters))
 	for _, c := range chapters {

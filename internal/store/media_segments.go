@@ -231,7 +231,7 @@ func (d *DB) segmentScopeWhere(mode string, since int64, args *[]any) string {
 	default:
 		return where + ` AND 1 = 0`
 	}
-	return where
+	return where + segmentLibraryAllowedSQL("i")
 }
 
 const segmentSourceSelect = `
@@ -301,7 +301,7 @@ func (d *DB) SourcesForSeriesSegmentBackfill(seriesID string, limit int) ([]*Med
                ORDER BY ms2.sort_rank, ms2.size DESC, ms2.id LIMIT 1)
   AND NOT EXISTS (SELECT 1 FROM segment_analysis sa
                   WHERE sa.item_id = i.id
-                    AND (sa.status = 'done' OR (sa.status = 'failed' AND sa.updated_at > ?)))
+                    AND (sa.status = 'done' OR (sa.status = 'failed' AND sa.updated_at > ?)))` + segmentLibraryAllowedSQL("i") + `
 ORDER BY ` + segmentWatchOrder + `, i.parent_index_number, i.index_number LIMIT ?`
 	return d.querySegmentSources(q, seriesID, time.Now().Add(-24*time.Hour).Unix(), limit)
 }
@@ -313,7 +313,7 @@ func (d *DB) SegmentPendingCount() (int, error) {
 SELECT COUNT(*) FROM items i
 WHERE i.type IN ('Episode', 'Movie')
   AND EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = i.id AND ms.url <> '')
-  AND NOT EXISTS (SELECT 1 FROM segment_analysis sa WHERE sa.item_id = i.id AND sa.status = 'done')`).Scan(&n)
+  AND NOT EXISTS (SELECT 1 FROM segment_analysis sa WHERE sa.item_id = i.id AND sa.status = 'done')` + segmentLibraryAllowedSQL("i")).Scan(&n)
 	return n, err
 }
 

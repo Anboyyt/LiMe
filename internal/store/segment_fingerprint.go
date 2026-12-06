@@ -42,7 +42,7 @@ WHERE e.type = 'Episode' AND e.parent_index_number > 0
     SELECT 1 FROM segment_fingerprint_runs r
     WHERE r.series_id = e.series_id
       AND r.season = e.parent_index_number
-      AND r.updated_at > ?)
+      AND r.updated_at > ?)` + segmentLibraryAllowedSQL("e") + `
 GROUP BY e.series_id, e.parent_index_number
 HAVING COUNT(*) >= 2
 ORDER BY MAX(e.created_at) DESC

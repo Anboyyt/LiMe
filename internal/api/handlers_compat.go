@@ -252,6 +252,9 @@ func (h *Handler) mediaSegments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "load media segments failed")
 		return
 	}
+	if it, ierr := h.db.GetItem(itemID); ierr == nil {
+		segs = applySegmentRule(it.ID, segs, h.segmentRule(it.LibraryID), it.RunTimeTicks)
+	}
 	items := make([]dto.MediaSegmentDto, 0, len(segs))
 	for _, s := range segs {
 		items = append(items, dto.MediaSegmentDto{

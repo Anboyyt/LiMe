@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.42** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.43** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -268,6 +268,11 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 - 季中换 OP/ED：新片段只要有两集共享即可识别；只有单伙伴时，
   匹配长度 ≥60 秒且相关度足够高也接受
 - 已经识别出片尾的集，后续还会补上缺的片头，不会因为「已有片段」整集跳过
+- **按媒体库规则**：系统设置 → 播放 → 片头片尾 → 「按媒体库规则」
+  - 自动提取：跟随全局 / 开启 / 关闭
+  - 片头/片尾模式：自动 / 固定 / 关闭
+  - 自动模式支持四个边界偏移；固定模式支持固定片头开始/结束、固定片尾最后 N 秒
+  - 规则只影响新提取和返回结果，不删除已有片段；手动标记始终优先
 - 手动标记过空结果的条目不会再自动分析，可用下面的 reset 接口重跑
 - 手动触发（管理员）：
   - `POST /web/api/segments/scan?seriesId=&limit=` 按剧补齐
@@ -949,10 +954,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.42**。
+当前版本 **v1.9.43**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.43 | 片头片尾支持按媒体库规则：每个库可单独选择自动提取、片头/片尾自动/固定/关闭、四个自动偏移和固定时间；规则在返回时生效，旧片段不删除；手动标记优先；章节/指纹回填按库过滤 |
 | v1.9.42 | 降低后台补时长日志噪音：已在探测中的片源不再重复计数，日志改为最多 5 分钟汇总一次；扫描结束后清空任务阶段，空闲任务不再显示上一轮的「阶段 清理」 |
 | v1.9.41 | 诊断日志升级：日志落盘轮转、面板按功能筛选、临时 DEBUG、下载诊断包（日志+脱敏配置+任务状态）；扫描增加阶段/心跳/卡住告警和 goroutine 堆栈，HTTP 5xx/慢请求/面板写操作带 request_id；扫描/刮削/探测/监控补生命周期日志；任务面板实时刷新；修复清理剧集播放记录时误删收藏；面板统计请求按路由隔离，切页不再串 |
 | v1.9.40 | Web UI 优化：运维面板切页防串页、请求超时与错误重试，媒体库页并行请求；首页媒体库最新只加载前 6 个、滚动加载其余；首屏主题初始化与启动占位；图片失败占位；弹窗 Esc/焦点、toast aria-live、媒体界面减少动态；加载更多改为追加 |
@@ -1174,6 +1180,9 @@ GET|POST /web/api/images/posters        海报回填
 GET|POST /web/api/images/backdrops      背景图回填
 GET  /web/api/playback-history          播放历史（保留 7 天）
 GET  /web/api/stalls                    播放卡顿记录（?days=&limit=）
+GET  /web/api/segments/libraries         读取按媒体库片头片尾规则
+PUT  /web/api/segments/libraries/{id}    保存单个媒体库规则
+DELETE /web/api/segments/libraries/{id}  恢复默认规则
 POST /web/api/segments/scan             批量补齐片头片尾
 POST /web/api/segments/fingerprint/backfill  补齐整季缺失的音频指纹
 POST /web/api/segments                  手动写入片头片尾

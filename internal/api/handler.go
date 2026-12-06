@@ -133,6 +133,9 @@ type Handler struct {
 	segmentPendingAt       time.Time
 	segmentPendingInflight bool
 
+	// 按库片头片尾规则。保存后重载；列表/详情只读，避免逐条查库。
+	segmentRules atomic.Pointer[map[string]store.LibrarySegmentRule]
+
 	serverID  string
 	startedAt time.Time
 
@@ -215,6 +218,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.playbackDirectAt.Store(cfg.PlaybackDirectURLAuto)
 	h.streamAuth.Store(cfg.StreamRequireAuth)
 	h.loadPlaybackSettings()
+	h.loadSegmentRules()
 	h.reloadGeo()
 	h.loadAccessControl()
 	h.log.Info("playback acceleration", "event", "startup.playback",

@@ -217,3 +217,51 @@ func TestPrimarySourcesForItems(t *testing.T) {
 		t.Fatalf("sources = %+v, want only src-e1-a", srcs)
 	}
 }
+
+func TestLibraryRuleSkipsSegmentBackfill(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	if err := db.SetFavorite("u1", "s1", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"e1", "e2"} {
+		if err := db.UpsertMediaSource(&MediaSource{
+			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rule := DefaultLibrarySegmentRule("lib")
+	off := false
+	rule.ExtractEnabled = &off
+	if err := db.SaveLibrarySegmentRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	cands, err := db.FingerprintCandidates("favorites", 0, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("disabled library candidates = %+v, want none", cands)
+	}
+	srcs, err := db.SourcesForSegmentWarmup(0, 10, "favorites")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(srcs) != 0 {
+		t.Fatalf("disabled library sources = %+v, want none", srcs)
+	}
+
+	// 恢复默认后重新进入回填范围。
+	if err := db.DeleteLibrarySegmentRule("lib"); err != nil {
+		t.Fatal(err)
+	}
+	cands, err = db.FingerprintCandidates("favorites", 0, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 1 {
+		t.Fatalf("restored candidates = %+v, want one", cands)
+	}
+}
