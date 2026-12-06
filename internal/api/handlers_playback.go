@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/config"
 	"lime/internal/dto"
 	"lime/internal/probe"
@@ -663,6 +664,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	if !ok {
 		return
 	}
+	activity.Mark()
 
 	var body dto.PlaybackProgressInfo
 	if err := decodeOptionalJSON(r, &body); err != nil {

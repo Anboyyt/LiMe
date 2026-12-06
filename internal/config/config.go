@@ -36,6 +36,11 @@ type Config struct {
 	// 是否把 API 请求记录到 Info 日志（排查第三方集成用，跳过图片/静态资源）。
 	HTTPLog bool
 
+	// 直链预热和后台任务的并发预算。播放时给前台预留 PlaybackReserve 个并发。
+	DirectURLConcurrency  int
+	BackgroundConcurrency int
+	PlaybackReserve       int
+
 	// 日志级别（debug/info/warn/error）和落盘轮转。文件日志用于面板导出诊断包，
 	// 进程重启后仍然保留；stdout 继续给 docker logs。
 	LogLevel  string
@@ -216,6 +221,9 @@ func Load() Config {
 		RewritePublic:           os.Getenv("LIME_REWRITE_PUBLIC"),
 		StreamRequireAuth:       getbool("LIME_STREAM_REQUIRE_AUTH", false),
 		HTTPLog:                 getbool("LIME_HTTP_LOG", false),
+		DirectURLConcurrency:    getint("LIME_DIRECT_URL_CONCURRENCY", 8),
+		BackgroundConcurrency:   getint("LIME_BACKGROUND_CONCURRENCY", 8),
+		PlaybackReserve:         getint("LIME_PLAYBACK_RESERVE", 2),
 		LogLevel:                getenv("LIME_LOG_LEVEL", "info"),
 		LogDir:                  strings.TrimSpace(os.Getenv("LIME_LOG_DIR")),
 		LogFileMB:               getint("LIME_LOG_FILE_MB", 16),

@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.43** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.9.44** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -599,6 +599,9 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 | `LIME_SEGMENT_EXTRACT` | 是否提取片头片尾 | `true` |
 | `LIME_SEGMENT_SCOPE` | 存量回填范围：`active` / `favorites` / `watching` / `recent` / `all` | `active` |
 | `LIME_SEGMENT_AUTO_AFTER` | 单集观看多久后自动补齐整部剧；`0` 关闭 | `10m` |
+| `LIME_DIRECT_URL_CONCURRENCY` | 列表直链预热并发 | `8` |
+| `LIME_BACKGROUND_CONCURRENCY` | 夜间后台任务并发上限 | `8` |
+| `LIME_PLAYBACK_RESERVE` | 播放中给前台预留的并发 | `2` |
 | `LIME_TG_BOT_TOKEN` | Telegram Bot Token（也可在面板填写，面板优先） | 空 |
 | `LIME_TG_CHAT_ID` | 接收通知的 Chat ID，群组为负数 | 空 |
 | `LIME_TG_PROXY` | 访问 `api.telegram.org` 的 HTTP 代理 | 空 |
@@ -954,10 +957,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.9.43**。
+当前版本 **v1.9.44**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.9.44 | 并发调度：直链预热/后台任务并发可配置，播放活动检测后自动给前台预留线程；探测拆高低优先级队列，夜间回填让路，空闲时后台可全速；直链预热批次合并，不再直接丢弃 |
 | v1.9.43 | 片头片尾支持按媒体库规则：每个库可单独选择自动提取、片头/片尾自动/固定/关闭、四个自动偏移和固定时间；规则在返回时生效，旧片段不删除；手动标记优先；章节/指纹回填按库过滤 |
 | v1.9.42 | 降低后台补时长日志噪音：已在探测中的片源不再重复计数，日志改为最多 5 分钟汇总一次；扫描结束后清空任务阶段，空闲任务不再显示上一轮的「阶段 清理」 |
 | v1.9.41 | 诊断日志升级：日志落盘轮转、面板按功能筛选、临时 DEBUG、下载诊断包（日志+脱敏配置+任务状态）；扫描增加阶段/心跳/卡住告警和 goroutine 堆栈，HTTP 5xx/慢请求/面板写操作带 request_id；扫描/刮削/探测/监控补生命周期日志；任务面板实时刷新；修复清理剧集播放记录时误删收藏；面板统计请求按路由隔离，切页不再串 |

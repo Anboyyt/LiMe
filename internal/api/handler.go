@@ -219,6 +219,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.streamAuth.Store(cfg.StreamRequireAuth)
 	h.loadPlaybackSettings()
 	h.loadSegmentRules()
+	h.prober.SetConcurrency(h.backgroundConcurrencyValue(), h.playbackReserveValue())
 	h.reloadGeo()
 	h.loadAccessControl()
 	h.log.Info("playback acceleration", "event", "startup.playback",

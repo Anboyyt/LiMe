@@ -4,7 +4,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-当前版本 **v1.9.43**。
+当前版本 **v1.9.44**。
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -139,6 +139,9 @@ docker run -d --name lime \
 | `LIME_SEGMENT_EXTRACT` | 是否提取片头片尾 | `true` |
 | `LIME_SEGMENT_SCOPE` | 存量回填范围：`favorites`/`watching`/`recent`/`all` | `watching` |
 | `LIME_SEGMENT_AUTO_AFTER` | 观看多久后补齐整剧；`0` 关闭 | `10m` |
+| `LIME_DIRECT_URL_CONCURRENCY` | 列表直链预热并发 | `8` |
+| `LIME_BACKGROUND_CONCURRENCY` | 夜间后台任务并发上限 | `8` |
+| `LIME_PLAYBACK_RESERVE` | 播放中给前台预留的并发 | `2` |
 
 完整列表见 GitHub 仓库 README。
 

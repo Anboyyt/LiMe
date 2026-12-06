@@ -2095,6 +2095,32 @@
         </div>
         <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
       </div>
+      <div class="panel" data-sys="playback"><h3>并发与播放保护</h3>
+        <div class="kv">
+          <div><b>当前状态</b><span>${settings.PlaybackActive ? '播放中，后台任务会降速' : '空闲，后台任务可全速'}</span></div>
+          <div><b>直链预热并发</b><span>${settings.DirectURLConcurrency || 8}</span></div>
+          <div><b>后台任务并发</b><span>${settings.BackgroundConcurrency || 8}，播放时保留 ${settings.PlaybackReserve || 2}</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label class="check-field">
+            <span>直链预热并发</span>
+            <input id="directURLConcurrency" type="number" min="1" max="32" style="width:80px"
+              value="${settings.DirectURLConcurrency || 8}">
+          </label>
+          <label class="check-field">
+            <span>后台并发</span>
+            <input id="backgroundConcurrency" type="number" min="1" max="32" style="width:80px"
+              value="${settings.BackgroundConcurrency || 8}">
+          </label>
+          <label class="check-field">
+            <span>播放预留</span>
+            <input id="playbackReserve" type="number" min="0" max="8" style="width:70px"
+              value="${settings.PlaybackReserve == null ? 2 : settings.PlaybackReserve}">
+          </label>
+          <button class="primary" data-action="save-settings">保存并发</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">播放中会把后台并发降到「后台并发 - 播放预留」，播放停止 90 秒后恢复。直链预热、当前剧集的探测/片头片尾优先，夜间回填让路。</p>
+      </div>
       <div class="panel" data-sys="playback"><h3>多人同播（115 复制）</h3>
         <div class="kv">
           <div><b>模式</b><span>${esc(sameStreamLabel(settings.SameStreamMode))}</span></div>
@@ -2724,6 +2750,12 @@
           const recentEl = $('#probeRecentDays');
           if (recentEl) body.ProbeRecentDays = parseInt(recentEl.value || '30', 10);
         }
+        const directConcEl = $('#directURLConcurrency');
+        if (directConcEl) body.DirectURLConcurrency = parseInt(directConcEl.value || '8', 10);
+        const bgConcEl = $('#backgroundConcurrency');
+        if (bgConcEl) body.BackgroundConcurrency = parseInt(bgConcEl.value || '8', 10);
+        const reserveEl = $('#playbackReserve');
+        if (reserveEl) body.PlaybackReserve = parseInt(reserveEl.value || '2', 10);
         const segmentExtractEl = $('#segmentExtract');
         if (segmentExtractEl) {
           body.SegmentExtract = segmentExtractEl.checked;

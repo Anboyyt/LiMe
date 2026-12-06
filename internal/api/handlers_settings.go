@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/notify"
 	"lime/internal/probe"
 )
@@ -183,6 +184,10 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"ProbePendingTotal":       pendingTotal,
 			"ProbePendingFavorites":   pendingFav,
 			"ProbePendingWatching":    pendingWatching,
+			"DirectURLConcurrency":    h.directURLConcurrencyValue(),
+			"BackgroundConcurrency":   h.backgroundConcurrencyValue(),
+			"PlaybackReserve":         h.playbackReserveValue(),
+			"PlaybackActive":          activity.Active(),
 			"SegmentExtract":          h.segmentExtractEnabled(),
 			"SegmentScope":            h.segmentScopeValue(),
 			"SegmentAutoAfter":        shortDuration(h.segmentAutoAfter()),
@@ -256,6 +261,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			ProbeMaxRun             *string `json:"ProbeMaxRun"`
 			ProbeIngestMax          *int    `json:"ProbeIngestMax"`
 			ProbeRecentDays         *int    `json:"ProbeRecentDays"`
+			DirectURLConcurrency    *int    `json:"DirectURLConcurrency"`
+			BackgroundConcurrency   *int    `json:"BackgroundConcurrency"`
+			PlaybackReserve         *int    `json:"PlaybackReserve"`
 			SegmentExtract          *bool   `json:"SegmentExtract"`
 			SegmentScope            *string `json:"SegmentScope"`
 			SegmentAutoAfter        *string `json:"SegmentAutoAfter"`
@@ -508,6 +516,52 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if p.DirectURLConcurrency != nil {
+			v := *p.DirectURLConcurrency
+			if v < 1 {
+				v = 1
+			}
+			if v > 32 {
+				v = 32
+			}
+			if err := h.db.SetSetting("direct_url_concurrency", strconv.Itoa(v)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+		concurrencyChanged := false
+		if p.BackgroundConcurrency != nil {
+			v := *p.BackgroundConcurrency
+			if v < 1 {
+				v = 1
+			}
+			if v > 32 {
+				v = 32
+			}
+			if err := h.db.SetSetting("background_concurrency", strconv.Itoa(v)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			concurrencyChanged = true
+		}
+		if p.PlaybackReserve != nil {
+			v := *p.PlaybackReserve
+			if v < 0 {
+				v = 0
+			}
+			if v > 8 {
+				v = 8
+			}
+			if err := h.db.SetSetting("playback_reserve", strconv.Itoa(v)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			concurrencyChanged = true
+		}
+		if concurrencyChanged && h.prober != nil {
+			h.prober.SetConcurrency(h.backgroundConcurrencyValue(), h.playbackReserveValue())
+		}
+
 		segmentChanged := false
 		if p.SegmentExtract != nil {
 			if err := h.db.SetSetting("segment_extract", strconv.FormatBool(*p.SegmentExtract)); err != nil {
@@ -978,6 +1032,54 @@ func (h *Handler) warmupConfig() probe.WarmupConfig {
 		}
 	}
 	return c
+}
+
+func (h *Handler) directURLConcurrencyValue() int {
+	n := h.cfg.DirectURLConcurrency
+	if v, err := h.db.GetSetting("direct_url_concurrency"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil {
+			n = x
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 32 {
+		n = 32
+	}
+	return n
+}
+
+func (h *Handler) backgroundConcurrencyValue() int {
+	n := h.cfg.BackgroundConcurrency
+	if v, err := h.db.GetSetting("background_concurrency"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil {
+			n = x
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 32 {
+		n = 32
+	}
+	return n
+}
+
+func (h *Handler) playbackReserveValue() int {
+	n := h.cfg.PlaybackReserve
+	if v, err := h.db.GetSetting("playback_reserve"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil {
+			n = x
+		}
+	}
+	if n < 0 {
+		n = 0
+	}
+	if n > 8 {
+		n = 8
+	}
+	return n
 }
 
 // segmentExtractEnabled 合并环境变量与面板设置（面板优先）。

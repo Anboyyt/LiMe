@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/config"
 	"lime/internal/nightly"
 	"lime/internal/store"
@@ -30,7 +31,8 @@ type Prober struct {
 	db         *store.DB
 	log        *slog.Logger
 	timeout    time.Duration
-	queue      chan probeJob
+	queue      chan probeJob // 高优先级：播放/当前剧集
+	lowQueue   chan probeJob // 低优先级：夜间批量/回填
 	workers    int
 	ingestMax  int
 	recentDays int
@@ -42,6 +44,12 @@ type Prober struct {
 
 	mu       sync.Mutex
 	inflight map[string]chan struct{}
+
+	lowMu     sync.Mutex
+	lowActive int
+	lowWake   chan struct{}
+	bgLimit   atomic.Int32
+	reserve   atomic.Int32
 
 	segmentRulesMu sync.RWMutex
 	segmentRules   map[string]store.LibrarySegmentRule
@@ -78,6 +86,8 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		log:            log.With("component", "probe"),
 		timeout:        cfg.ProbeTimeout,
 		queue:          make(chan probeJob, 4096),
+		lowQueue:       make(chan probeJob, 4096),
+		lowWake:        make(chan struct{}, 1),
 		ingestMax:      cfg.ProbeIngestMax,
 		recentDays:     cfg.ProbeRecentDays,
 		inflight:       make(map[string]chan struct{}),
@@ -89,6 +99,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		segPreferLow:   cfg.SegmentPreferLowBitrate,
 	}
 	p.segmentsOn.Store(cfg.SegmentExtract)
+	p.SetConcurrency(cfg.BackgroundConcurrency, cfg.PlaybackReserve)
 	p.ReloadSegmentRules()
 	if !cfg.ProbeEnabled {
 		return p
@@ -184,8 +195,12 @@ type QueueStats struct {
 	Enabled  bool `json:"Enabled"`
 	Paused   bool `json:"Paused"`
 	Pending  int  `json:"Pending"`
+	High     int  `json:"High"`
+	Low      int  `json:"Low"`
 	Inflight int  `json:"Inflight"`
 	Workers  int  `json:"Workers"`
+	LowLimit int  `json:"LowLimit"`
+	Playback bool `json:"Playback"`
 }
 
 // QueueStats 返回队列快照。Pending 是还没被 worker 取走的任务，
@@ -194,7 +209,12 @@ func (p *Prober) QueueStats() QueueStats {
 	if p == nil {
 		return QueueStats{}
 	}
-	st := QueueStats{Enabled: p.enabled, Paused: p.paused.Load(), Pending: len(p.queue), Workers: p.workers}
+	st := QueueStats{
+		Enabled: p.enabled, Paused: p.paused.Load(),
+		High: len(p.queue), Low: len(p.lowQueue),
+		Workers: p.workers, LowLimit: p.lowLimit(), Playback: activity.Active(),
+	}
+	st.Pending = st.High + st.Low
 	p.mu.Lock()
 	st.Inflight = len(p.inflight)
 	p.mu.Unlock()
@@ -304,7 +324,17 @@ func (p *Prober) recentDaysValue() int {
 }
 
 // Enqueue 把片源加入探测队列，返回一个完成信号（已在探测中则返回现有的）。
+// 默认是高优先级；夜间批量请用 EnqueueLow。
 func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueProbe(src, true)
+}
+
+// EnqueueLow 把片源放进夜间/回填队列。播放活动时这类任务让出预留并发。
+func (p *Prober) EnqueueLow(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueProbe(src, false)
+}
+
+func (p *Prober) enqueueProbe(src *store.MediaSource, high bool) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || src == nil {
 		return nil
 	}
@@ -325,8 +355,18 @@ func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
 	p.inflight[src.ID] = ch
 	p.mu.Unlock()
 
+	q := p.queue
+	if !high {
+		q = p.lowQueue
+	}
+	if q == nil {
+		q = p.queue
+	}
 	select {
-	case p.queue <- probeJob{key: src.ID, sourceID: src.ID}:
+	case q <- probeJob{key: src.ID, sourceID: src.ID}:
+		if !high {
+			p.signalLow()
+		}
 		return ch
 	default:
 		p.mu.Lock()
@@ -335,6 +375,71 @@ func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
 		close(ch)
 		p.log.Warn("probe queue full, skipped", "source", src.ID)
 		return nil
+	}
+}
+
+// SetConcurrency 更新后台并发预算；面板保存后立即生效。
+func (p *Prober) SetConcurrency(background, reserve int) {
+	if p == nil {
+		return
+	}
+	if background < 1 {
+		background = 1
+	}
+	if background > 32 {
+		background = 32
+	}
+	if reserve < 0 {
+		reserve = 0
+	}
+	if reserve > 8 {
+		reserve = 8
+	}
+	p.bgLimit.Store(int32(background))
+	p.reserve.Store(int32(reserve))
+	p.signalLow()
+}
+
+func (p *Prober) lowLimit() int {
+	n := int(p.bgLimit.Load())
+	if n <= 0 {
+		n = 8
+	}
+	if activity.Active() {
+		n -= int(p.reserve.Load())
+	}
+	if n < 1 {
+		n = 1
+	}
+	if p.workers > 0 && n > p.workers {
+		n = p.workers
+	}
+	return n
+}
+
+func (p *Prober) tryLow() bool {
+	p.lowMu.Lock()
+	defer p.lowMu.Unlock()
+	if p.lowActive >= p.lowLimit() {
+		return false
+	}
+	p.lowActive++
+	return true
+}
+
+func (p *Prober) releaseLow() {
+	p.lowMu.Lock()
+	if p.lowActive > 0 {
+		p.lowActive--
+	}
+	p.lowMu.Unlock()
+	p.signalLow()
+}
+
+func (p *Prober) signalLow() {
+	select {
+	case p.lowWake <- struct{}{}:
+	default:
 	}
 }
 
@@ -712,6 +817,14 @@ func (p *Prober) WarmSeries(seriesID string, limit int) {
 // EnqueueSegments 把片源加入片段回填队列。和探测不同，这里允许 probe_status=done
 // 的片源，因为它们已经有完整轨道、只缺章节分析。
 func (p *Prober) EnqueueSegments(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueSegments(src, true)
+}
+
+func (p *Prober) EnqueueSegmentsLow(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueSegments(src, false)
+}
+
+func (p *Prober) enqueueSegments(src *store.MediaSource, high bool) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || !p.segmentsOn.Load() || src == nil || strings.TrimSpace(src.URL) == "" {
 		return nil
 	}
@@ -725,8 +838,18 @@ func (p *Prober) EnqueueSegments(src *store.MediaSource) <-chan struct{} {
 	p.inflight[key] = ch
 	p.mu.Unlock()
 
+	q := p.queue
+	if !high {
+		q = p.lowQueue
+	}
+	if q == nil {
+		q = p.queue
+	}
 	select {
-	case p.queue <- probeJob{key: key, sourceID: src.ID, segmentsOnly: true}:
+	case q <- probeJob{key: key, sourceID: src.ID, segmentsOnly: true}:
+		if !high {
+			p.signalLow()
+		}
 		return ch
 	default:
 		p.mu.Lock()
@@ -853,9 +976,9 @@ func (p *Prober) queueIngestedSources(srcs []*store.MediaSource) (int, []<-chan 
 	for _, s := range srcs {
 		var ch <-chan struct{}
 		if s.ProbeStatus != "done" {
-			ch = p.Enqueue(s)
+			ch = p.EnqueueLow(s)
 		} else if p.segmentsOn.Load() {
-			ch = p.EnqueueSegments(s)
+			ch = p.EnqueueSegmentsLow(s)
 		}
 		if ch != nil {
 			queued++
@@ -925,7 +1048,7 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 
 	chans := make([]<-chan struct{}, 0, len(srcs))
 	for _, s := range srcs {
-		if ch := p.Enqueue(s); ch != nil {
+		if ch := p.EnqueueLow(s); ch != nil {
 			chans = append(chans, ch)
 		}
 	}
@@ -963,7 +1086,7 @@ func (p *Prober) QueueSegmentBackfill(limit int) int {
 	}
 	n := 0
 	for _, s := range srcs {
-		if p.EnqueueSegments(s) != nil {
+		if p.EnqueueSegmentsLow(s) != nil {
 			n++
 		}
 	}
@@ -1017,7 +1140,7 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 	}
 	chans := make([]<-chan struct{}, 0, len(srcs))
 	for _, s := range srcs {
-		if ch := p.EnqueueSegments(s); ch != nil {
+		if ch := p.EnqueueSegmentsLow(s); ch != nil {
 			chans = append(chans, ch)
 		}
 	}
@@ -1027,20 +1150,55 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 }
 
 func (p *Prober) worker() {
-	for job := range p.queue {
-		// 暂停后把已排队的任务直接跳过：片源仍是待探测，
-		// 恢复后夜间探测/播放触发会重新排队，不会丢数据。
-		if p.paused.Load() {
-			p.finishJob(job.key)
+	for {
+		// 高优先级优先；只有拿到低优先级名额才碰夜间/回填队列。
+		select {
+		case job := <-p.queue:
+			p.runJob(job)
 			continue
+		default:
 		}
-		if job.segmentsOnly {
-			p.segmentOne(job.sourceID)
-		} else {
-			p.probeOne(job.sourceID)
+
+		if p.tryLow() {
+			processed := false
+			select {
+			case job := <-p.queue:
+				p.releaseLow()
+				p.runJob(job)
+				processed = true
+			case job := <-p.lowQueue:
+				p.runJob(job)
+				p.releaseLow()
+				processed = true
+			default:
+				p.releaseLow()
+			}
+			if processed {
+				continue
+			}
 		}
-		p.finishJob(job.key)
+
+		select {
+		case job := <-p.queue:
+			p.runJob(job)
+		case <-p.lowWake:
+		}
 	}
+}
+
+func (p *Prober) runJob(job probeJob) {
+	// 暂停后把已排队的任务直接跳过：片源仍是待探测，
+	// 恢复后夜间探测/播放触发会重新排队，不会丢数据。
+	if p.paused.Load() {
+		p.finishJob(job.key)
+		return
+	}
+	if job.segmentsOnly {
+		p.segmentOne(job.sourceID)
+	} else {
+		p.probeOne(job.sourceID)
+	}
+	p.finishJob(job.key)
 }
 
 func (p *Prober) finishJob(key string) {

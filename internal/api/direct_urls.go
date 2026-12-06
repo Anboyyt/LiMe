@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/store"
 )
 
@@ -24,9 +25,17 @@ func directURLFor(ctx context.Context, sourceID string) string {
 	return m[sourceID]
 }
 
-// warmGate 保证同一时间只有一批预热在跑，避免客户端狂翻页时堆出
-// 几十个后台 goroutine 同时打 PanSave。
-var warmGate = make(chan struct{}, 1)
+// 预热批次按 (source, UA) 合并。正在跑时新请求只入队，不再丢弃。
+type warmItem struct {
+	src *store.MediaSource
+	ua  string
+}
+
+var warmState = struct {
+	sync.Mutex
+	pending map[string]warmItem
+	running bool
+}{pending: make(map[string]warmItem)}
 
 // resolveDirectURLs 只把缓存命中的直链带进列表响应，未命中的片源
 // 丢给后台预热。以前这里同步等 600ms，剧集页会固定被拖慢。
@@ -71,34 +80,72 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 // resolveURL：批量任务的预算超时是设计内行为，不该计入熔断，否则一次
 // 翻页就能把加速关掉五分钟。
 func (h *Handler) warmDirectURLs(srcs []*store.MediaSource, ua string) {
-	select {
-	case warmGate <- struct{}{}:
-	default:
-		return // 已有预热在跑，这批等下次请求再补
+	if len(srcs) == 0 {
+		return
 	}
-	defer func() { <-warmGate }()
+	warmState.Lock()
+	for _, src := range srcs {
+		warmState.pending[src.ID+"|"+ua] = warmItem{src: src, ua: ua}
+	}
+	if warmState.running {
+		warmState.Unlock()
+		return
+	}
+	warmState.running = true
+	warmState.Unlock()
 
+	for {
+		warmState.Lock()
+		batch := make([]warmItem, 0, len(warmState.pending))
+		for key, it := range warmState.pending {
+			batch = append(batch, it)
+			delete(warmState.pending, key)
+		}
+		warmState.Unlock()
+		if len(batch) == 0 {
+			warmState.Lock()
+			if len(warmState.pending) == 0 {
+				warmState.running = false
+				warmState.Unlock()
+				return
+			}
+			warmState.Unlock()
+			continue
+		}
+		h.processDirectURLWarm(batch)
+	}
+}
+
+func (h *Handler) processDirectURLWarm(batch []warmItem) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	sem := make(chan struct{}, 8)
+	concurrency := h.directURLConcurrencyValue()
+	if activity.Active() {
+		concurrency -= h.playbackReserveValue()
+	}
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	sem := make(chan struct{}, concurrency)
 	var (
 		wg     sync.WaitGroup
 		failed atomic.Int32
 	)
-	for _, src := range srcs {
+	for _, it := range batch {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(s *store.MediaSource) {
+		go func(it warmItem) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if _, err := h.resolveBounded(ctx, s.URL, ua, autoResolveTimeout); err != nil {
+			if _, err := h.resolveBounded(ctx, it.src.URL, it.ua, autoResolveTimeout); err != nil {
 				failed.Add(1)
 			}
-		}(src)
+		}(it)
 	}
 	wg.Wait()
 	if n := failed.Load(); n > 0 {
-		h.log.Debug("direct url warm done", "total", len(srcs), "failed", n)
+		h.log.Debug("direct url warm done", "total", len(batch), "failed", n,
+			"concurrency", concurrency)
 	}
 }
