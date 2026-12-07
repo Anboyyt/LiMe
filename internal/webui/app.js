@@ -2098,19 +2098,25 @@
       <div class="panel" data-sys="playback"><h3>并发与播放保护</h3>
         <div class="kv">
           <div><b>当前状态</b><span>${settings.PlaybackActive ? '播放中，后台任务会降速' : '空闲，后台任务可全速'}</span></div>
-          <div><b>直链预热并发</b><span>${settings.DirectURLConcurrency || 8}</span></div>
-          <div><b>后台任务并发</b><span>${settings.BackgroundConcurrency || 8}，播放时保留 ${settings.PlaybackReserve || 2}</span></div>
+          <div><b>115 上游占用</b><span>${settings.UpstreamActive || 0} / ${settings.UpstreamConcurrency || 6}${settings.UpstreamWaiting ? `，排队 ${settings.UpstreamWaiting}` : ''}</span></div>
+          <div><b>直链预热并发</b><span>${settings.DirectURLConcurrency || 4}</span></div>
+          <div><b>后台任务并发</b><span>${settings.BackgroundConcurrency || 4}，播放时保留 ${settings.PlaybackReserve == null ? 2 : settings.PlaybackReserve}</span></div>
         </div>
         <div class="row" style="margin-top:12px">
           <label class="check-field">
+            <span>115 总并发</span>
+            <input id="upstreamConcurrency" type="number" min="1" max="8" style="width:80px"
+              value="${settings.UpstreamConcurrency || 6}">
+          </label>
+          <label class="check-field">
             <span>直链预热并发</span>
-            <input id="directURLConcurrency" type="number" min="1" max="32" style="width:80px"
-              value="${settings.DirectURLConcurrency || 8}">
+            <input id="directURLConcurrency" type="number" min="1" max="6" style="width:80px"
+              value="${settings.DirectURLConcurrency || 4}">
           </label>
           <label class="check-field">
             <span>后台并发</span>
-            <input id="backgroundConcurrency" type="number" min="1" max="32" style="width:80px"
-              value="${settings.BackgroundConcurrency || 8}">
+            <input id="backgroundConcurrency" type="number" min="1" max="6" style="width:80px"
+              value="${settings.BackgroundConcurrency || 4}">
           </label>
           <label class="check-field">
             <span>播放预留</span>
@@ -2119,7 +2125,7 @@
           </label>
           <button class="primary" data-action="save-settings">保存并发</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">播放中会把后台并发降到「后台并发 - 播放预留」，播放停止 90 秒后恢复。直链预热、当前剧集的探测/片头片尾优先，夜间回填让路。</p>
+        <p class="muted" style="margin:8px 0 0">115 总并发是所有直链预热、探测、片头片尾和播放解析共用的硬上限，建议 6，最多 8。直链/后台是分类子上限，实际不会超过总并发。播放中后台会再让出预留槽位，停止 90 秒后恢复。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>多人同播（115 复制）</h3>
         <div class="kv">
@@ -2750,10 +2756,12 @@
           const recentEl = $('#probeRecentDays');
           if (recentEl) body.ProbeRecentDays = parseInt(recentEl.value || '30', 10);
         }
+        const upstreamConcEl = $('#upstreamConcurrency');
+        if (upstreamConcEl) body.UpstreamConcurrency = parseInt(upstreamConcEl.value || '6', 10);
         const directConcEl = $('#directURLConcurrency');
-        if (directConcEl) body.DirectURLConcurrency = parseInt(directConcEl.value || '8', 10);
+        if (directConcEl) body.DirectURLConcurrency = parseInt(directConcEl.value || '4', 10);
         const bgConcEl = $('#backgroundConcurrency');
-        if (bgConcEl) body.BackgroundConcurrency = parseInt(bgConcEl.value || '8', 10);
+        if (bgConcEl) body.BackgroundConcurrency = parseInt(bgConcEl.value || '4', 10);
         const reserveEl = $('#playbackReserve');
         if (reserveEl) body.PlaybackReserve = parseInt(reserveEl.value || '2', 10);
         const segmentExtractEl = $('#segmentExtract');

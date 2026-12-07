@@ -12,6 +12,7 @@ import (
 
 	"lime/internal/config"
 	"lime/internal/store"
+	"lime/internal/upstream"
 )
 
 func testResolveHandler(auto bool) *Handler {
@@ -41,6 +42,26 @@ func TestResolveURLAutoFallsBackAndBreaksCircuit(t *testing.T) {
 	}
 	if _, err := h.resolveURL(context.Background(), srv.URL, "SenPlayer/1.0", 200*time.Millisecond); !errors.Is(err, errAutoResolveBlocked) {
 		t.Fatalf("blocked err = %v", err)
+	}
+}
+
+func TestResolveURLBusyDoesNotTripCircuit(t *testing.T) {
+	h := testResolveHandler(true)
+	l := upstream.New(1, 0, func() bool { return false })
+	if !l.Acquire(context.Background(), upstream.Background) {
+		t.Fatal("failed to occupy limiter")
+	}
+	h.limiter = l
+	_, err := h.resolveURL(context.Background(), "http://pansave.local/strm/115/drive?pickcode=x",
+		"SenPlayer/1.0", 10*time.Millisecond)
+	if !errors.Is(err, errUpstreamBusy) {
+		t.Fatalf("err = %v, want errUpstreamBusy", err)
+	}
+	h.resolveMu.Lock()
+	fails := h.resolveFails
+	h.resolveMu.Unlock()
+	if fails != 0 {
+		t.Fatalf("busy should not count as upstream failure, got %d", fails)
 	}
 }
 

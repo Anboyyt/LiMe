@@ -23,6 +23,7 @@ import (
 	"lime/internal/probe"
 	"lime/internal/store"
 	"lime/internal/strm"
+	"lime/internal/upstream"
 )
 
 // playbackInfo 返回可直连的 MediaSource。我们不转码，
@@ -42,6 +43,9 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "当前不在允许的播放时段内")
 		return
 	}
+	// PlaybackInfo 是起播的第一步，先标记播放活动：后台预热和探测
+	// 在客户端还没上报进度前就应该给播放让路。
+	activity.Mark()
 
 	itemID := r.PathValue("itemId")
 	it, err := h.db.GetItem(itemID)
@@ -214,6 +218,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
+	activity.Mark()
 	var streamUser *store.User
 	if h.streamAuth.Load() {
 		u, ok := h.requireUser(w, r)
@@ -388,7 +393,7 @@ func lookupResolvedLink(raw, userAgent string) (string, bool) {
 	return "", false
 }
 
-func cachedResolveRedirect(ctx context.Context, raw, userAgent string) (string, error) {
+func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *upstream.Limiter, priority upstream.Priority) (string, error) {
 	key := raw + "\x00" + userAgent
 	now := time.Now()
 
@@ -435,7 +440,16 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string) (string, 
 	resolveInflight.m[key] = c
 	resolveInflight.Unlock()
 
-	final, err := resolveRedirect(ctx, raw, userAgent)
+	var final string
+	var err error
+	if limiter != nil && !limiter.Acquire(ctx, priority) {
+		final, err = "", errUpstreamBusy
+	} else {
+		final, err = resolveRedirect(ctx, raw, userAgent)
+		if limiter != nil {
+			limiter.Release()
+		}
+	}
 
 	// 先写结果再 close，等待方靠 channel 建立 happens-before。
 	c.url, c.err = final, err

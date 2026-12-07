@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"lime/internal/upstream"
 )
 
 const (
@@ -20,6 +22,10 @@ const (
 
 var errAutoResolveBlocked = errors.New("auto resolve circuit open")
 
+// errUpstreamBusy 表示等 115 上游并发槽位超时。这不是 PanSave 故障，
+// 不能计入熔断，否则后台任务一忙就会把播放加速关掉五分钟。
+var errUpstreamBusy = errors.New("upstream concurrency busy")
+
 // resolveURL 按配置解析一跳 PanSave → CDN。
 //
 // 两种模式都有单次预算，解析失败由调用方回退原始 302，不阻断播放：
@@ -29,7 +35,7 @@ func (h *Handler) resolveURL(ctx context.Context, raw, ua string, budget time.Du
 		return "", nil
 	}
 	if !h.resolveAuto.Load() {
-		return h.resolveBounded(ctx, raw, ua, strictResolveTimeout)
+		return h.resolveBoundedPriority(ctx, raw, ua, strictResolveTimeout, upstream.Critical)
 	}
 	if h.resolveBlocked() {
 		return "", errAutoResolveBlocked
@@ -37,7 +43,7 @@ func (h *Handler) resolveURL(ctx context.Context, raw, ua string, budget time.Du
 	if budget <= 0 {
 		budget = autoResolveTimeout
 	}
-	final, err := h.resolveBounded(ctx, raw, ua, budget)
+	final, err := h.resolveBoundedPriority(ctx, raw, ua, budget, upstream.Critical)
 	h.noteResolveResult(err)
 	return final, err
 }
@@ -46,12 +52,16 @@ func (h *Handler) resolveURL(ctx context.Context, raw, ua string, budget time.Du
 // 列表页的批量预热也走这里：预算超时是设计内行为，不该被当成
 // PanSave 故障把熔断打开。
 func (h *Handler) resolveBounded(ctx context.Context, raw, ua string, budget time.Duration) (string, error) {
+	return h.resolveBoundedPriority(ctx, raw, ua, budget, upstream.Background)
+}
+
+func (h *Handler) resolveBoundedPriority(ctx context.Context, raw, ua string, budget time.Duration, priority upstream.Priority) (string, error) {
 	if budget <= 0 {
 		budget = autoResolveTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	return cachedResolveRedirect(ctx, raw, ua)
+	return cachedResolveRedirect(ctx, raw, ua, h.limiter, priority)
 }
 
 func (h *Handler) resolveBlocked() bool {
@@ -61,6 +71,9 @@ func (h *Handler) resolveBlocked() bool {
 }
 
 func (h *Handler) noteResolveResult(err error) {
+	if errors.Is(err, errUpstreamBusy) {
+		return
+	}
 	if err == nil {
 		h.resolveMu.Lock()
 		h.resolveFails = 0

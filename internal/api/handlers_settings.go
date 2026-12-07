@@ -13,6 +13,7 @@ import (
 	"lime/internal/activity"
 	"lime/internal/notify"
 	"lime/internal/probe"
+	"lime/internal/upstream"
 )
 
 const segmentPendingCacheTTL = 5 * time.Minute
@@ -145,6 +146,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		sameMode, sameEntries, sameHosts := h.sameStreamConfig()
 		sameEntry := h.sameStreamEntry()
 		seenPrivate, seenPublic := h.seenHosts()
+		upstreamStats := h.upstreamStats()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"TMDBKeySet":              len(keys) > 0,
 			"TMDBKeyHint":             firstHint,
@@ -187,6 +189,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"DirectURLConcurrency":    h.directURLConcurrencyValue(),
 			"BackgroundConcurrency":   h.backgroundConcurrencyValue(),
 			"PlaybackReserve":         h.playbackReserveValue(),
+			"UpstreamConcurrency":     h.upstreamConcurrencyValue(),
+			"UpstreamActive":          upstreamStats.Active,
+			"UpstreamWaiting":         upstreamStats.Waiting,
 			"PlaybackActive":          activity.Active(),
 			"SegmentExtract":          h.segmentExtractEnabled(),
 			"SegmentScope":            h.segmentScopeValue(),
@@ -264,6 +269,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			DirectURLConcurrency    *int    `json:"DirectURLConcurrency"`
 			BackgroundConcurrency   *int    `json:"BackgroundConcurrency"`
 			PlaybackReserve         *int    `json:"PlaybackReserve"`
+			UpstreamConcurrency     *int    `json:"UpstreamConcurrency"`
 			SegmentExtract          *bool   `json:"SegmentExtract"`
 			SegmentScope            *string `json:"SegmentScope"`
 			SegmentAutoAfter        *string `json:"SegmentAutoAfter"`
@@ -521,8 +527,8 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			if v < 1 {
 				v = 1
 			}
-			if v > 32 {
-				v = 32
+			if v > 6 {
+				v = 6
 			}
 			if err := h.db.SetSetting("direct_url_concurrency", strconv.Itoa(v)); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
@@ -535,8 +541,8 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			if v < 1 {
 				v = 1
 			}
-			if v > 32 {
-				v = 32
+			if v > 6 {
+				v = 6
 			}
 			if err := h.db.SetSetting("background_concurrency", strconv.Itoa(v)); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
@@ -558,8 +564,27 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			concurrencyChanged = true
 		}
-		if concurrencyChanged && h.prober != nil {
-			h.prober.SetConcurrency(h.backgroundConcurrencyValue(), h.playbackReserveValue())
+		if p.UpstreamConcurrency != nil {
+			v := *p.UpstreamConcurrency
+			if v < 1 {
+				v = 1
+			}
+			if v > 8 {
+				v = 8
+			}
+			if err := h.db.SetSetting("upstream_concurrency", strconv.Itoa(v)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			concurrencyChanged = true
+		}
+		if concurrencyChanged {
+			if h.prober != nil {
+				h.prober.SetConcurrency(h.backgroundConcurrencyValue(), h.playbackReserveValue())
+			}
+			if h.limiter != nil {
+				h.limiter.SetLimits(h.upstreamConcurrencyValue(), h.playbackReserveValue())
+			}
 		}
 
 		segmentChanged := false
@@ -1044,8 +1069,8 @@ func (h *Handler) directURLConcurrencyValue() int {
 	if n < 1 {
 		n = 1
 	}
-	if n > 32 {
-		n = 32
+	if n > 6 {
+		n = 6
 	}
 	return n
 }
@@ -1060,8 +1085,8 @@ func (h *Handler) backgroundConcurrencyValue() int {
 	if n < 1 {
 		n = 1
 	}
-	if n > 32 {
-		n = 32
+	if n > 6 {
+		n = 6
 	}
 	return n
 }
@@ -1080,6 +1105,29 @@ func (h *Handler) playbackReserveValue() int {
 		n = 8
 	}
 	return n
+}
+
+func (h *Handler) upstreamConcurrencyValue() int {
+	n := h.cfg.UpstreamConcurrency
+	if v, err := h.db.GetSetting("upstream_concurrency"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil {
+			n = x
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 8 {
+		n = 8
+	}
+	return n
+}
+
+func (h *Handler) upstreamStats() upstream.Stats {
+	if h == nil || h.limiter == nil {
+		return upstream.Stats{}
+	}
+	return h.limiter.Stats()
 }
 
 // segmentExtractEnabled 合并环境变量与面板设置（面板优先）。

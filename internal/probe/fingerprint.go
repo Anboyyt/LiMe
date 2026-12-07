@@ -636,6 +636,8 @@ func longestRun(a, b []float64, lag int) (fpSpan, fpSpan) {
 
 // audioEnvelope 取一段音频，压成 0.5 秒 RMS 包络（z-score 归一化）。
 func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, error) {
+	release := p.acquireUpstream()
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.ffmpegBin,
@@ -686,6 +688,8 @@ func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, er
 }
 
 func (p *Prober) probeRuntime(rawURL string) float64 {
+	release := p.acquireUpstream()
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, p.bin, "-v", "error",

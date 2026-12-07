@@ -40,6 +40,8 @@ type Config struct {
 	DirectURLConcurrency  int
 	BackgroundConcurrency int
 	PlaybackReserve       int
+	// 访问 115/PanSave 的总并发硬上限。直链预热、探测、指纹和播放解析共用。
+	UpstreamConcurrency int
 
 	// 日志级别（debug/info/warn/error）和落盘轮转。文件日志用于面板导出诊断包，
 	// 进程重启后仍然保留；stdout 继续给 docker logs。
@@ -221,9 +223,10 @@ func Load() Config {
 		RewritePublic:           os.Getenv("LIME_REWRITE_PUBLIC"),
 		StreamRequireAuth:       getbool("LIME_STREAM_REQUIRE_AUTH", false),
 		HTTPLog:                 getbool("LIME_HTTP_LOG", false),
-		DirectURLConcurrency:    getint("LIME_DIRECT_URL_CONCURRENCY", 8),
-		BackgroundConcurrency:   getint("LIME_BACKGROUND_CONCURRENCY", 8),
+		DirectURLConcurrency:    getint("LIME_DIRECT_URL_CONCURRENCY", 4),
+		BackgroundConcurrency:   getint("LIME_BACKGROUND_CONCURRENCY", 4),
 		PlaybackReserve:         getint("LIME_PLAYBACK_RESERVE", 2),
+		UpstreamConcurrency:     getint("LIME_UPSTREAM_CONCURRENCY", 6),
 		LogLevel:                getenv("LIME_LOG_LEVEL", "info"),
 		LogDir:                  strings.TrimSpace(os.Getenv("LIME_LOG_DIR")),
 		LogFileMB:               getint("LIME_LOG_FILE_MB", 16),

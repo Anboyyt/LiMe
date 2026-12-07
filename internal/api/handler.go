@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/config"
 	"lime/internal/dto"
 	"lime/internal/library"
@@ -16,6 +17,7 @@ import (
 	"lime/internal/probe"
 	"lime/internal/scrape"
 	"lime/internal/store"
+	"lime/internal/upstream"
 	"lime/internal/webui"
 )
 
@@ -34,6 +36,8 @@ type Handler struct {
 	scraper  *scrape.Scraper
 	realtime realtimeMonitor
 	prober   *probe.Prober
+	// 访问 115/PanSave 的全局硬上限，和探测、片头片尾共用。
+	limiter  *upstream.Limiter
 	sessions *sessionHub
 	notifier *notify.Telegram
 	// ingestNotifier 独立于播放通知：可以复用同一个 Bot，也可以单独配置。
@@ -192,6 +196,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		}
 	}
 
+	limiter := upstream.New(cfg.UpstreamConcurrency, cfg.PlaybackReserve, activity.Active)
 	h := &Handler{
 		cfg:        cfg,
 		personHTTP: &http.Client{Timeout: 20 * time.Second, Transport: tr},
@@ -201,6 +206,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		scraper:    scraper,
 		realtime:   realtime,
 		prober:     probe.New(cfg, db, log),
+		limiter:    limiter,
 		sessions:   newSessionHub(),
 		serverID:   serverID,
 		startedAt:  time.Now(),
@@ -219,6 +225,8 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.streamAuth.Store(cfg.StreamRequireAuth)
 	h.loadPlaybackSettings()
 	h.loadSegmentRules()
+	h.prober.SetUpstreamLimiter(limiter)
+	h.limiter.SetLimits(h.upstreamConcurrencyValue(), h.playbackReserveValue())
 	h.prober.SetConcurrency(h.backgroundConcurrencyValue(), h.playbackReserveValue())
 	h.reloadGeo()
 	h.loadAccessControl()

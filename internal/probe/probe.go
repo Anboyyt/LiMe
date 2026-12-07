@@ -21,6 +21,7 @@ import (
 	"lime/internal/config"
 	"lime/internal/nightly"
 	"lime/internal/store"
+	"lime/internal/upstream"
 )
 
 type Prober struct {
@@ -50,6 +51,10 @@ type Prober struct {
 	lowWake   chan struct{}
 	bgLimit   atomic.Int32
 	reserve   atomic.Int32
+
+	// 115/PanSave 全局并发上限，和 API 的直链解析共用。用 atomic 是因为
+	// worker 启动后才注入，不能在 goroutine 里裸读。
+	upstream atomic.Pointer[upstream.Limiter]
 
 	segmentRulesMu sync.RWMutex
 	segmentRules   map[string]store.LibrarySegmentRule
@@ -378,6 +383,30 @@ func (p *Prober) enqueueProbe(src *store.MediaSource, high bool) <-chan struct{}
 	}
 }
 
+// SetUpstreamLimiter 注入共享的 115 上游限流器；nil 表示不限流。
+func (p *Prober) SetUpstreamLimiter(l *upstream.Limiter) {
+	if p == nil {
+		return
+	}
+	p.upstream.Store(l)
+}
+
+func (p *Prober) acquireUpstream() func() {
+	if p == nil {
+		return func() {}
+	}
+	l := p.upstream.Load()
+	if l == nil {
+		return func() {}
+	}
+	// 探测是后台任务，播放中让出预留槽位；这里使用 Background，
+	// 等待槽位不占用 ffprobe 自己的超时时间。
+	if !l.Acquire(context.Background(), upstream.Background) {
+		return func() {}
+	}
+	return l.Release
+}
+
 // SetConcurrency 更新后台并发预算；面板保存后立即生效。
 func (p *Prober) SetConcurrency(background, reserve int) {
 	if p == nil {
@@ -427,6 +456,8 @@ func (p *Prober) tryLow() bool {
 	return true
 }
 
+// releaseLow 只归还名额，不主动唤醒。worker 在「拿到名额但队列为空」时
+// 调用它；如果这里再 signalLow，worker 会立刻被自己唤醒，形成空转。
 func (p *Prober) releaseLow() {
 	p.lowMu.Lock()
 	if p.lowActive > 0 {
@@ -1291,6 +1322,8 @@ func (p *Prober) segmentOne(sourceID string) {
 }
 
 func (p *Prober) runChapters(rawURL string) (*ffprobeResult, error) {
+	release := p.acquireUpstream()
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.bin,
@@ -1500,6 +1533,8 @@ type ffStream struct {
 }
 
 func (p *Prober) run(rawURL string) (*ffprobeResult, error) {
+	release := p.acquireUpstream()
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
 
