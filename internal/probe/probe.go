@@ -433,6 +433,12 @@ func (p *Prober) releaseLow() {
 		p.lowActive--
 	}
 	p.lowMu.Unlock()
+}
+
+// releaseLowWake 归还名额并唤醒等待者，用于已经处理完一个任务、
+// 或把名额让给高优先级任务时。
+func (p *Prober) releaseLowWake() {
+	p.releaseLow()
 	p.signalLow()
 }
 
@@ -1163,12 +1169,12 @@ func (p *Prober) worker() {
 			processed := false
 			select {
 			case job := <-p.queue:
-				p.releaseLow()
+				p.releaseLowWake()
 				p.runJob(job)
 				processed = true
 			case job := <-p.lowQueue:
 				p.runJob(job)
-				p.releaseLow()
+				p.releaseLowWake()
 				processed = true
 			default:
 				p.releaseLow()

@@ -36,3 +36,21 @@ func TestLowPriorityLimitDropsWhenPlaying(t *testing.T) {
 		p.releaseLow()
 	}
 }
+
+func TestReleaseLowDoesNotSelfWake(t *testing.T) {
+	p := &Prober{lowWake: make(chan struct{}, 1)}
+	p.lowActive = 1
+	p.releaseLow()
+	select {
+	case <-p.lowWake:
+		t.Fatal("releaseLow must not signal; worker would spin on its own wake")
+	default:
+	}
+	p.lowActive = 1
+	p.releaseLowWake()
+	select {
+	case <-p.lowWake:
+	default:
+		t.Fatal("releaseLowWake should wake a waiter")
+	}
+}
