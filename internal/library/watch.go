@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -37,10 +38,97 @@ type Watcher struct {
 	warnedLimit bool
 	usageWarn   bool
 	dirs        atomic.Int64
+
+	// watched 记录已成功注册的目录，用于根路径变更时准确回收。
+	watchedMu sync.Mutex
+	watched   map[string]struct{}
+	// missed 是 fsw.Add 失败的目录（通常是 inotify 上限）。每分钟重试，
+	// 成功一个就补回一个，不再像以前那样失败一次就永久丢失。
+	missedMu sync.Mutex
+	missed   map[string]struct{}
+
+	overflowCount atomic.Int64
+	lastOverflow  atomic.Int64
+	lastRecover   atomic.Int64
+	recovering    atomic.Bool
+	watchLimit    atomic.Int64
+}
+
+// WatchStatus 是实时监控的状态快照，/health/deep 用它暴露降级信息。
+type WatchStatus struct {
+	Dirs           int   `json:"dirs"`
+	Missed         int   `json:"missed"`
+	Limit          int64 `json:"limit"`
+	OverflowCount  int64 `json:"overflow_count"`
+	LastOverflowAt int64 `json:"last_overflow_at"`
 }
 
 // WatchDirs 返回当前成功注册 watch 的目录数。
 func (w *Watcher) WatchDirs() int { return int(w.dirs.Load()) }
+
+func (w *Watcher) WatchStatus() WatchStatus {
+	w.missedMu.Lock()
+	missed := len(w.missed)
+	w.missedMu.Unlock()
+	return WatchStatus{
+		Dirs:           w.WatchDirs(),
+		Missed:         missed,
+		Limit:          w.watchLimit.Load(),
+		OverflowCount:  w.overflowCount.Load(),
+		LastOverflowAt: w.lastOverflow.Load(),
+	}
+}
+
+func (w *Watcher) markMissed(path string) {
+	w.missedMu.Lock()
+	if w.missed == nil {
+		w.missed = make(map[string]struct{})
+	}
+	w.missed[path] = struct{}{}
+	w.missedMu.Unlock()
+}
+
+func (w *Watcher) clearMissed(path string) {
+	w.missedMu.Lock()
+	delete(w.missed, path)
+	w.missedMu.Unlock()
+}
+
+// retryMissed 重试最多 max 个失败目录，返回补回的数量。
+func (w *Watcher) retryMissed(fsw *fsnotify.Watcher, max int) int {
+	w.missedMu.Lock()
+	paths := make([]string, 0, max)
+	for p := range w.missed {
+		paths = append(paths, p)
+		if len(paths) >= max {
+			break
+		}
+	}
+	w.missedMu.Unlock()
+	if len(paths) == 0 {
+		return 0
+	}
+	ok := 0
+	for _, p := range paths {
+		// 目录可能已经被删除；先确认还在。
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			w.clearMissed(p)
+			continue
+		}
+		if err := fsw.Add(p); err != nil {
+			continue
+		}
+		w.clearMissed(p)
+		w.watchedMu.Lock()
+		if _, exists := w.watched[p]; !exists {
+			w.watched[p] = struct{}{}
+			w.dirs.Add(1)
+		}
+		w.watchedMu.Unlock()
+		ok++
+	}
+	return ok
+}
 
 // NewWatcher 创建实时监控。debounce <= 0 时默认 2 秒；
 // onIngest 在增量解析成功后回调，参数是受影响的条目 ID（用于精准刮削）。
@@ -54,6 +142,8 @@ func NewWatcher(db *store.DB, scanner *Scanner, log *slog.Logger, debounce time.
 		log:      log.With("component", "watch"),
 		debounce: debounce,
 		onIngest: onIngest,
+		watched:  make(map[string]struct{}),
+		missed:   make(map[string]struct{}),
 	}
 }
 
@@ -107,12 +197,34 @@ func (w *Watcher) Run(ctx context.Context) {
 			}
 			w.handleEvent(fsw, ev, pending, removed)
 		case err, ok := <-fsw.Errors:
-			if ok {
-				w.log.Warn("realtime monitor error", "err", err)
+			if !ok {
+				continue
 			}
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				w.overflowCount.Add(1)
+				w.lastOverflow.Store(time.Now().Unix())
+				w.log.Warn("realtime monitor queue overflow; events may be lost",
+					"event", "watch.overflow", "count", w.overflowCount.Load())
+				go w.recoverAfterOverflow(ctx, fsw)
+				continue
+			}
+			w.log.Warn("realtime monitor error", "err", err)
 		case <-reload.C:
+			w.warnWatchUsage()
+			// 失败的目录（通常是 inotify 上限）逐分钟补回。
+			if n := w.retryMissed(fsw, 2000); n > 0 {
+				w.log.Info("realtime monitor recovered missed watches", "count", n, "dirs", w.WatchDirs())
+			}
 			current := w.libraryRoots()
-			w.setRoots(current)
+			if !sameRoots(current, watchedRoots) {
+				// 根路径增删：整体重建，避免旧根的 watch 一直占着句柄。
+				w.rearm(fsw, current)
+				watchedRoots = make(map[string]struct{}, len(current))
+				for _, root := range current {
+					watchedRoots[root] = struct{}{}
+				}
+				continue
+			}
 			for _, root := range current {
 				if _, seen := watchedRoots[root]; seen {
 					continue
@@ -388,11 +500,9 @@ func (w *Watcher) addTree(fsw *fsnotify.Watcher, root string) int {
 		if path != root && skipDirName(d.Name()) {
 			return filepath.SkipDir
 		}
-		if err := fsw.Add(path); err != nil {
-			w.warnWatchLimit(err)
+		if !w.addWatch(fsw, path) {
 			return nil
 		}
-		w.dirs.Add(1)
 		dirs++
 		if dirs%5000 == 0 {
 			w.log.Info("realtime monitor progress", "root", root, "dirs", dirs)
@@ -402,17 +512,98 @@ func (w *Watcher) addTree(fsw *fsnotify.Watcher, root string) int {
 	return dirs
 }
 
-// warnWatchUsage 在接近 inotify 上限时提前告警；超限后 addTree 会静默失败。
-func (w *Watcher) warnWatchUsage() {
-	if w.usageWarn {
+// addWatch 注册单个目录；已注册过的不重复计数，失败记入 missed 稍后重试。
+func (w *Watcher) addWatch(fsw *fsnotify.Watcher, path string) bool {
+	w.watchedMu.Lock()
+	_, already := w.watched[path]
+	w.watchedMu.Unlock()
+	if already {
+		w.clearMissed(path)
+		return true
+	}
+	if err := fsw.Add(path); err != nil {
+		w.markMissed(path)
+		w.warnWatchLimit(err)
+		return false
+	}
+	w.watchedMu.Lock()
+	if _, exists := w.watched[path]; !exists {
+		w.watched[path] = struct{}{}
+		w.dirs.Add(1)
+	}
+	w.watchedMu.Unlock()
+	w.clearMissed(path)
+	return true
+}
+
+// rearm 在库根集合变化时整体重建 watch：移除旧目录、清空失败队列、
+// 重新递归注册。67k 目录约 1 秒，根路径变更本身很少发生。
+func (w *Watcher) rearm(fsw *fsnotify.Watcher, roots []string) {
+	w.watchedMu.Lock()
+	for p := range w.watched {
+		_ = fsw.Remove(p)
+	}
+	w.watched = make(map[string]struct{})
+	w.watchedMu.Unlock()
+	w.dirs.Store(0)
+	w.missedMu.Lock()
+	w.missed = make(map[string]struct{})
+	w.missedMu.Unlock()
+
+	w.setRoots(roots)
+	for _, root := range roots {
+		w.addTree(fsw, root)
+	}
+	w.addParentWatches(fsw, roots)
+	w.log.Info("realtime monitor rearmed", "roots", len(roots), "dirs", w.WatchDirs())
+}
+
+// recoverAfterOverflow 在事件队列溢出后补一次对账，把丢失的增删找回来。
+// 5 分钟内只做一次，避免持续溢出时反复全库遍历。
+func (w *Watcher) recoverAfterOverflow(ctx context.Context, fsw *fsnotify.Watcher) {
+	if !w.recovering.CompareAndSwap(false, true) {
 		return
 	}
+	defer w.recovering.Store(false)
+	now := time.Now().Unix()
+	if last := w.lastRecover.Load(); last > 0 && now-last < 300 {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(3 * time.Second):
+	}
+	w.lastRecover.Store(now)
+	w.retryMissed(fsw, 2000)
+	w.log.Info("realtime monitor reconcile after overflow", "event", "watch.overflow_recover")
+	w.reconcile(ctx)
+}
+
+func sameRoots(roots []string, set map[string]struct{}) bool {
+	if len(roots) != len(set) {
+		return false
+	}
+	for _, r := range roots {
+		if _, ok := set[r]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// warnWatchUsage 在接近 inotify 上限时提前告警；超限后 addTree 会失败并进入重试队列。
+func (w *Watcher) warnWatchUsage() {
 	raw, err := os.ReadFile("/proc/sys/fs/inotify/max_user_watches")
 	if err != nil {
 		return
 	}
 	limit, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || limit <= 0 {
+		return
+	}
+	w.watchLimit.Store(int64(limit))
+	if w.usageWarn {
 		return
 	}
 	if w.WatchDirs()*100/limit >= 80 {

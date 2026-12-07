@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"lime/internal/library"
 	"lime/internal/version"
 )
 
@@ -73,7 +74,7 @@ func (h *Handler) deepHealth(w http.ResponseWriter, r *http.Request) {
 		status = "degraded"
 		code = http.StatusServiceUnavailable
 	}
-	writeJSON(w, code, map[string]any{
+	payload := map[string]any{
 		"status":         status,
 		"name":           "LiMe",
 		"version":        version.Version,
@@ -81,7 +82,21 @@ func (h *Handler) deepHealth(w http.ResponseWriter, r *http.Request) {
 		"db":             map[string]any{"ok": dbOK, "latency_ms": latency},
 		"goroutines":     runtime.NumGoroutine(),
 		"memory":         map[string]any{"alloc_mb": alloc >> 20, "sys_mb": sys >> 20},
-	})
+	}
+	// 实时监控降级信息：部分目录加不上 inotify watch 时，面板/告警能看见。
+	if p, ok := h.realtime.(interface{ WatchStatus() library.WatchStatus }); ok {
+		ws := p.WatchStatus()
+		if ws.Dirs > 0 || ws.Missed > 0 {
+			payload["watch"] = map[string]any{
+				"dirs":             ws.Dirs,
+				"missed":           ws.Missed,
+				"limit":            ws.Limit,
+				"overflow_count":   ws.OverflowCount,
+				"last_overflow_at": ws.LastOverflowAt,
+			}
+		}
+	}
+	writeJSON(w, code, payload)
 }
 
 // runHealthMonitor 每 5 分钟检查磁盘和数据库延迟，异常时推 Telegram。

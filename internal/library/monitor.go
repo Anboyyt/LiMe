@@ -35,6 +35,17 @@ func (m *Monitor) WatchDirs() int {
 	return w.WatchDirs()
 }
 
+// WatchStatus 返回实时监控的降级状态，供 /health/deep 使用。
+func (m *Monitor) WatchStatus() WatchStatus {
+	m.mu.Lock()
+	w := m.watcher
+	m.mu.Unlock()
+	if w == nil {
+		return WatchStatus{}
+	}
+	return w.WatchStatus()
+}
+
 // NewMonitor 创建实时监控控制器；defOn 是没有运行时设置时的默认值。
 func NewMonitor(db *store.DB, scanner *Scanner, log *slog.Logger, defOn bool, onIngest func([]string)) *Monitor {
 	return &Monitor{db: db, scanner: scanner, log: log, defOn: defOn, onIngest: onIngest}

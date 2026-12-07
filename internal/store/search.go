@@ -2,11 +2,13 @@ package store
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 )
 
 // bump 这个版本号即可在下一次启动时强制重建全文索引。
-const searchIndexVersion = "2"
+const searchIndexVersion = "3"
 
 // EnsureSearchIndex 建立/校验 FTS5 全文索引。trigram 分词器支持任意
 // 3 个字符以上的子串匹配，中文和英文都能用；2 个字符的短词仍走 LIKE。
@@ -62,6 +64,30 @@ func (d *DB) EnsureSearchIndex() (bool, error) {
 	}
 	stmts = append(stmts, bigramTriggers...)
 
+	// 1 字查询用的 unigram 索引：bigram/trigram 都覆盖不了单字。
+	// 不建索引时单字搜索要全表 LIKE '%x%'，29 万条会明显慢。
+	unigramTriggers := []string{
+		`CREATE VIRTUAL TABLE IF NOT EXISTS items_unigram USING fts5(
+			unigrams, content='', tokenize='unicode61')`,
+		`CREATE TRIGGER IF NOT EXISTS items_unigram_ai AFTER INSERT ON items BEGIN
+			INSERT INTO items_unigram(rowid, unigrams) VALUES (new.rowid, ` + unigramExpr("new.") + `);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS items_unigram_au AFTER UPDATE OF name, original_title, sort_name ON items
+		WHEN old.name IS NOT new.name
+		  OR old.original_title IS NOT new.original_title
+		  OR old.sort_name IS NOT new.sort_name
+		BEGIN
+			INSERT INTO items_unigram(items_unigram, rowid, unigrams)
+			VALUES ('delete', old.rowid, ` + unigramExpr("old.") + `);
+			INSERT INTO items_unigram(rowid, unigrams) VALUES (new.rowid, ` + unigramExpr("new.") + `);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS items_unigram_ad AFTER DELETE ON items BEGIN
+			INSERT INTO items_unigram(items_unigram, rowid, unigrams)
+			VALUES ('delete', old.rowid, ` + unigramExpr("old.") + `);
+		END`,
+	}
+	stmts = append(stmts, unigramTriggers...)
+
 	for _, s := range stmts {
 		if _, err := d.Exec(s); err != nil {
 			return false, fmt.Errorf("search index: %w", err)
@@ -77,6 +103,7 @@ func (d *DB) EnsureSearchIndex() (bool, error) {
 
 	rebuilt := false
 	if version != searchIndexVersion {
+		start := time.Now()
 		if _, err := d.Exec(`INSERT INTO items_fts(items_fts) VALUES('rebuild')`); err != nil {
 			return false, fmt.Errorf("search index rebuild: %w", err)
 		}
@@ -87,9 +114,19 @@ func (d *DB) EnsureSearchIndex() (bool, error) {
 		if _, err := d.Exec(`INSERT INTO items_bigram(rowid, bigrams) SELECT rowid, ` + bigramExpr("") + ` FROM items`); err != nil {
 			return false, fmt.Errorf("bigram rebuild: %w", err)
 		}
+		// 1 字索引同样整体重建；这一步在 29 万条上会跑几十秒到几分钟，
+		// 启动阶段同步执行，期间 HTTP 还没开始监听。
+		if _, err := d.Exec(`INSERT INTO items_unigram(items_unigram) VALUES('delete-all')`); err != nil {
+			return false, fmt.Errorf("unigram clear: %w", err)
+		}
+		if _, err := d.Exec(`INSERT INTO items_unigram(rowid, unigrams) SELECT rowid, ` + unigramExpr("") + ` FROM items`); err != nil {
+			return false, fmt.Errorf("unigram rebuild: %w", err)
+		}
 		if err := d.SetSetting("search_index_version", searchIndexVersion); err != nil {
 			return false, fmt.Errorf("search index version save: %w", err)
 		}
+		slog.Info("search index rebuilt", "event", "search.rebuild",
+			"version", searchIndexVersion, "dur", time.Since(start).Round(time.Millisecond).String())
 		rebuilt = true
 	}
 	d.searchReady = true
@@ -110,6 +147,20 @@ func bigramExpr(prefix string) string {
 		col := prefix + f
 		for i := 1; i <= 24; i++ {
 			parts = append(parts, fmt.Sprintf("substr(%s,%d,2)", col, i))
+		}
+	}
+	return strings.Join(parts, "||' '||")
+}
+
+// unigramExpr 把三个标题字段逐字拆成单字 token，最多 32 个位置。
+// 比 bigram 多 8 个位置，长标题尾部也能用单字搜到。
+func unigramExpr(prefix string) string {
+	fields := []string{"name", "original_title", "sort_name"}
+	var parts []string
+	for _, f := range fields {
+		col := prefix + f
+		for i := 1; i <= 32; i++ {
+			parts = append(parts, fmt.Sprintf("substr(%s,%d,1)", col, i))
 		}
 	}
 	return strings.Join(parts, "||' '||")

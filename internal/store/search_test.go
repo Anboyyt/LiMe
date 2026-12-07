@@ -60,9 +60,23 @@ func TestSearchIndex(t *testing.T) {
 	if got := search("流浪地球"); len(got) != 2 {
 		t.Fatalf("fts search 流浪地球 = %v, want 2 items", got)
 	}
-	// 2 个字符退回 LIKE。
+	// 2 个字符走 bigram。
 	if got := search("流浪"); len(got) != 2 {
-		t.Fatalf("like search 流浪 = %v, want 2 items", got)
+		t.Fatalf("bigram search 流浪 = %v, want 2 items", got)
+	}
+	// 单个字走 unigram，且必须是名字中间的「球」也能命中。
+	if got := search("球"); len(got) != 2 {
+		t.Fatalf("unigram search 球 = %v, want 2 items", got)
+	}
+	var uniHits int
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM items_unigram WHERE items_unigram MATCH ?`,
+		ftsPhrase("球"),
+	).Scan(&uniHits); err != nil {
+		t.Fatalf("unigram match: %v", err)
+	}
+	if uniHits != 2 {
+		t.Fatalf("unigram index hits=%d, want 2", uniHits)
 	}
 	// 名字中间的 2 字也要能命中（bigram 索引，不是前缀匹配）。
 	if got := search("地球"); len(got) != 2 {

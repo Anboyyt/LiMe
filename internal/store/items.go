@@ -1197,8 +1197,8 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 		}
 	}
 	if term := strings.TrimSpace(q.SearchTerm); term != "" {
-		// 3 个字符以上走 FTS5 trigram 索引；中文两字词（如「三体」）
-		// trigram 无法覆盖，走 bigram。其余退回 LIKE。
+		// 3 个字符以上走 FTS5 trigram；两字走 bigram；单字走 unigram。
+		// 索引不可用（重建失败）时才退回全表 LIKE。
 		n := utf8.RuneCountInString(term)
 		var cond string
 		var condArgs []any
@@ -1208,6 +1208,9 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 			condArgs = []any{ftsPhrase(term)}
 		case d.searchReady && n == 2:
 			cond = "items.rowid IN (SELECT rowid FROM items_bigram WHERE items_bigram MATCH ?)"
+			condArgs = []any{ftsPhrase(term)}
+		case d.searchReady && n == 1:
+			cond = "items.rowid IN (SELECT rowid FROM items_unigram WHERE items_unigram MATCH ?)"
 			condArgs = []any{ftsPhrase(term)}
 		default:
 			like := "%" + term + "%"

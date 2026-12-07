@@ -310,3 +310,23 @@ func TestRealtimeWatcherPicksUpLibraryRootCreatedLater(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestWatchStatusTracksMissedDirs(t *testing.T) {
+	w := NewWatcher(nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second, nil)
+	w.markMissed("/strm/missed-a")
+	w.markMissed("/strm/missed-b")
+	st := w.WatchStatus()
+	if st.Missed != 2 {
+		t.Fatalf("missed=%d, want 2", st.Missed)
+	}
+	w.clearMissed("/strm/missed-a")
+	if st = w.WatchStatus(); st.Missed != 1 {
+		t.Fatalf("missed after clear=%d, want 1", st.Missed)
+	}
+	if !sameRoots([]string{"/a", "/b"}, map[string]struct{}{"/a": {}, "/b": {}}) {
+		t.Fatal("sameRoots should match equal sets")
+	}
+	if sameRoots([]string{"/a"}, map[string]struct{}{"/a": {}, "/b": {}}) {
+		t.Fatal("sameRoots should detect removed root")
+	}
+}
