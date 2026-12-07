@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -245,5 +247,26 @@ func TestProbeOptimizedDefaultsAndAliases(t *testing.T) {
 		c.ProbeWindow != "01:00-09:00" || c.ProbeWarmupLimit != 300 {
 		t.Fatalf("probe overrides = workers %d ingest %d window %q batch %d",
 			c.ProbeWorkers, c.ProbeIngestMax, c.ProbeWindow, c.ProbeWarmupLimit)
+	}
+}
+
+// TestDefaultVersionFormat 守住给客户端看的伪装版本号：
+// jellyfin-sdk-kotlin 的 ServerVersion.fromString 只接受 3/4 段纯数字，
+// 且 Flow 0.10.4+ 把最低支持版本定在 12.0.0。
+func TestDefaultVersionFormat(t *testing.T) {
+	parts := strings.Split(DefaultVersion, ".")
+	if len(parts) != 3 && len(parts) != 4 {
+		t.Fatalf("DefaultVersion %q must have 3 or 4 numeric parts", DefaultVersion)
+	}
+	nums := make([]int, len(parts))
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			t.Fatalf("DefaultVersion %q has non-numeric part %q", DefaultVersion, p)
+		}
+		nums[i] = n
+	}
+	if nums[0] < 12 {
+		t.Fatalf("DefaultVersion %q is below Flow's minimum 12.0.0", DefaultVersion)
 	}
 }

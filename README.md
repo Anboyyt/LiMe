@@ -185,7 +185,8 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 | VidHub | ✅ | 多版本列表、进度上报正常 |
 | 爆米花（Filmly） | ✅ | 登录 / 浏览 / 播放正常 |
 | Infuse | ✅ | 兼容性好，可作对照组 |
-| Jellyfin 官方 Android / Android TV | ⚠️ 基础可用 | 浏览 / 播放 / 续播正常；服务端报 10.10.7，片头跳过按钮可显示 |
+| Jellyfin 官方 Android / Android TV | ⚠️ 基础可用 | 浏览 / 播放 / 续播正常；服务端报 12.0.0，片头跳过按钮可显示 |
+| Flow（Android TV） | ✅ | 0.10.4 起最低要求 Jellyfin 12.0.0；服务端报 12.0.0 后可正常连接 |
 | jellyfin-web | ❌ | 浏览器播不了 mkv / H.265，服务端不转码，属架构固有边界 |
 
 已针对性补齐的兼容点：
@@ -282,7 +283,7 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
   - `POST /web/api/segments/reset?itemId=` 清掉片段和分析状态后重新排队
 
 > 官方客户端播放器里的「跳过片头」按钮依赖服务端版本号 ≥ 10.10。
-> LiMe 上报 10.10.7，接口返回 `MediaSegments` 后按钮即可显示。
+> LiMe 上报 12.0.0（Flow 等 SDK 1.9+ 客户端要求 ≥12.0.0），接口返回 `MediaSegments` 后按钮即可显示。
 
 ## 媒体库管理
 
@@ -1099,8 +1100,7 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 TMDB 刮削、用户与 API Key、运维面板、实时监控、片头片尾、PanSave 115
 复制同播、播放设置面板、深度健康检查。
 
-**待做**：官方客户端跳过按钮（需要把伪装版本号提到 10.10）、
-无章节剧的音频指纹覆盖率继续提升、原生 Web UI 播放器加跳过按钮。
+**待做**：无章节剧的音频指纹覆盖率继续提升、原生 Web UI 播放器加跳过按钮。
 
 ## 已实现接口
 

@@ -10,9 +10,11 @@ import (
 
 // DefaultVersion 伪装成 Jellyfin 版本号，部分客户端会做最低版本校验。
 //
-// 报 10.10.x 是因为官方 Android 2.6.3+ / Android TV 0.18+ 只在服务端
-// ≥10.10 时才显示片头片尾跳过按钮。MediaSegments 已经实现，报低了等于白做。
-const DefaultVersion = "10.10.7"
+// 必须 ≥12.0.0：Flow 等基于 jellyfin-sdk-kotlin 1.9+ 的客户端把
+// minimumServerVersion 定在 12.0.0，报 10.10.x 会直接提示「版本太低」拒绝连接。
+// 官方 Android TV 0.20+ 也要求 ≥10.11，12.0.0 同时满足。
+// 注意格式必须是 3 段纯数字（12.0 / 12 会被 Kotlin SDK 判为无法解析）。
+const DefaultVersion = "12.0.0"
 
 type Config struct {
 	ServerName string
