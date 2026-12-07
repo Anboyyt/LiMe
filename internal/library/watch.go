@@ -321,19 +321,16 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			}
 		}
 
-		for i := 0; i < len(gone); i += 500 {
-			if ctx.Err() != nil {
-				return
-			}
-			end := min(i+500, len(gone))
-			w.applyMu.Lock()
-			n, err := w.scanner.RemoveMissing(gone[i:end])
-			w.applyMu.Unlock()
-			if err != nil {
-				w.log.Warn("realtime reconcile: remove failed", "root", root, "err", err)
-			}
-			removed += n
+		// 根目录存在但一个文件都没扫到、库里却有片源：大概率是磁盘没挂上
+		// （Docker 会静默建空目录）。这时不能把 gone 当成真删除。
+		if len(disk) == 0 && len(dbPaths) > 0 {
+			w.log.Error("realtime reconcile: root looks empty; skip removal, check volume mount",
+				"event", "watch.reconcile_empty_root", "root", root, "db_sources", len(dbPaths))
+			continue
 		}
+
+		// 先入库新路径、再删旧路径：目录改名时新路径的条目可能已经生成，
+		// 先删会把共享的播放进度/收藏一起级联删掉。
 		for i := 0; i < len(fresh); i += 500 {
 			if ctx.Err() != nil {
 				return
@@ -347,6 +344,19 @@ func (w *Watcher) reconcile(ctx context.Context) {
 				break
 			}
 			added += n
+		}
+		for i := 0; i < len(gone); i += 500 {
+			if ctx.Err() != nil {
+				return
+			}
+			end := min(i+500, len(gone))
+			w.applyMu.Lock()
+			n, err := w.scanner.RemoveMissing(gone[i:end])
+			w.applyMu.Unlock()
+			if err != nil {
+				w.log.Warn("realtime reconcile: remove failed", "root", root, "err", err)
+			}
+			removed += n
 		}
 	}
 	w.log.Info("realtime reconcile done", "event", "watch.reconcile_done", "roots", len(roots), "files", files,

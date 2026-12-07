@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -567,8 +568,14 @@ func (c *Client) getLang(ctx context.Context, path string, params url.Values, ou
 	}
 
 	var lastErr error
-	// 轮询 key；429/401 时换下一个，最多试一圈。
-	for attempt := 0; attempt < c.KeyCount(); attempt++ {
+	keyCount := c.KeyCount()
+	if keyCount < 1 {
+		keyCount = 1
+	}
+	// 轮询 key；429/401 换 key。网络错误和 5xx 用指数退避重试，
+	// 以前一次抖动就直接让整条刮削失败，连续 20 次还会提前中止整轮。
+	maxAttempts := keyCount * 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		q := url.Values{}
 		for k, vs := range params {
 			for _, v := range vs {
@@ -589,7 +596,11 @@ func (c *Client) getLang(ctx context.Context, path string, params url.Values, ou
 		if err != nil {
 			// url.Error 会带完整请求 URL，里面有 api_key；错误会被日志和面板
 			// 导出，必须先脱敏再返回。
-			return redactAPIKey(err)
+			lastErr = redactAPIKey(err)
+			if ctx.Err() != nil || !sleepBackoff(ctx, attempt) {
+				return lastErr
+			}
+			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		_ = resp.Body.Close()
@@ -602,14 +613,63 @@ func (c *Client) getLang(ctx context.Context, path string, params url.Values, ou
 			return &NotFoundError{Status: resp.Status, Body: strings.TrimSpace(firstN(string(body), 512))}
 		}
 		lastErr = fmt.Errorf("tmdb %s: %s", resp.Status, strings.TrimSpace(firstN(string(body), 512)))
-		if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusUnauthorized {
+		switch {
+		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusUnauthorized:
+			if c.log != nil {
+				c.log.Warn("tmdb key rejected, trying next", "status", resp.StatusCode)
+			}
+			// 429 带 Retry-After 时按提示等，但最多 2 秒，避免拖住整批。
+			if ra := retryAfter(resp); ra > 0 && ctx.Err() == nil {
+				t := time.NewTimer(ra)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return redactAPIKey(ctx.Err())
+				case <-t.C:
+				}
+			}
+		case resp.StatusCode >= 500:
+			if !sleepBackoff(ctx, attempt) {
+				return lastErr
+			}
+		default:
 			return lastErr
-		}
-		if c.log != nil {
-			c.log.Warn("tmdb key rejected, trying next", "status", resp.StatusCode)
 		}
 	}
 	return lastErr
+}
+
+// sleepBackoff 在重试之间做 400ms / 800ms 的退避；ctx 取消时返回 false。
+func sleepBackoff(ctx context.Context, attempt int) bool {
+	d := time.Duration(1<<attempt) * 400 * time.Millisecond
+	if d > 2*time.Second {
+		d = 2 * time.Second
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// retryAfter 读取 429 的 Retry-After（秒），上限 2 秒。
+func retryAfter(resp *http.Response) time.Duration {
+	v := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	d := time.Duration(n) * time.Second
+	if d > 2*time.Second {
+		d = 2 * time.Second
+	}
+	return d
 }
 
 // NotFoundError 表示 TMDB 返回 404：这个 ID / 季在 TMDB 上不存在。

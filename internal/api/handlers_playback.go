@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,15 +85,6 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		h.refreshSourceFromSTRM(s)
 	}
 
-	// 首次播放时短暂等待 ffprobe，让客户端一次就拿到完整轨道信息。
-	if h.prober.Enabled() {
-		chans := make([]<-chan struct{}, 0, len(sources))
-		for _, s := range sources {
-			chans = append(chans, h.prober.Enqueue(s))
-		}
-		probe.WaitAll(chans, h.cfg.ProbeSyncWait)
-	}
-
 	// 客户端切换版本时会带 MediaSourceId，把指定版本放到第一位。
 	var req struct {
 		MediaSourceId string `json:"MediaSourceId"`
@@ -103,20 +95,44 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		wantSource = queryAny(r, "MediaSourceId", "mediaSourceId")
 	}
 
-	// CDN 直链和 UA 绑定，缓存 key 要带上 UA；设备 ID 用来区分同播副本。
-	cacheKey := h.requestDeviceID(r) + "|" + itemID + "|" + wantSource + "|" + r.UserAgent()
-	if body, ok := h.playbackInfoCacheGet(cacheKey); ok {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
-		return
+	// 缓存 key 必须带用户和请求入口：响应里有当前用户的续播位置、
+	// 按 Host 生成的绝对地址，开启流鉴权时还会带 api_key。只有设备 + 条目
+	// 会让不同用户互相串进度的同时暴露 token；局域网/公网切换时也会拿到
+	// 按旧 Host 生成的不可达地址。
+	// 开启流鉴权时直接不缓存，避免把 token 存进进程内存的缓存表。
+	cacheable := !h.streamAuth.Load()
+	cacheKey := user.ID + "|" + h.requestDeviceID(r) + "|" + itemID + "|" + wantSource + "|" +
+		h.streamBase(r) + "|" + strconv.FormatBool(h.mediaPathStrm(r)) + "|" + r.UserAgent()
+	// 缓存命中放在探测之前：命中说明 30 秒内刚生成过完整响应，没必要
+	// 再为这次请求等一轮 ffprobe。
+	if cacheable {
+		if body, ok := h.playbackInfoCacheGet(cacheKey); ok {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
+	}
+
+	// 首次播放时短暂等待 ffprobe，让客户端一次就拿到完整轨道信息。
+	if h.prober.Enabled() {
+		chans := make([]<-chan struct{}, 0, len(sources))
+		for _, s := range sources {
+			chans = append(chans, h.prober.EnqueueCritical(s))
+		}
+		probe.WaitAll(chans, h.cfg.ProbeSyncWait)
+		// 探测结果只写回了数据库，已加载的 source 还是旧值（时长 0）。
+		// 重新读一次，让本次响应就能拿到刚探测到的时长/轨道。
+		if fresh, ferr := h.db.MediaSourcesByItem(itemID); ferr == nil && len(fresh) > 0 {
+			sources = fresh
+		}
 	}
 
 	// 播放会话 ID 要同时出现在 PlaybackInfo 响应和 stream 地址里。
 	// Jellyfin 客户端和反代（PanSave）靠它区分「不同设备/不同播放」。
-	// 同一设备短时间内重进同一个视频要复用，否则 PanSave 每换一个会话
-	// 就分配一份新副本，快速退出再进会连续复制文件。
-	sessionID := h.playbackSessionID(h.requestDeviceID(r), itemID)
+	// 同一用户同一设备短时间内重进同一个视频要复用，否则 PanSave 每换
+	// 一个会话就分配一份新副本，快速退出再进会连续复制文件。
+	sessionID := h.playbackSessionID(user.ID, h.requestDeviceID(r), itemID)
 	out := make([]dto.MediaSourceDto, 0, len(sources))
 	for _, s := range sources {
 		if wantSource != "" && s.ID == wantSource {
@@ -141,7 +157,9 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if h.playbackDirect.Load() && h.resolveRedirect.Load() && len(out) > 0 && !h.mediaPathStrm(r) &&
 		preferred.Cloud != "local" &&
 		!usesRelativeStreamURL(r) && h.directURLClientAllowed(r.UserAgent()) {
-		final, err := h.resolveURL(r.Context(), preferred.URL, r.UserAgent(), autoResolveTimeout)
+		// 和 serveStream 用同一个改写后的地址，缓存 key 才对得上；
+		// 否则开启 LIME_REWRITE_* 时会解析原始 host 并超时，直链加速永远不生效。
+		final, err := h.resolveURL(r.Context(), h.streamLocation(r, preferred.URL), r.UserAgent(), autoResolveTimeout)
 		if err != nil {
 			if h.resolveAuto.Load() {
 				h.log.Debug("resolve playback direct url fallback", "item", itemID, "err", err)
@@ -176,15 +194,33 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	// 先序列化再写：客户端起播前通常连发几次 PlaybackInfo，外网每次
 	// 都要过 Cloudflare（1~2 秒），缓存 30 秒能省掉重复往返。
+	// 只在探测已落定时缓存：否则会把「时长 0、没有音轨」的半成品响应
+	// 锁住 30 秒，探测随后完成客户端也只能继续拿旧的。
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(resp)
-	h.playbackInfoCachePut(cacheKey, buf.Bytes())
+	if cacheable && probeSettled(sources, h.prober.Enabled()) {
+		h.playbackInfoCachePut(cacheKey, buf.Bytes())
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// probeSettled 判断片源探测是否已经有结论（成功或失败）。
+// 只有落定的结果才适合进 PlaybackInfo 缓存，探测中的片源不能缓存。
+func probeSettled(sources []*store.MediaSource, enabled bool) bool {
+	if !enabled {
+		return true
+	}
+	for _, s := range sources {
+		if s.ProbeStatus != "done" && s.ProbeStatus != "failed" {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Handler) playbackSourceDto(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64, sessionID string) dto.MediaSourceDto {
@@ -255,7 +291,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, s := range sources {
-		h.prober.Enqueue(s)
+		h.prober.EnqueueCritical(s)
 	}
 
 	// Emby 风格的 /Videos/{id}/{mediaSourceId}/stream 把源 ID 放在路径里。
@@ -284,20 +320,56 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		h.proxyStream(w, r, src, location)
 		return
 	}
+
+	// 直链解析如果被上游明确拒绝（4xx/5xx），说明这个片源很可能坏了：
+	// 先按顺序尝试同一部片的其他版本；全部失败仍回退原始 302，
+	// 交给客户端自己跟一跳。网络超时/取消/熔断同样回退 302，不阻断播放。
 	if h.resolveRedirect.Load() {
-		// 115 的直链签名和请求 UA 有关，必须透传客户端 UA，
-		// 否则 PanSave 按 LiMe 的 UA 生成链接，播放器拿到会 403 invalid signature。
-		// 解析失败一律回退原始 302：宁可让客户端自己跟一跳，也不要 502 断播。
-		final, err := h.resolveURL(r.Context(), location, r.UserAgent(), autoResolveTimeout)
-		if err != nil {
-			if !errors.Is(err, errAutoResolveBlocked) {
-				h.log.Warn("resolve redirect fallback", "item", itemID, "err", err)
+		candidates := []*store.MediaSource{src}
+		for _, s := range sources {
+			if s.ID != src.ID && s.Cloud != "local" {
+				candidates = append(candidates, s)
 			}
-		} else if final != "" {
-			location = safeLocation(final)
+		}
+		var lastStatusErr error
+		resolved := ""
+		failedSource := src.ID
+		for i, cand := range candidates {
+			if i > 0 {
+				h.refreshSourceFromSTRM(cand)
+			}
+			loc := h.streamLocation(r, cand.URL)
+			if strings.TrimSpace(loc) == "" {
+				continue
+			}
+			final, rerr := h.resolveURL(r.Context(), loc, r.UserAgent(), autoResolveTimeout)
+			switch {
+			case rerr == nil:
+				if final != "" {
+					loc = safeLocation(final)
+				}
+				resolved, src = loc, cand
+			case isUpstreamStatusError(rerr):
+				lastStatusErr = rerr
+				failedSource = cand.ID
+				continue
+			default:
+				// 超时/取消/熔断/限流：让客户端自己跟这一跳。
+				resolved, src = loc, cand
+			}
+			break
+		}
+		if resolved == "" {
+			// 所有版本都被上游明确拒绝：仍然回退到原始 302。
+			// 解析探测只请求 1 字节 Range，个别上游会拒绝探测但放行真实
+			// 播放；这里宁可让客户端自己跟一跳，也不要用 502 提前断播。
+			h.log.Warn("all media sources rejected by upstream; fallback to original redirect",
+				"item", itemID, "source", failedSource, "err", lastStatusErr)
+		} else {
+			location = resolved
 		}
 	}
-	h.log.Info("stream redirect",
+	h.log.Debug("stream redirect",
 		"item", itemID,
 		"source", src.ID,
 		"cloud", src.Cloud,
@@ -319,6 +391,14 @@ type upstreamStatusError struct {
 
 func (e upstreamStatusError) Error() string {
 	return fmt.Sprintf("upstream status %d", e.status)
+}
+
+// isUpstreamStatusError 判断解析失败是否来自上游明确的 4xx/5xx。
+// 只有这种「片源本身坏了」的情况才应该换版本或报错；超时和取消都要
+// 保留原始 302 让客户端自己跟跳。
+func isUpstreamStatusError(err error) bool {
+	var se upstreamStatusError
+	return errors.As(err, &se)
 }
 
 // redirectResolver 只跟一跳，用来把 PanSave 的 302 换成最终 CDN 地址。
@@ -440,12 +520,24 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *
 	resolveInflight.m[key] = c
 	resolveInflight.Unlock()
 
+	// 只在「等结果」这件事上用调用方的 ctx；真正回源的那一跳用独立 ctx。
+	// 否则首个请求被播放器取消时，leader 立刻 context.Canceled，会把错误
+	// 广播给所有正在等同一链接的其他客户端。
+	budget := autoResolveTimeout
+	if d, ok := ctx.Deadline(); ok {
+		if left := time.Until(d); left > 0 {
+			budget = left
+		}
+	}
+	leaderCtx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+
 	var final string
 	var err error
-	if limiter != nil && !limiter.Acquire(ctx, priority) {
+	if limiter != nil && !limiter.Acquire(leaderCtx, priority) {
 		final, err = "", errUpstreamBusy
 	} else {
-		final, err = resolveRedirect(ctx, raw, userAgent)
+		final, err = resolveRedirect(leaderCtx, raw, userAgent)
 		if limiter != nil {
 			limiter.Release()
 		}
@@ -461,8 +553,9 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *
 	resolvedLinks.Lock()
 	switch {
 	case err != nil:
-		// 客户端自己取消的请求不缓存，否则会把一次取消放大成 30 秒不可用。
-		if !errors.Is(err, context.Canceled) {
+		// 客户端取消、或上游限流器暂时没槽位（busy）都不缓存：
+		// 前者不该放大成 30 秒不可用，后者槽位一空就应该立刻重试。
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, errUpstreamBusy) {
 			ttl := resolveFailTTL
 			// 超时/连接失败只负缓存 5 秒，给瞬时网络抖动留恢复空间。
 			if errors.Is(err, context.DeadlineExceeded) {

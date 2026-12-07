@@ -102,16 +102,26 @@ func (d *DB) Migrate() error {
 			return err
 		}
 
+		// 一个迁移文件的所有语句 + 版本标记放在同一个事务里：
+		// 中途失败时整体回滚，不会留下「半迁移」导致下次启动永远起不来。
+		tx, err := d.Begin()
+		if err != nil {
+			return err
+		}
 		for _, stmt := range splitStatements(string(raw)) {
-			if _, err := d.Exec(stmt); err != nil {
+			if _, err := tx.Exec(stmt); err != nil {
+				_ = tx.Rollback()
 				return fmt.Errorf("migration %s: %w", name, err)
 			}
 		}
-
-		if _, err := d.Exec(
+		if _, err := tx.Exec(
 			`INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)`,
 			name, time.Now().Unix(),
 		); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}

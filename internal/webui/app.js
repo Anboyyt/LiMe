@@ -843,14 +843,8 @@
         </table>
       </details>`;
 
-    // 扫描/刮削变化快，3 秒刷；其它后台任务（探测、分析、回填）8 秒刷。
-    const fastRunning = scan.Running || sc.Running;
-    if (fastRunning || (taskAct && taskAct.Running > 0)) {
-      setTimeout(() => {
-        if (document.hidden) return;
-        if ((location.hash || '#/overview') === '#/overview') route();
-      }, fastRunning ? 3000 : 8000);
-    }
+    // 后台任务进度交给全局 5 秒轮询（startTaskPolling → refreshTaskPanel）
+    // 局部刷新；这里不再整页 route()，避免每 3 秒闪一次、打断选中和悬停。
   }
 
   // ---------- 媒体库管理 ----------
@@ -1268,9 +1262,9 @@
       const seasons = await api(`/Shows/${encodeURIComponent(id)}/Seasons`);
       children = renderChildren('季', seasons.Items || []);
     } else if (it.Type === 'Season') {
-      const eps = await api(`/Shows/${encodeURIComponent(it.SeriesId)}/Episodes`);
-      const mine = (eps.Items || []).filter((e) => e.SeasonId === it.Id);
-      children = renderChildren('单集', mine);
+      // 服务端按 SeasonId 过滤，避免把整部剧所有季的集都拉下来再前端 filter。
+      const eps = await api(`/Shows/${encodeURIComponent(it.SeriesId)}/Episodes?SeasonId=${encodeURIComponent(it.Id)}&Limit=500`);
+      children = renderChildren('单集', eps.Items || []);
     }
 
     const sourceRows = sources.map((s) => {
@@ -3337,6 +3331,7 @@
       }
       case 'toggle-disabled': {
         const wasDisabled = el.dataset.disabled === '1';
+        if (!wasDisabled && !confirm('禁用该用户？禁用后无法登录和播放，可随时重新启用。')) break;
         await api(`/Users/${encodeURIComponent(el.dataset.id)}/Policy`,
           { method: 'POST', body: JSON.stringify({ IsDisabled: !wasDisabled }) });
         toast(wasDisabled ? '已启用' : '已禁用');
@@ -3361,6 +3356,7 @@
         break;
       }
       case 'delete-key':
+        if (!confirm('删除这个 API Key？使用它的客户端/脚本会立即失去访问权限，且无法恢复。')) break;
         await api('/Auth/Keys/' + encodeURIComponent(el.dataset.key), { method: 'DELETE' });
         toast('API Key 已删除');
         await route();
@@ -3685,10 +3681,13 @@
     setUserRating(el.dataset.id, Number(el.value)).catch((err) => toast(err.message, true));
   });
 
+  // 日志页最多 1000 行，逐字重绘会明显卡顿；输入停顿 180ms 再过滤。
+  let logSearchTimer = 0;
   document.addEventListener('input', (e) => {
     if (e.target.id === 'logSearch') {
       state.logQuery = e.target.value;
-      paintLogRows();
+      clearTimeout(logSearchTimer);
+      logSearchTimer = setTimeout(paintLogRows, 180);
     }
   });
 

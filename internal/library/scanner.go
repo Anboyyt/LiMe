@@ -567,9 +567,25 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	}()
 
 	var skipped int64
+	// 遍历结果只用于判断「这次扫描能不能安全清理」：
+	//   rootErrors  > 0：有根目录读取失败（未挂载、权限、IO 错误）
+	//   rootEmpty   > 0：某个根目录存在但一个文件都没扫到，而库里原本有片源
+	// 任一成立时禁止 prune，否则一次挂载抖动就会把整库片源和播放记录删光。
+	var walkMu sync.Mutex
+	rootErrors := 0
+	rootFound := make(map[string]int, len(roots))
 	go func() {
 		defer close(jobs)
 		for _, root := range roots {
+			if st, statErr := os.Stat(root); statErr != nil || !st.IsDir() {
+				walkMu.Lock()
+				rootErrors++
+				walkMu.Unlock()
+				s.log.Error("scan root unavailable; prune disabled",
+					"event", "scan.root_missing", "library", lib.Name, "root", root, "err", statErr)
+				continue
+			}
+			found := 0
 			err := walkLibraryTree(root, func(path string, isDir bool, info fs.FileInfo) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -593,6 +609,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				if !strings.EqualFold(filepath.Ext(path), ".strm") && !isLocalVideo(path) {
 					return nil
 				}
+				found++
 				rel, relErr := filepath.Rel(root, path)
 				if relErr != nil {
 					rel = filepath.Base(path)
@@ -626,8 +643,14 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				if errors.Is(err, context.Canceled) {
 					break
 				}
+				walkMu.Lock()
+				rootErrors++
+				walkMu.Unlock()
 				s.log.Warn("walk library", "library", lib.Name, "root", root, "err", err)
 			}
+			walkMu.Lock()
+			rootFound[root] = found
+			walkMu.Unlock()
 		}
 	}()
 
@@ -764,9 +787,11 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		// 快速模式也清理「遍历没看到 + 文件确实不存在」的片源：
 		// 容器停机期间删掉的内容不会产生 fsnotify 事件，不兜底就会一直留在库里。
 		s.setScanPhase("prune")
-		s.pruneUnseenSources(lib, known)
-		if count > 0 {
-			s.cleanupOrphanItems(lib)
+		if s.pruneSafe(lib, total, rootErrors, rootFound) {
+			s.pruneUnseenSources(lib, known)
+			if count > 0 {
+				s.cleanupOrphanItems(lib)
+			}
 		}
 	}
 
@@ -796,11 +821,49 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 权限变化）时条目没被 upsert，会被误删并级联删掉播放进度。
 	// 改成确认片源文件确实不存在后再删。
 	s.setScanPhase("prune")
-	s.pruneStaleItems(lib, started)
-	s.cleanupOrphanItems(lib)
-	s.pruneOutsidePaths(lib)
+	if s.pruneSafe(lib, total, rootErrors, rootFound) {
+		s.pruneStaleItems(lib, started)
+		s.cleanupOrphanItems(lib)
+		s.pruneOutsidePaths(lib)
+	}
 
 	return count, nil
+}
+
+// pruneSafe 判断这次扫描的结果是否足够可信，允许执行删除清理。
+//
+// 大库最怕的不是漏删，而是误删：Docker 在媒体盘没挂上时会静默创建一个
+// 空目录，遍历「成功」但一个文件都没有；此时若照常 prune，就会把库里
+// 全部片源删掉，playstates / 收藏再跟着外键级联删除，且当晚备份会把
+// 空库覆盖到快照里。这里要求每个根目录都真实存在、遍历无错误、且至少
+// 扫到一个文件，才允许 prune；多路径库里某个根一个文件都没扫到、但
+// 库里仍有该根下的片源时，同样视为异常并跳过。
+func (s *Scanner) pruneSafe(lib *store.Library, total, rootErrors int, rootFound map[string]int) bool {
+	if rootErrors > 0 {
+		s.log.Error("prune skipped: some library roots failed to walk",
+			"event", "scan.prune_skipped", "library", lib.Name, "root_errors", rootErrors)
+		return false
+	}
+	discovered := 0
+	for _, n := range rootFound {
+		discovered += n
+	}
+	if total > 0 && discovered == 0 {
+		s.log.Error("prune skipped: no files found but database still has sources; check volume mount",
+			"event", "scan.prune_skipped", "library", lib.Name, "db_sources", total)
+		return false
+	}
+	for root, n := range rootFound {
+		if n > 0 {
+			continue
+		}
+		if srcs, err := s.db.SourcePathsUnder(root); err == nil && len(srcs) > 0 {
+			s.log.Error("prune skipped: library root is empty but database still has sources under it",
+				"event", "scan.prune_skipped", "library", lib.Name, "root", root, "db_sources", len(srcs))
+			return false
+		}
+	}
+	return true
 }
 
 // pruneOutsidePaths 清理「片源路径已经不在当前库路径下」的条目。
@@ -1689,6 +1752,51 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 		ids = append(ids, id)
 	}
 
+	// PanSave 一次同步几百上千个文件时，逐个文件独立事务会产生几千次
+	// 提交和写锁切换。改成 200 条一个批次，和全量扫描一致。
+	var batch *store.Batch
+	pending := 0
+	flush := func() {
+		if batch == nil {
+			return
+		}
+		if pending > 0 {
+			if err := batch.Commit(); err != nil {
+				s.log.Warn("refresh batch commit", "pending", pending, "err", err)
+			}
+		} else {
+			_ = batch.Rollback()
+		}
+		batch = nil
+		pending = 0
+	}
+	apply := func(p string) {
+		var app applier = s.db
+		if batch != nil {
+			app = batch
+		}
+		id, err := s.refreshOneFile(libs, p, app)
+		if err != nil || id == "" {
+			return
+		}
+		count++
+		add(id)
+		if batch != nil {
+			pending++
+			if pending >= 200 {
+				flush()
+			}
+		}
+	}
+	defer flush()
+	begin := func() {
+		if batch == nil {
+			if nb, err := s.db.BeginBatch(); err == nil {
+				batch = nb
+			}
+		}
+	}
+
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -1708,19 +1816,16 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 				if !strings.EqualFold(filepath.Ext(p), ".strm") && !isLocalVideo(p) {
 					return nil
 				}
-				if id, err := s.refreshOneFile(libs, p); err == nil && id != "" {
-					count++
-					add(id)
-				}
+				begin()
+				apply(p)
 				return nil
 			})
 			continue
 		}
-		if id, err := s.refreshOneFile(libs, path); err == nil && id != "" {
-			count++
-			add(id)
-		}
+		begin()
+		apply(path)
 	}
+	flush()
 	if len(ids) > 0 {
 		if _, err := s.db.IndexPersonsFromItems(ids); err != nil {
 			s.log.Warn("index persons after refresh", "err", err)
@@ -1734,8 +1839,9 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 func (s *Scanner) RemoveMissing(paths []string) (int, error) {
 	removed := 0
 	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			continue // 又回来了（例如原子替换或临时改名）
+		// 只有明确「不存在」才删；权限错误、IO 抖动一律保留。
+		if _, err := os.Stat(p); err == nil || !os.IsNotExist(err) {
+			continue // 又回来了（例如原子替换或临时改名），或暂时读不到
 		}
 		if strings.EqualFold(filepath.Ext(p), ".strm") {
 			removed += s.removeSourceByPath(p)
@@ -1747,7 +1853,7 @@ func (s *Scanner) RemoveMissing(paths []string) (int, error) {
 			continue
 		}
 		for _, sp := range srcs {
-			if _, err := os.Stat(sp); err == nil {
+			if _, err := os.Stat(sp); err == nil || !os.IsNotExist(err) {
 				continue
 			}
 			removed += s.removeSourceByPath(sp)
@@ -1800,7 +1906,7 @@ func (s *Scanner) pruneEmptyParents(it *store.Item) {
 	}
 }
 
-func (s *Scanner) refreshOneFile(libs []*store.Library, path string) (string, error) {
+func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier) (string, error) {
 	lib := libraryForFile(libs, path)
 	if lib == nil {
 		s.log.Debug("refresh file: no matching library", "path", path)
@@ -1830,7 +1936,10 @@ func (s *Scanner) refreshOneFile(libs []*store.Library, path string) (string, er
 	if err != nil {
 		return "", err
 	}
-	return s.apply(s.db, lib, e, nil)
+	if app == nil {
+		app = s.db
+	}
+	return s.apply(app, lib, e, nil)
 }
 
 func libraryForFile(libs []*store.Library, path string) *store.Library {

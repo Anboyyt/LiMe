@@ -24,7 +24,10 @@ const (
 // 新库首扫或老库升级时这些查询可能命中几十万行，每个 *Item 都带
 // overview/people 等大字段，全量驻留会撑高 RSS。没读到的条目状态
 // 不会被推进，下一轮 run 会继续处理。
-const maxBackfillBatch = 50000
+// 50000 会在夜间刮削启动时把十几份完整 Item（含简介/演员 JSON）同时
+// 驻留内存，29 万条大库容易冲到 GB 级。5000 一批对吞吐影响很小，
+// 没处理到的条目下一轮 run 会继续。
+const maxBackfillBatch = 5000
 
 // scanItemsLimited 读取最多 max 条，避免整库结果集一次性进内存。
 func scanItemsLimited(rows *sql.Rows, max int) ([]*Item, error) {
@@ -927,6 +930,16 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	where, args, genreSearch := d.buildItemWhere(q)
 
 	order, orderArgs := buildOrderBy(q)
+	// 搜索先按相关性：完全相等 > 开头匹配 > 其他命中，再走用户选择的排序。
+	// 以前搜英文片名会按字母序返回，准确条目可能被挤到第二页。
+	if term := strings.TrimSpace(q.SearchTerm); term != "" {
+		prefix := term + "%"
+		order = `CASE
+  WHEN items.name = ? OR items.original_title = ? OR items.sort_name = ? THEN 0
+  WHEN items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ? THEN 1
+  ELSE 2 END, ` + order
+		orderArgs = append([]any{term, term, term, prefix, prefix, prefix}, orderArgs...)
+	}
 	// 搜索词本身是一个类型名时，标题/原名命中排在类型命中前面，
 	// 否则搜「爱情」会被两千多条类型结果把标题匹配挤到后面。
 	if genreSearch && q.SearchTerm != "" {
@@ -936,23 +949,20 @@ THEN 0 ELSE 1 END, ` + order
 		orderArgs = append([]any{like, like, like}, orderArgs...)
 	}
 
-	// 随机排序要先知道总数才能算出随机窗口；SkipTotal 只负责普通分页，
-	// 这里必须补 COUNT，否则 total=0 会让 offset 恒为 0，每次都返回
-	// rowid 最前面的同一批条目（结果看起来「不随机」）。
+	// 随机排序要先知道总数才能算出随机窗口，必须提前 COUNT。
+	// 普通分页的 COUNT 延后到取完本页：第一页不满时总数就是本页条数，
+	// 省掉一次和查询条件完全相同的全表扫描（单字搜索时这一下最贵）。
+	randomOrder := strings.Contains(order, "RANDOM()")
+	countSQL := `SELECT COUNT(*) FROM items`
+	if len(where) > 0 {
+		countSQL += " WHERE " + strings.Join(where, " AND ")
+	}
 	counted := 0
-	if !q.SkipTotal || (q.Limit > 0 && strings.Contains(order, "RANDOM()")) {
-		countSQL := `SELECT COUNT(*) FROM items`
-		if len(where) > 0 {
-			countSQL += " WHERE " + strings.Join(where, " AND ")
-		}
+	earlyCount := randomOrder && q.Limit > 0
+	if earlyCount {
 		if err := d.QueryRow(countSQL, args...).Scan(&counted); err != nil {
 			return nil, 0, err
 		}
-	}
-	// SkipTotal 的契约是「不返回总数」；上面为了随机窗口补的 COUNT 只内部用。
-	total := counted
-	if q.SkipTotal {
-		total = 0
 	}
 
 	sqlText := `SELECT ` + itemColumns + ` FROM items`
@@ -1009,7 +1019,25 @@ THEN 0 ELSE 1 END, ` + order
 		}
 		items = append(items, it)
 	}
-	return items, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	total := counted
+	if !q.SkipTotal {
+		if !earlyCount {
+			// 第一页没装满：总数就是本页条数，不用再扫一遍。
+			if q.StartIndex <= 0 && q.Limit > 0 && len(items) < q.Limit {
+				total = len(items)
+			} else if err := d.QueryRow(countSQL, args...).Scan(&total); err != nil {
+				return nil, 0, err
+			}
+		}
+	} else {
+		// SkipTotal 的契约是「不返回总数」；随机窗口内部用的 COUNT 不暴露。
+		total = 0
+	}
+	return items, total, nil
 }
 
 func (d *DB) genreExists(name string) bool {

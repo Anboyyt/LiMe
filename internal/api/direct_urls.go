@@ -44,6 +44,11 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 		usesRelativeStreamURL(r) || !h.isDirectURLClient(r.UserAgent()) {
 		return nil
 	}
+	// 开启地址改写时，serveStream 解析的是改写后的地址，和这里的原始
+	// STRM 地址不是同一个缓存 key；预热只会白打 PanSave，直接跳过。
+	if h.cfg.RewriteEnabled {
+		return nil
+	}
 	ua := r.UserAgent()
 
 	ids := make([]string, 0, len(items))

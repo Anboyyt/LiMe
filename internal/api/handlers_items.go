@@ -840,10 +840,18 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 			q.StartIndex -= personTotal
 		}
 		if q.Limit <= 0 {
-			// 这一页已经被人物占满，不用再查媒体。
+			// 这一页已经被人物占满：总数仍要算上媒体，否则客户端只看到
+			// personTotal，翻到人物之后永远翻不到媒体结果。
+			mediaTotal := 0
+			mq := q
+			mq.StartIndex = 0
+			mq.Limit = 1
+			if _, n, qerr := h.db.QueryItems(mq); qerr == nil {
+				mediaTotal = n
+			}
 			writeJSON(w, http.StatusOK, dto.QueryResult{
 				Items:            personOut,
-				TotalRecordCount: personTotal,
+				TotalRecordCount: personTotal + mediaTotal,
 				StartIndex:       reqStart,
 			})
 			return
@@ -892,8 +900,10 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	out := h.itemsToDto(r, user, items, parseItemFields(r))
 	if len(personOut) > 0 {
 		out = append(personOut, out...)
-		total += personTotal
 	}
+	// 人物页翻完之后 personOut 为空，但总数仍要含人物，否则客户端会以为
+	// 结果只有媒体、或者人物被漏算。
+	total += personTotal
 
 	writeJSON(w, http.StatusOK, dto.QueryResult{
 		Items:            out,
@@ -1116,11 +1126,31 @@ func humanSize(size int64) string {
 	return fmt.Sprintf("%.0fMB", float64(size)/1e6)
 }
 
+func firstPositive(vals ...int64) int64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64) dto.MediaSourceDto {
 	streams, _ := h.db.MediaStreamsBySource(s.ID)
 
 	bitrate := sourceBitrate(s, runtimeTicks)
 	ms, defaultAudio := h.mediaStreamDtos(r, itemID, s, streams, bitrate, true)
+
+	// 默认字幕索引：orderSubtitles 会把简体/繁体排到前面并标 IsDefault。
+	// 只给 IsDefault、不带 index 的客户端不会自己选中文字幕，会把索引补上。
+	var defaultSubtitle *int
+	for i := range ms {
+		if ms[i].Type == "Subtitle" && ms[i].IsDefault {
+			idx := ms[i].Index
+			defaultSubtitle = &idx
+			break
+		}
+	}
 
 	name := sourceDisplayName(s, streams, bitrate)
 	// Path 给 PanSave 观察（必须是 /strm 形状），DirectStreamUrl 才是客户端
@@ -1129,23 +1159,25 @@ func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaS
 	streamURL := h.mediaStreamURL(r, itemID, s.ID)
 
 	return dto.MediaSourceDto{
-		Protocol:                   "Http",
-		Id:                         s.ID,
-		Path:                       pathURL,
-		DirectStreamUrl:            streamURL,
-		Type:                       "Default",
-		Name:                       name,
-		Container:                  s.Container,
-		Size:                       s.Size,
-		Bitrate:                    bitrate,
-		IsRemote:                   true,
-		SupportsDirectPlay:         true,
-		SupportsDirectStream:       true,
-		SupportsTranscoding:        false,
-		RunTimeTicks:               s.DurationTicks,
+		Protocol:             "Http",
+		Id:                   s.ID,
+		Path:                 pathURL,
+		DirectStreamUrl:      streamURL,
+		Type:                 "Default",
+		Name:                 name,
+		Container:            s.Container,
+		Size:                 s.Size,
+		Bitrate:              bitrate,
+		IsRemote:             true,
+		SupportsDirectPlay:   true,
+		SupportsDirectStream: true,
+		SupportsTranscoding:  false,
+		// 片源还没探测出时长时回退条目时长（TMDB/NFO 可能已经有了），
+		// 否则详情页起播前一直显示未知时长。
+		RunTimeTicks:               firstPositive(s.DurationTicks, runtimeTicks),
 		MediaStreams:               ms,
 		DefaultAudioStreamIndex:    defaultAudio,
-		DefaultSubtitleStreamIndex: nil,
+		DefaultSubtitleStreamIndex: defaultSubtitle,
 	}
 }
 
@@ -1936,8 +1968,10 @@ func videoRangeType(v string) string {
 
 func languageLabel(code string) string {
 	switch strings.ToLower(code) {
-	case "chi", "zho", "zh":
+	case "chi", "zho", "zh", "zh-cn", "zh-hans":
 		return "国语"
+	case "zh-tw", "zh-hant":
+		return "繁中"
 	case "yue":
 		return "粤语"
 	case "jpn", "ja":
@@ -1946,9 +1980,13 @@ func languageLabel(code string) string {
 		return "英语"
 	case "kor", "ko":
 		return "韩语"
-	default:
-		return strings.ToUpper(code)
+	case "und":
+		return "未标注"
 	}
+	if code == "" {
+		return ""
+	}
+	return strings.ToUpper(code)
 }
 
 func channelLabel(ch int) string {

@@ -138,11 +138,23 @@ func (h *Handler) itemFilters2(w http.ResponseWriter, r *http.Request) {
 	for _, name := range opts.Genres {
 		genres = append(genres, nameIDPair{Name: name, Id: genreID(name)})
 	}
+	// 语言筛选：从已探测的 media_streams 聚合，别再返回空列表。
+	audioLangs, subLangs, langErr := h.db.MediaStreamLanguages(libIDs)
+	if langErr != nil {
+		h.log.Warn("load stream languages", "err", langErr)
+	}
+	pairs := func(langs []string) []nameValuePair {
+		out := make([]nameValuePair, 0, len(langs))
+		for _, l := range langs {
+			out = append(out, nameValuePair{Name: languageLabel(l), Value: l})
+		}
+		return out
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"Genres":            genres,
 		"Tags":              []string{},
-		"AudioLanguages":    []nameValuePair{},
-		"SubtitleLanguages": []nameValuePair{},
+		"AudioLanguages":    pairs(audioLangs),
+		"SubtitleLanguages": pairs(subLangs),
 	})
 }
 

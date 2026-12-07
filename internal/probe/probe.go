@@ -32,11 +32,14 @@ type Prober struct {
 	db         *store.DB
 	log        *slog.Logger
 	timeout    time.Duration
-	queue      chan probeJob // 高优先级：播放/当前剧集
-	lowQueue   chan probeJob // 低优先级：夜间批量/回填
-	workers    int
-	ingestMax  int
-	recentDays int
+	// criticalQueue 只给 PlaybackInfo 起播用：用户正在等这一次探测结果，
+	// 不能被几十集章节回填或夜间批量排在前面。
+	criticalQueue chan probeJob
+	queue         chan probeJob // 高优先级：新入库/当前剧集
+	lowQueue      chan probeJob // 低优先级：夜间批量/回填
+	workers       int
+	ingestMax     int
+	recentDays    int
 
 	// 指纹分析的默认参数；面板设置（segment_concurrency /
 	// segment_prefer_low_bitrate）运行时优先。
@@ -83,6 +86,9 @@ type probeJob struct {
 	key          string
 	sourceID     string
 	segmentsOnly bool
+	// critical 表示用户在等这个结果（PlaybackInfo 同步等待），
+	// 占用上游槽位时走 Critical，并优先被 worker 取走。
+	critical bool
 }
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
@@ -90,6 +96,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		db:             db,
 		log:            log.With("component", "probe"),
 		timeout:        cfg.ProbeTimeout,
+		criticalQueue:  make(chan probeJob, 256),
 		queue:          make(chan probeJob, 4096),
 		lowQueue:       make(chan probeJob, 4096),
 		lowWake:        make(chan struct{}, 1),
@@ -331,20 +338,26 @@ func (p *Prober) recentDaysValue() int {
 // Enqueue 把片源加入探测队列，返回一个完成信号（已在探测中则返回现有的）。
 // 默认是高优先级；夜间批量请用 EnqueueLow。
 func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
-	return p.enqueueProbe(src, true)
+	return p.enqueueProbe(src, p.queue, false)
+}
+
+// EnqueueCritical 给 PlaybackInfo 用：用户在等这次探测，必须优先。
+func (p *Prober) EnqueueCritical(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueProbe(src, p.criticalQueue, true)
 }
 
 // EnqueueLow 把片源放进夜间/回填队列。播放活动时这类任务让出预留并发。
 func (p *Prober) EnqueueLow(src *store.MediaSource) <-chan struct{} {
-	return p.enqueueProbe(src, false)
+	return p.enqueueProbe(src, p.lowQueue, false)
 }
 
-func (p *Prober) enqueueProbe(src *store.MediaSource, high bool) <-chan struct{} {
+func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical bool) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || src == nil {
 		return nil
 	}
-	// done 缓存永久有效；failed 隔 24 小时再试，避免反复打不通的源。
-	if src.ProbeStatus == "done" {
+	// done 缓存永久有效，除非探测成功却没拿到时长（HLS/TS 等）：
+	// 这种 7 天后重探一次，不能因为 status=done 就永远缺时长。
+	if src.ProbeStatus == "done" && !needsRuntimeRetry(src) {
 		return nil
 	}
 	if src.ProbeStatus == "failed" && time.Since(src.UpdatedAt) < 24*time.Hour {
@@ -360,20 +373,25 @@ func (p *Prober) enqueueProbe(src *store.MediaSource, high bool) <-chan struct{}
 	p.inflight[src.ID] = ch
 	p.mu.Unlock()
 
-	q := p.queue
-	if !high {
-		q = p.lowQueue
-	}
 	if q == nil {
 		q = p.queue
 	}
+	job := probeJob{key: src.ID, sourceID: src.ID, critical: critical}
 	select {
-	case q <- probeJob{key: src.ID, sourceID: src.ID}:
-		if !high {
+	case q <- job:
+		if q == p.lowQueue {
 			p.signalLow()
 		}
 		return ch
 	default:
+		// critical 队列满时降级到普通高优先级队列，绝不直接丢弃起播请求。
+		if critical && p.queue != nil {
+			select {
+			case p.queue <- job:
+				return ch
+			default:
+			}
+		}
 		p.mu.Lock()
 		delete(p.inflight, src.ID)
 		p.mu.Unlock()
@@ -391,7 +409,7 @@ func (p *Prober) SetUpstreamLimiter(l *upstream.Limiter) {
 	p.upstream.Store(l)
 }
 
-func (p *Prober) acquireUpstream() func() {
+func (p *Prober) acquireUpstream(critical bool) func() {
 	if p == nil {
 		return func() {}
 	}
@@ -399,9 +417,17 @@ func (p *Prober) acquireUpstream() func() {
 	if l == nil {
 		return func() {}
 	}
-	// 探测是后台任务，播放中让出预留槽位；这里使用 Background，
-	// 等待槽位不占用 ffprobe 自己的超时时间。
-	if !l.Acquire(context.Background(), upstream.Background) {
+	priority := upstream.Background
+	// 起播探测走 Critical，播放中也能拿到预留槽位；等待最多 5 秒，
+	// 避免限流器被后台任务占满时 worker 永久卡在 Acquire 上。
+	ctx := context.Background()
+	if critical {
+		priority = upstream.Critical
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	if !l.Acquire(ctx, priority) {
 		return func() {}
 	}
 	return l.Release
@@ -924,8 +950,10 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 		}
 		n := 0
 		chans := make([]<-chan struct{}, 0, len(srcs))
+		// 整剧章节回填放低优先级：不能把用户下一集的起播探测排到 50 个
+		// 章节任务后面（每集都是一次远程 ffprobe）。
 		for _, s := range srcs {
-			if ch := p.EnqueueSegments(s); ch != nil {
+			if ch := p.EnqueueSegmentsLow(s); ch != nil {
 				chans = append(chans, ch)
 				n++
 			}
@@ -1188,7 +1216,13 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 
 func (p *Prober) worker() {
 	for {
-		// 高优先级优先；只有拿到低优先级名额才碰夜间/回填队列。
+		// 起播探测 > 新入库/当前剧集 > 夜间/回填。
+		select {
+		case job := <-p.criticalQueue:
+			p.runJob(job)
+			continue
+		default:
+		}
 		select {
 		case job := <-p.queue:
 			p.runJob(job)
@@ -1199,6 +1233,10 @@ func (p *Prober) worker() {
 		if p.tryLow() {
 			processed := false
 			select {
+			case job := <-p.criticalQueue:
+				p.releaseLowWake()
+				p.runJob(job)
+				processed = true
 			case job := <-p.queue:
 				p.releaseLowWake()
 				p.runJob(job)
@@ -1216,6 +1254,8 @@ func (p *Prober) worker() {
 		}
 
 		select {
+		case job := <-p.criticalQueue:
+			p.runJob(job)
 		case job := <-p.queue:
 			p.runJob(job)
 		case <-p.lowWake:
@@ -1233,7 +1273,7 @@ func (p *Prober) runJob(job probeJob) {
 	if job.segmentsOnly {
 		p.segmentOne(job.sourceID)
 	} else {
-		p.probeOne(job.sourceID)
+		p.probeOne(job.sourceID, job.critical)
 	}
 	p.finishJob(job.key)
 }
@@ -1247,7 +1287,14 @@ func (p *Prober) finishJob(key string) {
 	p.mu.Unlock()
 }
 
-func (p *Prober) probeOne(id string) {
+// runtimeRetryAfter 是「探测成功但没有时长」的重试间隔。
+const runtimeRetryAfter = 7 * 24 * time.Hour
+
+func needsRuntimeRetry(src *store.MediaSource) bool {
+	return src != nil && src.DurationTicks == 0 && time.Since(src.UpdatedAt) >= runtimeRetryAfter
+}
+
+func (p *Prober) probeOne(id string, critical bool) {
 	if p.paused.Load() {
 		return
 	}
@@ -1256,11 +1303,11 @@ func (p *Prober) probeOne(id string) {
 		p.log.Warn("probe load source failed", "source", id, "err", err)
 		return
 	}
-	if src.ProbeStatus == "done" || strings.TrimSpace(src.URL) == "" {
+	if (src.ProbeStatus == "done" && !needsRuntimeRetry(src)) || strings.TrimSpace(src.URL) == "" {
 		return
 	}
 
-	res, err := p.run(src.URL)
+	res, err := p.run(src.URL, critical)
 	if err != nil {
 		_ = p.db.SetProbeResult(id, "failed", 0)
 		p.log.Warn("probe failed", "item", src.ItemID, "err", err)
@@ -1322,7 +1369,7 @@ func (p *Prober) segmentOne(sourceID string) {
 }
 
 func (p *Prober) runChapters(rawURL string) (*ffprobeResult, error) {
-	release := p.acquireUpstream()
+	release := p.acquireUpstream(false)
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
@@ -1532,8 +1579,8 @@ type ffStream struct {
 	} `json:"side_data_list"`
 }
 
-func (p *Prober) run(rawURL string) (*ffprobeResult, error) {
-	release := p.acquireUpstream()
+func (p *Prober) run(rawURL string, critical bool) (*ffprobeResult, error) {
+	release := p.acquireUpstream(critical)
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()

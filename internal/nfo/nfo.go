@@ -187,10 +187,9 @@ func Parse(data []byte) (*Metadata, error) {
 		m.Plot = m.Outline
 	}
 
+	// <tag> 是资源标签（中文字幕、4K、合集），不是类型；拿它兜底会把
+	// 这些词污染进 Genres 筛选。没有 <genre> 就留空。
 	m.Genres = cleanGenres(raw.Genre)
-	if len(m.Genres) == 0 {
-		m.Genres = cleanGenres(raw.Tag)
-	}
 	if len(m.Genres) > 20 {
 		m.Genres = m.Genres[:20]
 	}

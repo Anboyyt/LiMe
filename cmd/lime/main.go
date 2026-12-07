@@ -232,8 +232,11 @@ func main() {
 		logger.Warn("item genres index unavailable", "err", err)
 	}
 	// 老库升级后的补数据任务放后台：100 万条目时拼音/评分/persons 可能要几分钟，
-	// 不能卡住 HTTP 启动。
+	// 不能卡住 HTTP 启动。它们和启动扫描都是批量写，必须等扫描结束再跑，
+	// 否则两边抢 SQLite 唯一写锁，扫描批次会因 busy_timeout 静默失败。
+	scanDone := make(chan struct{})
 	go func() {
+		<-scanDone
 		if err := db.BackfillRatingScores(); err != nil {
 			logger.Warn("backfill rating scores", "err", err)
 		}
@@ -394,14 +397,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 实时监控先启动：它只负责加 inotify watch 和收集事件，启动对账会
+	// 自己等扫描结束（reconcile 里有 scanner.Status().Running 判断），
+	// 因此扫描期间的新增/删除不会丢，也不会和扫描抢写锁。
+	if len(libs) > 0 {
+		go monitor.Run(ctx)
+	}
+
 	// 启动后异步扫描，不阻塞 HTTP 服务。
-	// 扫描结束之后再启动实时监控：monitor 的启动对账会大批量写片源表，
-	// 和扫描并发时会互相抢 SQLite 写锁，扫描的每个批次都会 database is locked
-	// 然后整轮变成 0 条（Art-Lime 上实测 2272 条全失败）。
+	// 启动扫描用增量模式：29 万条全量重写每条 6-8 条 SQL，重启后要很久
+	// 才能恢复实时入库；增量模式按 mtime/size 跳过未变化文件。
+	// 需要彻底清理时在面板里手动执行全量扫描。
 	if len(libs) > 0 && cfg.ScanOnStart {
 		go func() {
+			defer close(scanDone)
 			start := time.Now()
-			count, err := scanner.ScanAll()
+			count, err := scanner.ScanAllFast()
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					logger.Info("initial scan stopped by user", "strm", count)
@@ -411,12 +422,12 @@ func main() {
 			} else {
 				logger.Info("initial scan done", "event", "scan.initial_finish", "strm", count, "dur", time.Since(start).String())
 			}
-			// 扫描失败也要开监控，否则整个实时功能都没了。
-			go monitor.Run(ctx)
 		}()
-	} else if len(libs) > 0 {
-		logger.Info("startup scan disabled; POST /Library/Refresh to scan manually")
-		go monitor.Run(ctx)
+	} else {
+		if len(libs) > 0 {
+			logger.Info("startup scan disabled; POST /Library/Refresh to scan manually")
+		}
+		close(scanDone)
 	}
 
 	// 周期性重扫
@@ -426,7 +437,7 @@ func main() {
 			defer ticker.Stop()
 			for range ticker.C {
 				start := time.Now()
-				count, err := scanner.ScanAll()
+				count, err := scanner.ScanAllFast()
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						logger.Info("periodic scan stopped by user", "strm", count)
@@ -491,14 +502,19 @@ func runDailyScan(cfg config.Config, db *store.DB, scanner *library.Scanner, scr
 			key := now.Format("2006-01-02") + " " + at
 			if lastRun != key {
 				lastRun = key
-				runDailyScanOnce(cfg, db, scanner, scraper, logger)
+				if err := runDailyScanOnce(cfg, db, scanner, scraper, logger); err != nil &&
+					strings.Contains(err.Error(), "scan already running") {
+					// 撞上启动扫描/手动扫描：10 分钟后补跑，最多 3 次，
+					// 不能因为一次时间点冲突就整天不扫。
+					go retryDailyScan(cfg, db, scanner, scraper, logger, 3)
+				}
 			}
 		}
 		time.Sleep(time.Minute)
 	}
 }
 
-func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, logger *slog.Logger) {
+func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, logger *slog.Logger) error {
 	nightly.Mu.Lock()
 	defer nightly.Mu.Unlock()
 	start := time.Now()
@@ -506,13 +522,27 @@ func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner,
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			logger.Info("daily scan stopped by user", "strm", count)
-			return
+			return nil
 		}
 		logger.Error("daily scan failed", "err", err)
-		return
+		return err
 	}
 	logger.Info("daily scan done", "event", "scan.daily_finish", "strm", count, "dur", time.Since(start).String())
 	cleanupImageCache(cfg.DataDir, logger)
+	return nil
+}
+
+// retryDailyScan 在每日扫描撞上其他扫描时补跑。每次间隔 10 分钟。
+func retryDailyScan(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, logger *slog.Logger, attempts int) {
+	for i := 0; i < attempts; i++ {
+		time.Sleep(10 * time.Minute)
+		if err := runDailyScanOnce(cfg, db, scanner, scraper, logger); err == nil {
+			return
+		} else if !strings.Contains(err.Error(), "scan already running") {
+			return
+		}
+	}
+	logger.Warn("daily scan retry exhausted; will run at next scheduled time")
 }
 
 // runDailyScrape 独立的每日刮削任务，和扫描互不联动。

@@ -11,7 +11,15 @@
     user: JSON.parse(localStorage.getItem('lime.app.user') || 'null'),
     views: [],
     list: null,
+    loadingMore: false,
   };
+
+  // 返回上一页时恢复滚动位置：详情页打开前停在列表中部，
+  // 浏览器返回不该跳回顶部再重新拉一遍。
+  const scrollPos = new Map();
+  let lastHash = location.hash || '#/';
+  let restoreScrollY = 0;
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
   const LOCAL_PLAYERS = [
     ['potplayer', 'PotPlayer'],
@@ -305,6 +313,7 @@
 
   async function route() {
     const seq = ++routeSeq;
+    restoreScrollY = scrollPos.get(location.hash || '#/') || 0;
     if (homeObserver) {
       homeObserver.disconnect();
       homeObserver = null;
@@ -339,6 +348,10 @@
       if (btn) btn.onclick = () => route();
     } finally {
       clearTimeout(routeTimer);
+      // 图片懒加载会让布局略晚一点稳定，下一帧再对齐一次滚动位置。
+      if (restoreScrollY > 0) {
+        requestAnimationFrame(() => window.scrollTo({ top: restoreScrollY }));
+      }
     }
   }
 
@@ -432,7 +445,7 @@
     });
     view.querySelectorAll('.rail-wrap').forEach(wireRail);
     setupHomeMore(homeRailSeq);
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: restoreScrollY || 0 });
   }
 
   // 滚到首页底部再加载下一批媒体库的最新入库。
@@ -601,7 +614,7 @@
       b.onclick = () => renderLibrary(id, b.dataset.sort, ++routeSeq);
     });
     paintGrid();
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: restoreScrollY || 0 });
   }
 
   function updateListFooter() {
@@ -629,26 +642,42 @@
     updateListFooter();
   }
 
+  // 加载更多期间禁用按钮：手机上连点两下会用同一个 StartIndex 取两页，
+  // 结果重复追加、之后的偏移也错位。
+  function setLoadingMore(on) {
+    state.loadingMore = on;
+    const btn = $('#loadMore');
+    if (!btn) return;
+    btn.disabled = on;
+    btn.textContent = on ? '加载中…' : '加载更多';
+  }
+
   async function loadMore() {
     const list = state.list;
-    if (!list) return;
-    const before = list.items.length;
-    const data = await api('/Items?' + new URLSearchParams({
-      ParentId: list.id,
-      Recursive: 'true',
-      IncludeItemTypes: list.type,
-      SortBy: list.sort,
-      SortOrder: list.order || sortOrder(list.sort),
-      Limit: '60',
-      StartIndex: String(before),
-    }));
-    const newItems = data.Items || [];
-    list.items.push(...newItems);
-    list.total = data.TotalRecordCount || list.total;
-    // 只追加新卡片，避免整块网格重绘导致图片闪烁和滚动跳动。
-    const grid = $('#grid');
-    if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
-    updateListFooter();
+    if (!list || state.loadingMore) return;
+    state.loadingMore = true;
+    setLoadingMore(true);
+    try {
+      const before = list.items.length;
+      const data = await api('/Items?' + new URLSearchParams({
+        ParentId: list.id,
+        Recursive: 'true',
+        IncludeItemTypes: list.type,
+        SortBy: list.sort,
+        SortOrder: list.order || sortOrder(list.sort),
+        Limit: '60',
+        StartIndex: String(before),
+      }));
+      const newItems = data.Items || [];
+      list.items.push(...newItems);
+      list.total = data.TotalRecordCount || list.total;
+      // 只追加新卡片，避免整块网格重绘导致图片闪烁和滚动跳动。
+      const grid = $('#grid');
+      if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+    } finally {
+      state.loadingMore = false;
+      updateListFooter();
+    }
   }
 
   // ---------- 搜索 ----------
@@ -743,27 +772,32 @@
   async function loadSearchMore() {
     const s = state.search;
     const f = state.searchFilters || {};
-    if (!s) return;
-    const [sortBy, sortOrder] = SEARCH_SORTS[f.sort] || SEARCH_SORTS.recent;
-    const params = new URLSearchParams({
-      Recursive: 'true',
-      SearchTerm: s.term,
-      IncludeItemTypes: f.type || 'Movie,Series,Episode',
-      SortBy: sortBy,
-      SortOrder: sortOrder,
-      Limit: '60',
-      StartIndex: String(s.items.length),
-    });
-    if (f.genre) params.set('Genres', f.genre);
-    if (f.year) params.set('Years', f.year);
-    const data = await api('/Items?' + params);
-    const newItems = data.Items || [];
-    s.items.push(...newItems);
-    s.total = data.TotalRecordCount || s.total;
-    // 只追加新卡片，避免整块搜索结果重绘。
-    const grid = $('#searchGrid');
-    if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
-    paintSearchMore();
+    if (!s || state.loadingMore) return;
+    state.loadingMore = true;
+    try {
+      const [sortBy, sortOrder] = SEARCH_SORTS[f.sort] || SEARCH_SORTS.recent;
+      const params = new URLSearchParams({
+        Recursive: 'true',
+        SearchTerm: s.term,
+        IncludeItemTypes: f.type || 'Movie,Series,Episode',
+        SortBy: sortBy,
+        SortOrder: sortOrder,
+        Limit: '60',
+        StartIndex: String(s.items.length),
+      });
+      if (f.genre) params.set('Genres', f.genre);
+      if (f.year) params.set('Years', f.year);
+      const data = await api('/Items?' + params);
+      const newItems = data.Items || [];
+      s.items.push(...newItems);
+      s.total = data.TotalRecordCount || s.total;
+      // 只追加新卡片，避免整块搜索结果重绘。
+      const grid = $('#searchGrid');
+      if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+    } finally {
+      state.loadingMore = false;
+      paintSearchMore();
+    }
   }
 
   // ---------- 收藏 ----------
@@ -783,7 +817,7 @@
         <span class="muted">共 ${data.TotalRecordCount || 0} 条</span></div>
       <div class="grid">${items.map(card).join('') || '<div class="empty" style="grid-column:1/-1">还没有收藏，详情页点「收藏」即可</div>'}</div>
     </div>`;
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: restoreScrollY || 0 });
   }
 
   // ---------- 类型 / 演员浏览 ----------
@@ -811,7 +845,7 @@
       <div style="text-align:center;margin-top:24px" id="browseMore"></div>
     </div>`;
     paintBrowseMore();
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: restoreScrollY || 0 });
   }
 
   function paintBrowseMore() {
@@ -828,24 +862,29 @@
 
   async function loadBrowseMore() {
     const b = state.browse;
-    if (!b) return;
-    const params = new URLSearchParams({
-      Recursive: 'true',
-      IncludeItemTypes: 'Movie,Series',
-      Limit: '60',
-      StartIndex: String(b.items.length),
-      SortBy: 'DateCreated',
-      SortOrder: 'Descending',
-    });
-    if (b.kind === 'genre') params.set('Genres', b.value);
-    else params.set('Person', b.value);
+    if (!b || state.loadingMore) return;
+    state.loadingMore = true;
+    try {
+      const params = new URLSearchParams({
+        Recursive: 'true',
+        IncludeItemTypes: 'Movie,Series',
+        Limit: '60',
+        StartIndex: String(b.items.length),
+        SortBy: 'DateCreated',
+        SortOrder: 'Descending',
+      });
+      if (b.kind === 'genre') params.set('Genres', b.value);
+      else params.set('Person', b.value);
 
-    const data = await api('/Items?' + params);
-    b.items.push(...(data.Items || []));
-    b.total = data.TotalRecordCount || b.total;
-    const grid = $('#browseGrid');
-    if (grid) grid.innerHTML = b.items.map(card).join('');
-    paintBrowseMore();
+      const data = await api('/Items?' + params);
+      b.items.push(...(data.Items || []));
+      b.total = data.TotalRecordCount || b.total;
+      const grid = $('#browseGrid');
+      if (grid) grid.innerHTML = b.items.map(card).join('');
+    } finally {
+      state.loadingMore = false;
+      paintBrowseMore();
+    }
   }
 
   // ---------- 详情 ----------
@@ -855,6 +894,11 @@
     const playable = it.Type === 'Movie' || it.Type === 'Episode';
     const isAdmin = !!(state.user && state.user.Policy && state.user.Policy.IsAdministrator);
     const canIdentify = isAdmin && (it.Type === 'Movie' || it.Type === 'Series');
+
+    // 相似推荐和季/集查询互不依赖，先发出去并行跑，别串在详情页瀑布末尾。
+    const similarPromise = ['Movie', 'Series', 'Episode', 'Season'].includes(it.Type)
+      ? api(`/Items/${encodeURIComponent(id)}/Similar?Limit=12`).catch(() => ({ Items: [] }))
+      : Promise.resolve({ Items: [] });
 
     let childrenHTML = '';
     let nextItem = null;
@@ -871,20 +915,19 @@
         // 没看过：回退到第一季第一集，提供「开始观看」。
         const firstSeason = (seasons.Items || [])[0];
         if (firstSeason) {
-          const eps = await api(`/Shows/${encodeURIComponent(id)}/Episodes`);
-          nextItem = (eps.Items || []).find((e) => e.SeasonId === firstSeason.Id) || null;
+          const eps = await api(`/Shows/${encodeURIComponent(id)}/Episodes?SeasonId=${encodeURIComponent(firstSeason.Id)}&Limit=500`);
+          nextItem = (eps.Items || [])[0] || null;
         }
       }
     } else if (it.Type === 'Season') {
       const eps = await api(`/Shows/${encodeURIComponent(it.SeriesId)}/Episodes?SeasonId=${encodeURIComponent(it.Id)}&Limit=500`);
       childrenHTML = episodeSection(eps.Items || []);
     } else if (it.Type === 'Episode' && it.SeriesId) {
-      const eps = await api(`/Shows/${encodeURIComponent(it.SeriesId)}/Episodes`);
-      const list = (eps.Items || []).slice().sort((a, b) =>
-        (a.ParentIndexNumber || 0) - (b.ParentIndexNumber || 0) ||
-        (a.IndexNumber || 0) - (b.IndexNumber || 0));
-      const idx = list.findIndex((e) => e.Id === it.Id);
-      if (idx >= 0 && idx + 1 < list.length) nextItem = list[idx + 1];
+      // NextUp 直接给出「下一集未看」，比拉整部剧所有集再排序便宜得多，
+      // 长剧也不会因为服务端默认分页截断而找不到下一集。
+      const nextUp = await api(`/Shows/NextUp?SeriesId=${encodeURIComponent(it.SeriesId)}&Limit=3`)
+        .catch(() => ({ Items: [] }));
+      nextItem = (nextUp.Items || []).find((e) => e.Id !== it.Id) || null;
     }
 
     const bg = imageUrl(it, 'Backdrop') || imageUrl(it);
@@ -909,15 +952,7 @@
     if (it.SeriesId) parents.push(`<a class="btn" href="#/item/${encodeURIComponent(it.SeriesId)}">所属剧集</a>`);
     if (it.SeasonId) parents.push(`<a class="btn" href="#/item/${encodeURIComponent(it.SeasonId)}">所属季</a>`);
 
-    let similarItems = [];
-    if (['Movie', 'Series', 'Episode', 'Season'].includes(it.Type)) {
-      try {
-        const sim = await api(`/Items/${encodeURIComponent(id)}/Similar?Limit=12`);
-        similarItems = sim.Items || [];
-      } catch (e) {
-        similarItems = [];
-      }
-    }
+    const similarItems = (await similarPromise).Items || [];
 
     const sources = it.MediaSources || [];
     const curPlayer = localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
@@ -1004,7 +1039,7 @@
     view.querySelectorAll('[data-episode]').forEach((el) => {
       el.onclick = () => { location.hash = `#/item/${encodeURIComponent(el.dataset.episode)}`; };
     });
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: restoreScrollY || 0 });
   }
 
   // 手动识别：搜索 TMDB，选中后改 ID 并重新刮削。
@@ -1170,6 +1205,12 @@
     await playItem(it);
   }
 
+  // 手机/平板浏览器没有 PotPlayer 协议处理器，主「播放」直接进内置
+  // 播放器；桌面端仍默认唤起本地播放器。
+  function preferInternalPlayer() {
+    return /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  }
+
   async function playItem(it) {
     if (!it.MediaSources || !it.MediaSources.length) {
       const full = await api('/Items/' + encodeURIComponent(it.Id));
@@ -1177,6 +1218,10 @@
     }
     const src = (it.MediaSources || [])[0];
     if (!src) return toast('没有片源', true);
+    if (preferInternalPlayer()) {
+      return playSource(it, src.DirectStreamUrl || src.Path, src.Container,
+        0, src.MediaStreams || [], it.MediaSources || [], 0);
+    }
     return playLocal(it.Id, src.Id);
   }
 
@@ -1219,9 +1264,30 @@
     return [0.75, 1, 1.25, 1.5, 2].includes(rate) ? rate : 1;
   }
 
+  // 结束当前会话：停心跳并上报 Stopped。切片源/重试/关闭都先走它，
+  // 否则旧的 10 秒心跳会一直用旧 sid 上报，形成幽灵会话。
+  function stopSession(video) {
+    if (!session) return;
+    const cur = session;
+    session = null;
+    if (cur.timer) clearInterval(cur.timer);
+    if (video) {
+      api('/Sessions/Playing/Stopped', {
+        method: 'POST',
+        body: JSON.stringify({
+          ItemId: cur.itemID,
+          PlaySessionId: cur.id,
+          PositionTicks: Math.round((video.currentTime || 0) * 10000000),
+        }),
+      }).catch(() => {});
+    }
+  }
+
   function openPlayer(it, url, startTicks, streams, sources, sourceIdx) {
     const player = $('#player');
     const video = $('#video');
+    // 切片源/重试会再次进来：先把上一个会话收尾，避免心跳泄漏。
+    stopSession(video);
     $('#playerTitle').textContent = it.Name;
     $('#playerHint').textContent = '浏览器直接播放，失败请用官方客户端';
     player.classList.remove('hidden');
@@ -1237,6 +1303,8 @@
     session = { id: sid, itemID: it.Id, timer: 0, sent: false };
 
     const send = (path, extra = {}) => {
+      // 会话已经被下一次 openPlayer 替换时，旧监听器不许再上报。
+      if (!session || session.id !== sid) return;
       api(path, {
         method: 'POST',
         body: JSON.stringify({
@@ -1254,9 +1322,11 @@
         video.currentTime = startTicks / 10000000;
       }
       send('/Sessions/Playing');
-      session.timer = setInterval(() => {
-        if (!video.paused) send('/Sessions/Playing/Progress');
-      }, 10000);
+      if (session && session.id === sid) {
+        session.timer = setInterval(() => {
+          if (!video.paused) send('/Sessions/Playing/Progress');
+        }, 10000);
+      }
     };
     video.onwaiting = () => {
       $('#playerHint').textContent = '缓冲中…';
@@ -1264,12 +1334,12 @@
     video.onplaying = () => {
       $('#playerHint').textContent = '浏览器直接播放，失败请用官方客户端';
     };
-    // 暂停/恢复立刻上报一次，否则要等到下一次进度心跳，
-    // 服务端和其他客户端的暂停状态会滞后。
-    video.addEventListener('play', () => send('/Sessions/Playing/Progress'));
-    video.addEventListener('pause', () => {
+    // 用 on* 赋值而不是 addEventListener：openPlayer 会重复进入，
+    // addEventListener 会越叠越多，旧闭包也跟着上报。
+    video.onplay = () => send('/Sessions/Playing/Progress');
+    video.onpause = () => {
       if (!video.ended) send('/Sessions/Playing/Progress');
-    });
+    };
     video.onerror = () => {
       $('#playerHint').innerHTML = '播放失败，<a href="#" id="playerRetry">重试</a>，或复制直链用 VLC / 官方客户端';
       const retry = $('#playerRetry');
@@ -1282,13 +1352,38 @@
       }
     };
     video.onended = async () => {
-      send('/Sessions/Playing/Stopped');
-      if (session && session.timer) {
-        clearInterval(session.timer);
-        session.timer = 0;
-      }
-      const moved = await playNextEpisode(it);
+      stopSession(video);
+      const moved = await playNextInPlayer(it);
       if (!moved) closePlayer();
+    };
+    setupSkipSegments(it, video);
+  }
+
+  // 片头/片尾跳过：服务端已经算好 MediaSegments，内置播放器直接消费。
+  // 每集只拉一次，切换片源时重新绑定 timeupdate。
+  let segmentCache = { itemID: '', items: [] };
+  async function setupSkipSegments(it, video) {
+    const btn = $('#skipSeg');
+    if (btn) { btn.classList.add('hidden'); btn.onclick = null; }
+    let segs = [];
+    if (segmentCache.itemID === it.Id) {
+      segs = segmentCache.items;
+    } else {
+      try {
+        const r = await api('/MediaSegments/' + encodeURIComponent(it.Id));
+        segs = (r.Items || []).filter((s) => s.Type === 'Intro' || s.Type === 'Outro');
+        segmentCache = { itemID: it.Id, items: segs };
+      } catch { segs = []; }
+    }
+    if (!segs.length || !btn) return;
+    const label = { Intro: '跳过片头', Outro: '跳过片尾' };
+    video.ontimeupdate = () => {
+      const t = video.currentTime * 10000000;
+      const active = segs.find((s) => t >= s.StartTicks && t < s.EndTicks);
+      if (!active) { btn.classList.add('hidden'); return; }
+      btn.textContent = label[active.Type] || '跳过';
+      btn.classList.remove('hidden');
+      btn.onclick = () => { video.currentTime = active.EndTicks / 10000000; };
     };
   }
 
@@ -1369,15 +1464,20 @@
     return /^\s*WEBVTT/.test(raw) ? raw : 'WEBVTT\n\n' + raw;
   }
 
-  // 播完自动下一集；没有下一集返回 false。
-  async function playNextEpisode(it) {
+  // 播完自动下一集：继续用内置播放器，而不是去唤起 PotPlayer。
+  // 手机/远程浏览器没有协议处理器，之前的表现就是「自动下一集没反应」。
+  async function playNextInPlayer(it) {
     if (!it.SeriesId) return false;
     try {
       const r = await api(`/Shows/NextUp?SeriesId=${encodeURIComponent(it.SeriesId)}&Limit=5`);
       const next = (r.Items || []).find((e) => e.Id !== it.Id);
       if (!next) return false;
-      toast('下一集：' + (next.Name || ''));
-      await playById(next.Id);
+      const full = await api('/Items/' + encodeURIComponent(next.Id));
+      const src = (full.MediaSources || [])[0];
+      if (!src) return false;
+      toast('下一集：' + (full.Name || ''));
+      playSource(full, src.DirectStreamUrl || src.Path, src.Container,
+        0, src.MediaStreams || [], full.MediaSources || [], 0);
       return true;
     } catch (e) {
       return false;
@@ -1387,20 +1487,11 @@
   function closePlayer() {
     const video = $('#video');
     clearSubtitle(video);
-    if (session && session.timer) {
-      clearInterval(session.timer);
-      if (!video.ended) {
-        api('/Sessions/Playing/Stopped', {
-          method: 'POST',
-          body: JSON.stringify({
-            ItemId: session.itemID,
-            PlaySessionId: session.id,
-            PositionTicks: Math.round((video.currentTime || 0) * 10000000),
-          }),
-        }).catch(() => {});
-      }
-      session = null;
-    }
+    video.ontimeupdate = null;
+    const skip = $('#skipSeg');
+    if (skip) { skip.classList.add('hidden'); skip.onclick = null; }
+    // 先清 session 再 pause：pause 监听看到 session 为空就不会再补发 Progress。
+    stopSession(video);
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -1408,7 +1499,14 @@
   }
 
   // ---------- 事件 ----------
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => {
+    // hash 已经变了，先记下「离开的页面」当时的滚动位置。
+    if (lastHash !== (location.hash || '#/')) {
+      scrollPos.set(lastHash, window.scrollY);
+    }
+    lastHash = location.hash || '#/';
+    route();
+  });
   $('#loginForm').addEventListener('submit', doLogin);
   $('#logout').addEventListener('click', logout);
   $('#themeBtn').addEventListener('click', () => {

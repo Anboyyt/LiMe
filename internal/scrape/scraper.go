@@ -1527,19 +1527,13 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
-	backdrop, err := s.client.DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
-	} else {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-	}
-	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
 
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
 
-	return s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+	// 先写标题/简介/海报：背景图（默认 original，可能几 MB）和 logo
+	// 之后再补。否则背景图一慢，客户端连简介和海报都看不到。
+	if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
 		Overview:        m.Overview,
 		OriginalTitle:   m.OriginalTitle,
 		PremiereDate:    m.ReleaseDate,
@@ -1547,14 +1541,27 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		CommunityRating: m.VoteAverage,
 		RunTimeTicks:    minutesToTicks(m.Runtime),
 		ImagePath:       poster,
-		BackdropPath:    backdrop,
-		LogoPath:        logo,
-		LogoChecked:     logoChecked,
 		MetadataChecked: true,
 		Genres:          genresJSON(m.Genres),
 		People:          peopleJSON(m.Credits.Cast),
 		OfficialRating:  m.Certification(),
-	})
+	}); err != nil {
+		return err
+	}
+
+	backdrop, err := s.client.DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+	if err != nil {
+		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+	} else {
+		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+	}
+	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
+	if logoChecked {
+		_ = s.db.UpdateItemLogo(it.ID, logo)
+	}
+	return nil
 }
 
 // scrapeLogoOnly 给已刮过的老条目补 logo：只拉图片列表，不重复取 credits。
@@ -1592,34 +1599,40 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
-	backdrop, err := s.client.DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
-	} else {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-	}
-	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
 
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
 
-	return s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+	// 和电影一样：先把标题/简介/海报落库，背景图和 logo 随后补。
+	if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
 		Overview:        tv.Overview,
 		OriginalTitle:   tv.OriginalName,
 		PremiereDate:    tv.FirstAirDate,
 		ProductionYear:  yearFromDate(tv.FirstAirDate),
 		CommunityRating: tv.VoteAverage,
 		ImagePath:       poster,
-		BackdropPath:    backdrop,
-		LogoPath:        logo,
-		LogoChecked:     logoChecked,
 		MetadataChecked: true,
 		Genres:          genresJSON(tv.Genres),
 		People:          peopleJSON(tv.Credits.Cast),
 		OfficialRating:  tv.ContentRating(),
 		SeriesStatus:    tv.Status,
-	})
+	}); err != nil {
+		return err
+	}
+
+	backdrop, err := s.client.DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+	if err != nil {
+		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+	} else {
+		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+	}
+	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
+	if logoChecked {
+		_ = s.db.UpdateItemLogo(it.ID, logo)
+	}
+	return nil
 }
 
 // scrapeSeason 拿整季的分集信息，顺便把剧集海报继承给单集。

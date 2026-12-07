@@ -537,6 +537,43 @@ WHERE i.library_id = ?`, libraryID)
 //
 // 只挑 probe_status='none' 的，探测过的不会重复。
 // mode: favorites（收藏）/ watching（收藏 + 在追）/ recent（最近新增）/ all（全库）。
+// MediaStreamLanguages 聚合库内出现过的音轨/字幕语言，供 /Items/Filters2。
+// libraryIDs 为空表示全部库。
+func (d *DB) MediaStreamLanguages(libraryIDs []string) (audio, subtitle []string, err error) {
+	join := `FROM media_streams ms
+JOIN media_sources src ON src.id = ms.source_id
+JOIN items i ON i.id = src.item_id`
+	var args []any
+	where := ` WHERE ms.language <> ''`
+	if len(libraryIDs) > 0 {
+		where += ` AND i.library_id IN (` + placeholders(len(libraryIDs)) + `)`
+		args = toAnyArgs(libraryIDs)
+	}
+	for _, typ := range []string{"Audio", "Subtitle"} {
+		rows, qerr := d.Query(`SELECT DISTINCT lower(ms.language) AS lang `+join+where+
+			` AND ms.type = ? ORDER BY lang`, append(append([]any{}, args...), typ)...)
+		if qerr != nil {
+			return nil, nil, qerr
+		}
+		out := make([]string, 0, 8)
+		for rows.Next() {
+			var lang string
+			if serr := rows.Scan(&lang); serr != nil {
+				_ = rows.Close()
+				return nil, nil, serr
+			}
+			out = append(out, lang)
+		}
+		_ = rows.Close()
+		if typ == "Audio" {
+			audio = out
+		} else {
+			subtitle = out
+		}
+	}
+	return audio, subtitle, nil
+}
+
 // SourcesMissingRuntime 取「条目没有时长、片源还没探测成功」的片源，
 // 供后台低速补齐用。冷门老剧从来没人点开，warmup 的 scope 覆盖不到，
 // 它们的时长会一直是 0，已看判定和进度条都受影响。
@@ -552,7 +589,9 @@ FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE (i.run_time_ticks IS NULL OR i.run_time_ticks = 0)
   AND ms.url <> ''
-  AND ms.probe_status <> 'done'
+  AND (ms.probe_status <> 'done'
+       -- 探测成功但没有时长（HLS/TS 等）：7 天后重探一次，不能永远卡在 done
+       OR (ms.duration_ticks = 0 AND ms.updated_at < strftime('%s','now') - 7*86400))
 ORDER BY i.created_at DESC
 LIMIT ?`
 	rows, err := d.Query(q, limit)

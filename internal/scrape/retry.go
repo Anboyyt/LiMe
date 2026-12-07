@@ -156,6 +156,9 @@ func (s *Scraper) retryOne(ctx context.Context, it store.FailedScrapeItem) error
 	if err != nil {
 		return err
 	}
+	// 失败重试也是 TMDB 请求，必须和主刮削共用同一把限速，
+	// 否则 8 个重试 worker 会瞬间把 429 打出来。
+	s.pace()
 	switch item.Type {
 	case store.TypeMovie:
 		err = s.scrapeMovie(ctx, item)
