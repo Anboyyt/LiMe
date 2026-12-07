@@ -75,7 +75,11 @@ type Scraper struct {
 	poster     BackdropStatus
 	still      BackdropStatus
 	art        BackdropStatus
-	artCancel  context.CancelFunc
+	// 各图片回填任务自己的取消函数，面板可以随时停止。
+	backdropCancel context.CancelFunc
+	posterCancel   context.CancelFunc
+	stillCancel    context.CancelFunc
+	artCancel      context.CancelFunc
 
 	// 失败条目一键重试是独立任务，和整库刮削/图片回填互不影响。
 	retryMu     sync.Mutex

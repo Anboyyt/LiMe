@@ -45,40 +45,46 @@ func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 备份是重 IO 操作，同一时间只允许一个。
-	h.backupMu.Lock()
-	defer h.backupMu.Unlock()
-
-	start := time.Now()
-	dir := h.backupDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
-		h.log.Error("manual backup failed", "dir", dir, "err", err)
-		writeError(w, http.StatusInternalServerError, "backup dir unavailable: "+err.Error())
+	name, dir, size, removed, err := h.doBackup()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	name := "lime.db.bak-" + time.Now().Format("20060102-150405")
-	dest := filepath.Join(dir, name)
-	if err := h.db.BackupTo(dest); err != nil {
-		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
-		h.log.Error("manual backup failed", "dir", dir, "err", err)
-		writeError(w, http.StatusInternalServerError, "backup failed")
-		return
-	}
-	keep := h.backupKeep()
-	removed, _ := store.PruneBackups(dir, keep)
-	var size int64
-	if st, err := os.Stat(dest); err == nil {
-		size = st.Size()
-	}
-	h.log.Info("database backup created",
-		"file", name, "dir", dir, "mb", size>>20, "dur", time.Since(start).Round(time.Second).String())
-	_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "ok",
-		fmt.Sprintf("手动备份 %s（%d MB）", name, size>>20))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"File":    name,
 		"Dir":     dir,
 		"MB":      size >> 20,
 		"Removed": removed,
 	})
+}
+
+// doBackup 执行一次数据库备份。备份是重 IO 操作，同一时间只允许一个，
+// 面板「立即备份」和后台任务卡片的「立即执行」都走这里。
+func (h *Handler) doBackup() (name, dir string, size int64, removed int, err error) {
+	h.backupMu.Lock()
+	defer h.backupMu.Unlock()
+
+	start := time.Now()
+	dir = h.backupDir()
+	if err = os.MkdirAll(dir, 0o755); err != nil {
+		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
+		h.log.Error("manual backup failed", "dir", dir, "err", err)
+		return "", dir, 0, 0, fmt.Errorf("backup dir unavailable: %w", err)
+	}
+	name = "lime.db.bak-" + time.Now().Format("20060102-150405")
+	dest := filepath.Join(dir, name)
+	if err = h.db.BackupTo(dest); err != nil {
+		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
+		h.log.Error("manual backup failed", "dir", dir, "err", err)
+		return "", dir, 0, 0, fmt.Errorf("backup failed: %w", err)
+	}
+	removed, _ = store.PruneBackups(dir, h.backupKeep())
+	if st, statErr := os.Stat(dest); statErr == nil {
+		size = st.Size()
+	}
+	h.log.Info("database backup created",
+		"file", name, "dir", dir, "mb", size>>20, "dur", time.Since(start).Round(time.Second).String())
+	_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "ok",
+		fmt.Sprintf("手动备份 %s（%d MB）", name, size>>20))
+	return name, dir, size, removed, nil
 }

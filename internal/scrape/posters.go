@@ -27,13 +27,29 @@ func (s *Scraper) StartPosterBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	s.poster = BackfillStatus{Running: true}
+	s.posterCancel = cancel
 	s.backdropMu.Unlock()
-	go s.runPosterBackfill()
+	go func() {
+		defer cancel()
+		s.runPosterBackfill(ctx)
+	}()
 	return true
 }
 
-func (s *Scraper) runPosterBackfill() {
+// StopPosterBackfill 停止海报回填，已处理的条目保留。
+func (s *Scraper) StopPosterBackfill() bool {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	if !s.poster.Running || s.posterCancel == nil {
+		return false
+	}
+	s.posterCancel()
+	return true
+}
+
+func (s *Scraper) runPosterBackfill(ctx context.Context) {
 	items, err := s.db.PosterBackfillItems()
 	if err != nil {
 		s.finishPoster(err)
@@ -42,9 +58,6 @@ func (s *Scraper) runPosterBackfill() {
 	s.backdropMu.Lock()
 	s.poster.Total = len(items)
 	s.backdropMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
-	defer cancel()
 
 	workers := s.cfg.BackdropWorkers
 	if workers <= 0 {
@@ -99,6 +112,7 @@ func (s *Scraper) finishPoster(err error) {
 	if err != nil {
 		s.poster.LastError = err.Error()
 	}
+	s.posterCancel = nil
 	s.backdropMu.Unlock()
 }
 

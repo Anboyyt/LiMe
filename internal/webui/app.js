@@ -3079,11 +3079,16 @@
         const key = el.dataset.key;
         const ctrl = el.dataset.ctrl;
         const labels = {
-          stop: '停止', disable: '关闭', pause: '暂停', resume: '继续', enable: '开启',
+          start: '开始', run: '执行', stop: '停止', disable: '关闭',
+          pause: '暂停', resume: '继续', enable: '开启',
         };
         if (ctrl === 'stop' || ctrl === 'disable') {
-          const name = key === 'scan' ? '扫描' : key === 'scrape' ? '刮削' : key === 'backup' ? '定时备份' : key === 'covers' ? '定时封面预生成' : key === 'artwork' ? '缺图回填' : key === 'retry' ? '刮削重试' : '实时监控';
-          if (!confirm(`确定${labels[ctrl]}${name}？`)) break;
+          const names = {
+            scan: '扫描', scrape: '刮削', backup: '定时备份', covers: '定时封面预生成',
+            artwork: '缺图回填', retry: '刮削重试', backdrop: '背景图回填',
+            poster: '海报回填', still: '剧照回填', realtime: '实时监控',
+          };
+          if (!confirm(`确定${labels[ctrl]}${names[key] || '该任务'}？`)) break;
         }
         await api('/web/api/tasks/action', {
           method: 'POST', body: JSON.stringify({ Key: key, Action: ctrl }),

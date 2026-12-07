@@ -27,13 +27,29 @@ func (s *Scraper) StartStillBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	s.still = BackfillStatus{Running: true}
+	s.stillCancel = cancel
 	s.backdropMu.Unlock()
-	go s.runStillBackfill()
+	go func() {
+		defer cancel()
+		s.runStillBackfill(ctx)
+	}()
 	return true
 }
 
-func (s *Scraper) runStillBackfill() {
+// StopStillBackfill 停止剧照回填，已处理的条目保留。
+func (s *Scraper) StopStillBackfill() bool {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	if !s.still.Running || s.stillCancel == nil {
+		return false
+	}
+	s.stillCancel()
+	return true
+}
+
+func (s *Scraper) runStillBackfill(ctx context.Context) {
 	seasons, err := s.db.SeriesSeasonsForStills()
 	if err != nil {
 		s.finishStill(err)
@@ -42,9 +58,6 @@ func (s *Scraper) runStillBackfill() {
 	s.backdropMu.Lock()
 	s.still.Total = len(seasons)
 	s.backdropMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
-	defer cancel()
 
 	workers := s.cfg.BackdropWorkers
 	if workers <= 0 {
@@ -99,6 +112,7 @@ func (s *Scraper) finishStill(err error) {
 	if err != nil {
 		s.still.LastError = err.Error()
 	}
+	s.stillCancel = nil
 	s.backdropMu.Unlock()
 }
 

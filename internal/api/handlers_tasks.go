@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -114,6 +116,8 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		var actions []taskAction
 		if st.Running {
 			actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+		} else {
+			actions = append(actions, taskAction{Key: "start", Label: "开始扫描"})
 		}
 		scanState := taskState(st.Running, st.LastError)
 		if !st.Running && st.Canceled && st.LastError == "" {
@@ -161,6 +165,8 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			var actions []taskAction
 			if st.Running {
 				actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+			} else {
+				actions = append(actions, taskAction{Key: "start", Label: "开始刮削"})
 			}
 			tasks = append(tasks, taskActivity{
 				Key: "scrape", Title: "TMDB 刮削", Category: "task",
@@ -193,6 +199,8 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			var actions []taskAction
 			if rs.Running {
 				actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+			} else {
+				actions = append(actions, taskAction{Key: "start", Label: "开始重试"})
 			}
 			tasks = append(tasks, taskActivity{
 				Key: "retry", Title: "刮削重试", Category: "task",
@@ -289,9 +297,14 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 				if failed > 0 {
 					detail += fmt.Sprintf("（失败 %d）", failed)
 				}
+				var actions []taskAction
+				if state != "running" {
+					actions = append(actions, taskAction{Key: "start", Label: "开始一批"})
+				}
 				tasks = append(tasks, taskActivity{
 					Key: "segment", Title: "片头片尾分析", Category: "task",
 					State: state, Processed: processed, Total: total, Detail: detail,
+					Actions: actions,
 				})
 			}
 		}
@@ -324,8 +337,10 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 				detail = fmt.Sprintf("上次完成 %d 张", st.Processed)
 			}
 			var actions []taskAction
-			if bf.key == "artwork" && st.Running {
+			if st.Running {
 				actions = append(actions, taskAction{Key: "stop", Label: "停止"})
+			} else {
+				actions = append(actions, taskAction{Key: "start", Label: "开始回填"})
 			}
 			tasks = append(tasks, taskActivity{
 				Key: bf.key, Title: bf.title, Category: "task",
@@ -360,7 +375,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			LastFinished: lastFinished("backup"),
 			Schedule:     dailySchedule(backupAt),
 			NextRunAt:    nextDailyUnix(backupAt, now),
-			Actions:      []taskAction{bAction},
+			Actions:      []taskAction{{Key: "run", Label: "立即备份"}, bAction},
 		})
 	}
 
@@ -381,7 +396,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			State: state, Detail: detail,
 			Schedule:  dailySchedule(coverAt),
 			NextRunAt: nextDailyUnix(coverAt, now),
-			Actions:   []taskAction{action},
+			Actions:   []taskAction{{Key: "run", Label: "立即生成"}, action},
 		})
 	}
 
@@ -447,21 +462,69 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 
 	switch key {
 	case "scan":
-		if action != "stop" {
-			bad("unsupported action")
+		if h.scanner == nil {
+			bad("扫描未初始化")
 			return
 		}
-		if h.scanner == nil || !h.scanner.Cancel() {
-			writeError(w, http.StatusConflict, "没有正在运行的扫描")
+		switch action {
+		case "start":
+			if h.scanner.Status().Running {
+				writeError(w, http.StatusConflict, "扫描正在进行")
+				return
+			}
+			go func() {
+				count, err := h.scanner.ScanAll()
+				h.invalidateFilterCache()
+				if err != nil {
+					if errors.Is(err, context.Canceled) {
+						h.log.Info("library refresh stopped by user", "strm", count)
+						return
+					}
+					h.log.Error("library refresh failed", "err", err)
+					return
+				}
+				h.log.Info("library refresh done", "strm", count)
+			}()
+		case "stop":
+			if !h.scanner.Cancel() {
+				writeError(w, http.StatusConflict, "没有正在运行的扫描")
+				return
+			}
+		default:
+			bad("unsupported action")
 			return
 		}
 	case "scrape":
-		if action != "stop" {
-			bad("unsupported action")
+		if h.scraper == nil {
+			bad("刮削未初始化")
 			return
 		}
-		if h.scraper == nil || !h.scraper.Cancel() {
-			writeError(w, http.StatusConflict, "没有正在运行的刮削")
+		switch action {
+		case "start":
+			if !h.scraper.Enabled() {
+				bad("未配置 TMDB Key")
+				return
+			}
+			if h.scraper.Status().Running {
+				writeError(w, http.StatusConflict, "刮削正在进行")
+				return
+			}
+			go func() {
+				if _, err := h.scraper.Run(); err != nil {
+					h.log.Error("scrape failed", "err", err)
+					return
+				}
+				if h.scraper.StartArtworkBackfill() {
+					h.log.Info("artwork backfill started after scrape")
+				}
+			}()
+		case "stop":
+			if !h.scraper.Cancel() {
+				writeError(w, http.StatusConflict, "没有正在运行的刮削")
+				return
+			}
+		default:
+			bad("unsupported action")
 			return
 		}
 	case "probe":
@@ -482,7 +545,7 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 				failed(err)
 				return
 			}
-		case "probe-full-start":
+		case "start", "probe-full-start":
 			if err := h.prober.RequestFullProbe(); err != nil {
 				failed(err)
 				return
@@ -497,25 +560,117 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "artwork":
-		if action != "stop" {
+		if h.scraper == nil {
+			bad("刮削未初始化")
+			return
+		}
+		switch action {
+		case "start":
+			if !h.scraper.Enabled() {
+				bad("未配置 TMDB Key")
+				return
+			}
+			if !h.scraper.StartArtworkBackfill() {
+				writeError(w, http.StatusConflict, "图片回填正在进行")
+				return
+			}
+		case "stop":
+			if !h.scraper.StopArtworkBackfill() {
+				writeError(w, http.StatusConflict, "没有正在运行的缺图回填")
+				return
+			}
+		default:
 			bad("unsupported action")
 			return
 		}
-		if h.scraper == nil || !h.scraper.StopArtworkBackfill() {
-			writeError(w, http.StatusConflict, "没有正在运行的缺图回填")
+	case "backdrop", "poster", "still":
+		if h.scraper == nil {
+			bad("刮削未初始化")
+			return
+		}
+		if !h.scraper.Enabled() {
+			bad("未配置 TMDB Key")
+			return
+		}
+		switch action {
+		case "start":
+			var ok bool
+			switch key {
+			case "backdrop":
+				ok = h.scraper.StartBackdropBackfill()
+			case "poster":
+				ok = h.scraper.StartPosterBackfill()
+			case "still":
+				ok = h.scraper.StartStillBackfill()
+			}
+			if !ok {
+				writeError(w, http.StatusConflict, "图片回填正在进行")
+				return
+			}
+		case "stop":
+			var ok bool
+			switch key {
+			case "backdrop":
+				ok = h.scraper.StopBackdropBackfill()
+			case "poster":
+				ok = h.scraper.StopPosterBackfill()
+			case "still":
+				ok = h.scraper.StopStillBackfill()
+			}
+			if !ok {
+				writeError(w, http.StatusConflict, "没有正在运行的图片回填")
+				return
+			}
+		default:
+			bad("unsupported action")
 			return
 		}
 	case "retry":
-		if action != "stop" {
+		if h.scraper == nil {
+			bad("刮削未初始化")
+			return
+		}
+		switch action {
+		case "start":
+			if !h.scraper.Enabled() {
+				bad("未配置 TMDB Key")
+				return
+			}
+			if !h.scraper.StartFailedRetry() {
+				writeError(w, http.StatusConflict, "重试任务正在运行")
+				return
+			}
+			h.invalidateFailureSummary()
+		case "stop":
+			if !h.scraper.StopFailedRetry() {
+				writeError(w, http.StatusConflict, "没有正在运行的刮削重试")
+				return
+			}
+		default:
 			bad("unsupported action")
 			return
 		}
-		if h.scraper == nil || !h.scraper.StopFailedRetry() {
-			writeError(w, http.StatusConflict, "没有正在运行的刮削重试")
+	case "segment":
+		if h.prober == nil || !h.prober.Enabled() {
+			bad("探测未启用")
+			return
+		}
+		if action != "start" {
+			bad("unsupported action")
+			return
+		}
+		if n := h.prober.QueueSegmentBackfill(200); n == 0 {
+			writeError(w, http.StatusConflict, "没有待分析的片源")
 			return
 		}
 	case "backup":
 		switch action {
+		case "run":
+			go func() {
+				if _, _, _, _, err := h.doBackup(); err != nil {
+					h.log.Error("task backup failed", "err", err)
+				}
+			}()
 		case "disable":
 			cur := h.cfg.BackupDailyAt
 			if v, err := h.db.GetSetting("backup_daily_at"); err == nil && strings.TrimSpace(v) != "" {
@@ -545,6 +700,8 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 		}
 	case "covers":
 		switch action {
+		case "run":
+			go h.PreGenerateCovers()
 		case "disable":
 			cur := "02:30"
 			if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {

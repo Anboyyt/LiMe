@@ -135,3 +135,53 @@ func TestWebTaskActionBackupToggle(t *testing.T) {
 		t.Fatalf("unknown task = %d, want 404", rr.Code)
 	}
 }
+
+// 空闲时任务卡片也要给出「开始」类按钮，不能只在运行中才显示操作。
+func TestWebTasksActiveIdleActions(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("taskadmin2", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/web/api/tasks/active", nil)
+	req.Header.Set("X-Emby-Token", tok)
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	var out struct {
+		Tasks []struct {
+			Key     string
+			Actions []struct {
+				Key   string
+				Label string
+			}
+		}
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+
+	want := map[string]string{"scan": "start", "backup": "run", "covers": "run"}
+	found := map[string]bool{}
+	for _, task := range out.Tasks {
+		for _, a := range task.Actions {
+			if want[task.Key] == a.Key {
+				found[task.Key] = true
+			}
+		}
+	}
+	for key, action := range want {
+		if !found[key] {
+			t.Errorf("%s task missing %q action: %+v", key, action, out.Tasks)
+		}
+	}
+}

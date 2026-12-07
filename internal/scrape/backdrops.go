@@ -40,13 +40,29 @@ func (s *Scraper) StartBackdropBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	s.backdrop = BackdropStatus{Running: true}
+	s.backdropCancel = cancel
 	s.backdropMu.Unlock()
-	go s.runBackdropBackfill()
+	go func() {
+		defer cancel()
+		s.runBackdropBackfill(ctx)
+	}()
 	return true
 }
 
-func (s *Scraper) runBackdropBackfill() {
+// StopBackdropBackfill 停止背景图回填，已处理的条目保留。
+func (s *Scraper) StopBackdropBackfill() bool {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	if !s.backdrop.Running || s.backdropCancel == nil {
+		return false
+	}
+	s.backdropCancel()
+	return true
+}
+
+func (s *Scraper) runBackdropBackfill(ctx context.Context) {
 	items, err := s.db.BackdropBackfillItems()
 	if err != nil {
 		s.finishBackdrop(err)
@@ -55,10 +71,6 @@ func (s *Scraper) runBackdropBackfill() {
 	s.backdropMu.Lock()
 	s.backdrop.Total = len(items)
 	s.backdropMu.Unlock()
-
-	// 复用刮削的超时上限（默认 6h），避免代理挂掉时任务永远跑不完。
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
-	defer cancel()
 
 	// 下载原图是纯 I/O；并发太高会让 TMDB 代理更容易超时。
 	workers := s.cfg.BackdropWorkers
@@ -114,6 +126,7 @@ func (s *Scraper) finishBackdrop(err error) {
 	if err != nil {
 		s.backdrop.LastError = err.Error()
 	}
+	s.backdropCancel = nil
 	s.backdropMu.Unlock()
 }
 
