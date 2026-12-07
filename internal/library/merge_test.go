@@ -34,3 +34,23 @@ func TestMergeMetaAudioChannels(t *testing.T) {
 		t.Fatalf("got %s/%d, want eac3/6", got.AudioCodec, got.Channels)
 	}
 }
+
+func TestMergeMetaSpecialsSeason(t *testing.T) {
+	// 目录明确 Season 0（特别篇），不能被另一份解析结果的默认季号冲掉。
+	got := mergeMeta(
+		strm.Metadata{Season: 0, SeasonExplicit: true},
+		strm.Metadata{Season: 1},
+	)
+	if got.Season != 0 || !got.SeasonExplicit {
+		t.Fatalf("specials: season=%d explicit=%v, want 0/true", got.Season, got.SeasonExplicit)
+	}
+
+	// 文件名给出的显式季号要补进没有季信息的解析结果。
+	got = mergeMeta(
+		strm.Metadata{},
+		strm.Metadata{Season: 2, SeasonExplicit: true},
+	)
+	if got.Season != 2 || !got.SeasonExplicit {
+		t.Fatalf("explicit season: season=%d explicit=%v, want 2/true", got.Season, got.SeasonExplicit)
+	}
+}

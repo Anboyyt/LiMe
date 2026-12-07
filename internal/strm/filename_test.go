@@ -233,6 +233,29 @@ func TestCodeExtraction(t *testing.T) {
 	}
 }
 
+// SeasonExplicit 区分「文件名/目录明确写了季号」和「只是默认的 0」。
+// S00E01 是显式的特别篇，不能和没有季信息的普通单集混为一谈。
+func TestParseSeasonExplicit(t *testing.T) {
+	cases := []struct {
+		in       string
+		season   int
+		explicit bool
+	}{
+		{"剧名.S00E03.mkv", 0, true},
+		{"剧名.S02E03.mkv", 2, true},
+		{"剧名.2x03.mkv", 2, true},
+		{"剧名.第3集.mkv", 0, false},
+		{"普通电影.2024.mkv", 0, false},
+	}
+	for _, c := range cases {
+		m := Parse(c.in)
+		if m.Season != c.season || m.SeasonExplicit != c.explicit {
+			t.Errorf("%s: Season = %d explicit = %v, want %d/%v",
+				c.in, m.Season, m.SeasonExplicit, c.season, c.explicit)
+		}
+	}
+}
+
 func checkBool(t *testing.T, field string, got, want bool) {
 	t.Helper()
 	if got != want {

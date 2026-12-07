@@ -10,6 +10,9 @@ var (
 	reTmdbInPath   = regexp.MustCompile(`\{tmdb-(\d+)\}`)
 	reFolderParent = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*(?:\{tmdb-\d+\})?\s*$`)
 	reSeasonFolder = regexp.MustCompile(`(?i)^season\s*(\d+)`)
+	// 特别篇目录必须显式识别，否则会被当成“没有季信息”而归到第 1 季。
+	// 允许后面跟版本后缀，例如 "Specials - 1080p"。
+	reSpecialFolder = regexp.MustCompile(`(?i)^(?:specials?|sp|特别篇|特别节目)(?:[\s._\-].*)?$`)
 	// 裸年份目录：<分类>/2024/xxx.strm。只认整段就是四位的目录，
 	// "1969-1989"、"2024年新番" 这类不参与。
 	reBareYear = regexp.MustCompile(`^(?:19|20)\d{2}$`)
@@ -46,9 +49,13 @@ func ParsePath(relPath string) (Metadata, bool) {
 				}
 			}
 		}
-		if m.Season == 0 {
+		if !m.SeasonExplicit {
 			if loc := reSeasonFolder.FindStringSubmatch(part); loc != nil {
 				m.Season = atoiSafe(loc[1])
+				m.SeasonExplicit = true
+			} else if reSpecialFolder.MatchString(strings.TrimSpace(part)) {
+				m.Season = 0
+				m.SeasonExplicit = true
 			}
 		}
 	}
@@ -65,10 +72,10 @@ func ParsePath(relPath string) (Metadata, bool) {
 		}
 	}
 
-	if !found && m.Season == 0 && m.Year == 0 {
+	if !found && !m.SeasonExplicit && m.Season == 0 && m.Year == 0 {
 		return m, m.TmdbID != ""
 	}
-	return m, found || m.Season > 0 || m.Year > 0
+	return m, found || m.SeasonExplicit || m.Season > 0 || m.Year > 0
 }
 
 // TmdbID 从任意字符串中提取 {tmdb-xxx}。

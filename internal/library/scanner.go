@@ -1044,8 +1044,10 @@ func parseEntry(f fileRef) (entry, error) {
 		if pm.TmdbID != "" {
 			meta.TmdbID = pm.TmdbID
 		}
-		if meta.IsEpisode && pm.Season > 0 {
+		// 目录里的季信息优先于文件名，包括明确的 Season 0 / Specials。
+		if meta.IsEpisode && pm.SeasonExplicit {
 			meta.Season = pm.Season
+			meta.SeasonExplicit = true
 		}
 	}
 
@@ -1106,14 +1108,21 @@ func mergeMeta(a, b strm.Metadata) strm.Metadata {
 	if !a.IsEpisode && b.IsEpisode {
 		a.IsEpisode = true
 		a.Season = b.Season
+		a.SeasonExplicit = b.SeasonExplicit
 		a.Episode = b.Episode
 	}
 	if a.AudioLang == "" {
 		a.AudioLang = b.AudioLang
 		a.AudioLangName = b.AudioLangName
 	}
-	if a.Season == 0 {
-		a.Season = b.Season
+	// 明确的 Season 0（特别篇）不能被另一份解析结果里的默认季号冲掉。
+	if !a.SeasonExplicit {
+		if b.SeasonExplicit {
+			a.Season = b.Season
+			a.SeasonExplicit = true
+		} else if a.Season == 0 {
+			a.Season = b.Season
+		}
 	}
 	if a.Episode == 0 {
 		a.Episode = b.Episode
@@ -1235,14 +1244,21 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		seasonID := itemID(seriesID, "season", strconv.Itoa(meta.Season))
 		needSeason := cache == nil || !cache.seasons[seasonID]
 		if needSeason {
+			seasonName := fmt.Sprintf("第 %d 季", meta.Season)
+			seasonSort := fmt.Sprintf("Season %02d", meta.Season)
+			if meta.Season == 0 {
+				// Jellyfin 客户端的惯例：Season 0 是特别篇。
+				seasonName = "特别篇"
+				seasonSort = "Specials"
+			}
 			if err := w.UpsertItem(&store.Item{
 				ID:             seasonID,
 				LibraryID:      lib.ID,
 				ParentID:       seriesID,
 				Type:           store.TypeSeason,
-				Name:           fmt.Sprintf("第 %d 季", meta.Season),
-				SortName:       fmt.Sprintf("Season %02d", meta.Season),
-				SortKey:        fmt.Sprintf("Season %02d", meta.Season),
+				Name:           seasonName,
+				SortName:       seasonSort,
+				SortKey:        seasonSort,
 				IndexNumber:    meta.Season,
 				SeriesID:       seriesID,
 				ProductionYear: meta.Year,

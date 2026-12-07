@@ -15,26 +15,29 @@ type Metadata struct {
 	// YearFromDir 表示年份来自裸年份目录（<分类>/2024/xxx.strm），
 	// 不是标题目录里的 (YYYY)。它只适合做展示年份，不参与剧集归并：
 	// 同一部剧的集数可能发布在不同年份的目录里。
-	YearFromDir   bool
-	Season        int
-	Episode       int
-	IsEpisode     bool
-	Resolution    string
-	Width         int
-	Height        int
-	VideoCodec    string
-	AudioCodec    string
-	AudioLang     string // ISO 639-2，如 chi/yue/jpn
-	AudioLangName string // 展示名，如 国语/粤语
-	Channels      int
-	BitDepth      int
-	FrameRate     float64
-	VideoRange    string
-	Source        string
-	Platform      string // 发布平台，如 MyTVSuper / Tencent / Netflix
-	ReleaseGroup  string
-	Container     string
-	TmdbID        string
+	YearFromDir bool
+	Season      int
+	// SeasonExplicit 为 true 表示季号来自 Season 目录或 SxxExx 文件名；
+	// 为 false 时季号只是默认值，扫描器会把它归到第 1 季。
+	SeasonExplicit bool
+	Episode        int
+	IsEpisode      bool
+	Resolution     string
+	Width          int
+	Height         int
+	VideoCodec     string
+	AudioCodec     string
+	AudioLang      string // ISO 639-2，如 chi/yue/jpn
+	AudioLangName  string // 展示名，如 国语/粤语
+	Channels       int
+	BitDepth       int
+	FrameRate      float64
+	VideoRange     string
+	Source         string
+	Platform       string // 发布平台，如 MyTVSuper / Tencent / Netflix
+	ReleaseGroup   string
+	Container      string
+	TmdbID         string
 	// Part 是分盘序号：同一部片被切成 cd1/cd2/… 时，标题要剥掉后缀，
 	// 只把序号留在片源名里，否则条目名会变成 "FC2-4972410-cd2"。
 	Part int
@@ -156,11 +159,13 @@ func Parse(name string) Metadata {
 
 	if loc := reSeasonEp.FindStringSubmatchIndex(stem); loc != nil {
 		m.Season = atoiSafe(stem[loc[2]:loc[3]])
+		m.SeasonExplicit = true
 		m.Episode = atoiSafe(stem[loc[4]:loc[5]])
 		m.IsEpisode = true
 		lower(loc[0])
 	} else if loc := reSeasonEp2.FindStringSubmatchIndex(stem); loc != nil {
 		m.Season = atoiSafe(stem[loc[2]:loc[3]])
+		m.SeasonExplicit = true
 		m.Episode = atoiSafe(stem[loc[4]:loc[5]])
 		m.IsEpisode = true
 		lower(loc[0])

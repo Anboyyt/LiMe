@@ -242,18 +242,21 @@
     const url = seriesPosterUrl(it) || imageUrl(it);
     const playable = it.Type === 'Movie' || it.Type === 'Episode';
     const hint = playable ? '<div class="play-hint"><span>▶</span></div>' : '';
+    // 进度条压在海报底部，比卡片下方单独一条更直观（Emby/Plex 的常见做法）。
+    const pct = Math.min(100, Math.max(0, (it.UserData && it.UserData.PlayedPercentage) || 0));
+    const progress = pct > 0
+      ? `<div class="poster-progress" aria-hidden="true"><i style="width:${pct}%"></i></div>`
+      : '';
     if (url) {
       const fallback = esc((it.Name || '?').slice(0, 1));
       return `<div class="poster" data-fallback="${fallback}"><img class="poster-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
         onload="this.classList.add('loaded')"
-        onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">${hint}</div>`;
+        onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">${hint}${progress}</div>`;
     }
-    return `<div class="poster"><div class="placeholder">${esc((it.Name || '?').slice(0, 1))}</div>${hint}</div>`;
+    return `<div class="poster"><div class="placeholder">${esc((it.Name || '?').slice(0, 1))}</div>${hint}${progress}</div>`;
   }
 
   function card(it, opts = {}) {
-    const ud = it.UserData || {};
-    const pct = ud.PlayedPercentage || 0;
     const meta = cardMeta(it);
     // 续播里的单集显示剧名，再配合 SxxExx，比只显示「第 N 集」更好认。
     const title = opts.seriesTitle && it.Type === 'Episode'
@@ -263,7 +266,6 @@
       ${posterHTML(it)}
       <div class="card-title">${esc(title)}</div>
       <div class="card-meta">${meta || ''}</div>
-      <div class="progress${pct ? '' : ' no-progress'}"><i style="width:${pct}%"></i></div>
     </a>`;
   }
 
@@ -389,14 +391,16 @@
 
     let html = '';
     if (h) {
-      const bg = imageUrl(h, 'Backdrop') || imageUrl(h);
+      // 没有 backdrop 时不要拿 2:3 竖版海报硬铺满屏，交给 CSS 做模糊暗化兜底。
+      const hasBackdrop = !!(h.BackdropImageTags && h.BackdropImageTags.length);
+      const bg = hasBackdrop ? imageUrl(h, 'Backdrop') : imageUrl(h);
       const meta = [
         TYPE[h.Type] || h.Type,
         h.CommunityRating ? `★ ${h.CommunityRating.toFixed(1)}` : '',
         h.OfficialRating,
       ].filter(Boolean).map((x) => `<span class="badge">${esc(x)}</span>`).join('');
       const canPlay = h.Type === 'Movie' || h.Type === 'Episode';
-      html += `<section class="hero" ${bg ? `style="background-image:url('${esc(bg)}')"` : ''}>
+      html += `<section class="hero${hasBackdrop ? '' : ' no-backdrop'}" ${bg ? `style="background-image:url('${esc(bg)}')"` : ''}>
         <div class="hero-inner">
           <span class="hero-eyebrow">LiMe 精选</span>
           <h1 class="hero-title">${esc(h.Name)}</h1>
@@ -930,9 +934,12 @@
       nextItem = (nextUp.Items || []).find((e) => e.Id !== it.Id) || null;
     }
 
-    const bg = imageUrl(it, 'Backdrop') || imageUrl(it);
+    // 同上：有 backdrop 用宽图，没有就用海报 + CSS 模糊暗化兜底。
+    const hasBackdrop = !!(it.BackdropImageTags && it.BackdropImageTags.length);
+    const bg = hasBackdrop ? imageUrl(it, 'Backdrop') : imageUrl(it);
     const poster = imageUrl(it);
     const logo = imageUrl(it, 'Logo');
+    const overviewLong = (it.Overview || '').length > 180;
     const meta = [
       TYPE[it.Type] || it.Type,
       it.CommunityRating ? `★ ${it.CommunityRating.toFixed(1)}` : '',
@@ -967,7 +974,7 @@
         const subs = (s.MediaStreams || []).filter((m) => m.Type === 'Subtitle').length;
         return `
         <div class="source-row">
-          <div class="path">${esc(s.Name || 'Default')}<br>${esc(s.Path)}</div>
+          <div class="path" title="${esc(s.Path)}"><b>${esc(s.Name || 'Default')}</b><span class="path-url">${esc(s.Path)}</span></div>
           <span class="badge">${esc(s.Container || '—')}</span>
           ${subs ? `<span class="badge">${subs} 字幕</span>` : ''}
           <button class="btn primary" data-local="${esc(s.Id)}" data-item="${esc(it.Id)}">播放</button>
@@ -980,7 +987,7 @@
 
     if (seq !== undefined && seq !== routeSeq) return;
     view.innerHTML = `
-      <section class="detail-hero" ${bg ? `style="background-image:url('${esc(bg)}')"` : ''}>
+      <section class="detail-hero${hasBackdrop ? '' : ' no-backdrop'}" ${bg ? `style="background-image:url('${esc(bg)}')"` : ''}>
         <button class="btn ghost back-btn" id="backBtn">← 返回</button>
         <div class="detail-inner">
           <div class="detail-poster">${poster ? `<img src="${esc(poster)}" alt="">` : ''}</div>
@@ -990,7 +997,7 @@
             ${it.ProductionYear ? `<div class="title-year">${it.ProductionYear}</div>` : ''}
             <div class="meta-row">${meta}${progress}${ud.IsFavorite ? '<span class="badge">★ 收藏</span>' : ''}</div>
             ${genres ? `<div class="genre-row">${genres}</div>` : ''}
-            ${it.Overview ? `<p class="overview">${esc(it.Overview)}</p>` : ''}
+            ${it.Overview ? `<p class="overview overview-hero${overviewLong ? ' clamped' : ''}" id="overviewText">${esc(it.Overview)}</p>${overviewLong ? '<button type="button" class="overview-toggle" id="overviewToggle">展开简介</button>' : ''}` : ''}
             ${cast ? `<div class="cast-row"><span class="cast-label">演员</span>${cast}</div>` : ''}
             <div class="hero-actions">
               ${playable ? `<button class="btn primary" id="playBtn">${ud.PlaybackPositionTicks ? '继续播放' : '播放'}</button>` : ''}
@@ -1003,6 +1010,7 @@
           </div>
         </div>
       </section>
+      ${it.Overview ? `<div class="section overview-section"><h2>简介</h2><p class="overview">${esc(it.Overview)}</p></div>` : ''}
       ${sourceHTML}
       ${childrenHTML}
       ${similarItems.length ? `<div class="section"><h2>相似推荐</h2>
@@ -1010,6 +1018,15 @@
 
     if (playable) $('#playBtn').onclick = () => playItem(it);
     if (nextItem) $('#nextBtn').onclick = () => playById(nextItem.Id);
+    const ovBtn = $('#overviewToggle');
+    if (ovBtn) {
+      ovBtn.onclick = () => {
+        const ov = $('#overviewText');
+        if (!ov) return;
+        const clamped = ov.classList.toggle('clamped');
+        ovBtn.textContent = clamped ? '展开简介' : '收起简介';
+      };
+    }
     $('#playedBtn').onclick = () => togglePlayed(it, ud);
     $('#favBtn').onclick = () => toggleFavorite(it, ud);
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);

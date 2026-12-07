@@ -85,3 +85,32 @@ func TestParsePath(t *testing.T) {
 		})
 	}
 }
+
+// 特别篇目录必须显式给出 Season 0，不能退化成“没有季信息”，
+// 否则扫描器会把特篇归到第 1 季。
+func TestParsePathSpecials(t *testing.T) {
+	specials := []string{
+		"某番 (2020) {tmdb-1}/Specials/S00E01.strm",
+		"某番 (2020) {tmdb-1}/Specials - 1080p/x.strm",
+		"某番 (2020) {tmdb-1}/SP/x.strm",
+		"某番 (2020) {tmdb-1}/特别篇/x.strm",
+		"某番 (2020) {tmdb-1}/特别节目/x.strm",
+		"某番 (2020) {tmdb-1}/Season 0/x.strm",
+	}
+	for _, rel := range specials {
+		m, ok := ParsePath(rel)
+		if !ok {
+			t.Errorf("%s: ok = false, want true", rel)
+			continue
+		}
+		if m.Season != 0 || !m.SeasonExplicit {
+			t.Errorf("%s: Season = %d explicit = %v, want 0/true", rel, m.Season, m.SeasonExplicit)
+		}
+	}
+
+	// 普通季目录仍然是显式季号，不受特篇逻辑影响。
+	m, ok := ParsePath("某番 (2020) {tmdb-1}/Season 1/x.strm")
+	if !ok || m.Season != 1 || !m.SeasonExplicit {
+		t.Fatalf("Season 1: ok=%v season=%d explicit=%v", ok, m.Season, m.SeasonExplicit)
+	}
+}

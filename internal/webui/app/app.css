@@ -166,7 +166,7 @@ input {
 }
 input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(0, 164, 220, .16);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .btn {
@@ -224,8 +224,10 @@ input:focus {
 
 /* ---------- 顶栏 ---------- */
 .topbar {
-  position: relative;
-  z-index: 20;
+  /* 列表页滚很长，顶栏吸顶才能随时搜索/切页；手机端留给内容不吃高度。 */
+  position: sticky;
+  top: 0;
+  z-index: 40;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -260,7 +262,7 @@ input:focus {
   transition: color .15s, background .15s;
 }
 .topbar nav a:hover { color: var(--text); background: var(--chip-bg); }
-.topbar nav a.active { color: var(--text); background: rgba(0, 164, 220, .16); }
+.topbar nav a.active { color: var(--text); background: var(--primary-bg); }
 .spacer { flex: 1; }
 .topbar-actions { display: flex; align-items: center; gap: 10px; }
 .topbar #search { max-width: 280px; padding: 9px 14px; border-radius: 999px; }
@@ -282,25 +284,64 @@ input:focus {
 .icon-btn:hover { color: var(--text); border-color: var(--accent); }
 
 /* ---------- 主视觉 ---------- */
+/* Hero 不分亮暗主题：统一暗色蒙版 + 白字，避免亮色下左半屏被白雾洗掉。 */
+.hero,
+.detail-hero {
+  --text: #f5f8f5;
+  --text-soft: #dde7df;
+  --muted: #b9c8bd;
+  --chip-bg: rgba(255, 255, 255, .09);
+  --chip-border: rgba(255, 255, 255, .16);
+  --line: rgba(255, 255, 255, .18);
+  --panel-2: rgba(255, 255, 255, .10);
+  --poster-border: rgba(255, 255, 255, .12);
+  --primary-bg: rgba(126, 219, 40, .20);
+  --primary-bg-hover: rgba(126, 219, 40, .30);
+  --primary-fg: #e9ffc4;
+  --primary-border: rgba(197, 251, 42, .45);
+  --accent: #a9ef55;
+  --accent-2: #c5fb2a;
+  /* 亮色主题里标题原来带白色描边，放在深色 Hero 上会糊；统一改黑阴影。 */
+  --hero-text-shadow: 0 4px 24px rgba(0, 0, 0, .7);
+  color: var(--text);
+}
 .hero {
   position: relative;
-  min-height: 70vh;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: clamp(420px, 62vh, 700px);
   display: flex;
   align-items: flex-end;
-  padding: 100px 48px 52px;
+  padding: 100px 48px 56px;
   margin-bottom: 8px;
   background-size: cover;
   background-position: center 22%;
 }
-.hero::before {
+/* 竖版海报兜底：底层原图被这层模糊暗化盖住，比硬铺满屏好看得多。 */
+.hero.no-backdrop::after,
+.detail-hero.no-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: -40px;
+  z-index: 0;
+  background-image: inherit;
+  background-size: cover;
+  background-position: center;
+  filter: blur(30px) brightness(.42) saturate(1.15);
+  transform: scale(1.06);
+}
+.hero::before,
+.detail-hero::before {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: 1;
   background:
-    linear-gradient(90deg, var(--hero-fade) 0%, color-mix(in srgb, var(--hero-fade) 78%, transparent) 38%, transparent 72%),
-    linear-gradient(0deg, var(--bg) 0%, transparent 55%);
+    linear-gradient(0deg, var(--bg) 0%, transparent 5%),
+    linear-gradient(90deg, rgba(7, 12, 9, .93) 0%, rgba(7, 12, 9, .62) 34%, rgba(7, 12, 9, .12) 68%, rgba(7, 12, 9, .28) 100%),
+    linear-gradient(0deg, rgba(7, 12, 9, .55) 4%, transparent 46%);
 }
-.hero-inner { position: relative; max-width: 680px; }
+.hero-inner { position: relative; z-index: 2; max-width: 680px; }
 .hero-eyebrow {
   display: inline-block;
   margin-bottom: 12px;
@@ -438,7 +479,8 @@ input:focus {
 .library-shelf { margin: 22px 0 8px; }
 .library-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  /* 库少时不要一张 16:9 封面被拉满整行，限定轨道最大宽度。 */
+  grid-template-columns: repeat(auto-fill, minmax(260px, 340px));
   gap: 18px;
   padding: 0 var(--gutter);
 }
@@ -565,10 +607,12 @@ input:focus {
   margin-top: 7px;
   font-weight: 600;
   line-height: 1.35;
-  /* 标题固定一行，超长省略；下面一行留给年份，所有卡片等高 */
-  white-space: nowrap;
+  /* 标题最多两行，固定高度，卡片仍然等高且能多读一点片名。 */
+  height: 2.7em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .card-meta {
   margin-top: 3px;
@@ -588,6 +632,16 @@ input:focus {
 .progress i { display: block; height: 100%; background: var(--accent); }
 /* 没有进度的卡片也占位，保证所有卡片的进度条在同一高度 */
 .progress.no-progress { visibility: hidden; }
+/* 续播进度压在海报底部，不额外占卡片高度。 */
+.poster-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(0, 0, 0, .55);
+}
+.poster-progress i { display: block; height: 100%; background: var(--accent); }
 
 /* ---------- 网格页 ---------- */
 .page { padding: 30px var(--gutter) 70px; }
@@ -603,21 +657,24 @@ input:focus {
 /* ---------- 详情 ---------- */
 .detail-hero {
   position: relative;
+  isolation: isolate;
+  overflow: hidden;
   min-height: 58vh;
   display: flex;
   align-items: flex-end;
-  padding: 90px 48px 38px;
+  padding: 90px 48px 52px;
   background-size: cover;
   background-position: center 25%;
 }
+/* 详情页文字区更宽，左侧蒙版比首页再重一点，长简介也能读。 */
 .detail-hero::before {
-  content: "";
-  position: absolute;
-  inset: 0;
   background:
-    linear-gradient(90deg, var(--hero-fade) 0%, color-mix(in srgb, var(--hero-fade) 72%, transparent) 40%, transparent 75%),
-    linear-gradient(0deg, var(--bg) 0%, transparent 55%);
+    linear-gradient(0deg, var(--bg) 0%, transparent 5%),
+    linear-gradient(90deg, rgba(7, 12, 9, .96) 0%, rgba(7, 12, 9, .82) 38%, rgba(7, 12, 9, .5) 56%, rgba(7, 12, 9, .12) 76%, rgba(7, 12, 9, .26) 100%),
+    linear-gradient(0deg, rgba(7, 12, 9, .5) 4%, transparent 46%);
 }
+.detail-hero .overview,
+.detail-hero .cast-row { text-shadow: 0 1px 2px rgba(0, 0, 0, .85), 0 2px 14px rgba(0, 0, 0, .55); }
 .back-btn {
   position: absolute;
   top: 24px;
@@ -626,7 +683,7 @@ input:focus {
   background: rgba(0, 0, 0, .45);
   backdrop-filter: blur(8px);
 }
-.detail-inner { position: relative; display: flex; gap: 30px; align-items: flex-end; max-width: 1000px; }
+.detail-inner { position: relative; z-index: 2; display: flex; gap: 30px; align-items: flex-end; max-width: 1000px; }
 .detail-poster {
   width: 180px;
   flex: none;
@@ -662,10 +719,31 @@ input:focus {
 }
 .meta-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .overview { color: var(--text-soft); max-width: 720px; margin: 0 0 20px; }
+/* 详情页长简介默认收 4 行，想看全文点展开。 */
+.overview.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.overview-toggle {
+  margin: -12px 0 18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.overview-toggle:hover { text-decoration: underline; }
+/* 手机端把简介从 Hero 里拿出来单独成段，桌面隐藏。 */
+.overview-section { display: none; }
 .genre-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+/* 类型标签和上面的评分/分级胶囊区分开：文字链接感，不再抢主次。 */
 .genre {
-  padding: 3px 10px; border-radius: 999px; font-size: 12px; color: var(--text);
-  background: var(--chip-bg); border: 1px solid var(--chip-border);
+  padding: 2px 9px; border-radius: 999px; font-size: 12px; color: var(--muted);
+  background: transparent; border: 1px solid var(--chip-border);
 }
 .cast-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; margin: 0 0 20px; color: var(--text-soft); font-size: 13px; }
 .cast-label { color: var(--muted); }
@@ -762,6 +840,14 @@ input:focus {
   flex-wrap: wrap;
 }
 .source-row .path { color: var(--muted); font-size: 12px; word-break: break-all; flex: 1; min-width: 200px; }
+.source-row .path b { display: block; color: var(--text-soft); font-weight: 600; margin-bottom: 2px; }
+/* 直链太长，折两行就收住，完整地址放在 title 里。 */
+.source-row .path-url {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 
 /* ---------- 播放器 ---------- */
 .player {
@@ -827,6 +913,8 @@ input:focus {
   /* 顶栏拆成「品牌 + 操作」和「搜索」两行，避免窄屏挤成三行。
      首页/收藏改由底部导航承载，拇指更容易够到。 */
   .topbar {
+    position: static;
+    top: auto;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
@@ -895,13 +983,15 @@ input:focus {
   .hero {
     min-height: 52vh;
     min-height: 52svh;
-    padding: 76px 16px 26px;
+    padding: 76px 16px 40px;
     background-position: center top;
   }
+  /* 手机上文字压在图中间，底部加重蒙版保证白字可读。 */
   .hero::before,
   .detail-hero::before {
     background:
-      linear-gradient(0deg, var(--bg) 0%, color-mix(in srgb, var(--bg) 82%, transparent) 40%, transparent 78%);
+      linear-gradient(0deg, var(--bg) 0%, transparent 6%),
+      linear-gradient(0deg, rgba(7, 12, 9, .97) 0%, rgba(7, 12, 9, .86) 46%, rgba(7, 12, 9, .22) 80%, rgba(7, 12, 9, .4) 100%);
   }
   .hero-title { font-size: clamp(22px, 7vw, 30px); }
   .hero-overview { font-size: 13px; line-height: 1.55; -webkit-line-clamp: 2; }
@@ -925,7 +1015,7 @@ input:focus {
 
   .library-shelf { margin: 18px 0 6px; }
   .library-grid {
-    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 210px));
     gap: 12px 10px;
     padding: 0 16px;
   }
@@ -951,19 +1041,36 @@ input:focus {
 
   .detail-hero {
     min-height: 0;
-    padding: 62px 16px 24px;
+    padding: 62px 16px 40px;
     background-position: center top;
   }
   .back-btn { top: 12px; left: 12px; min-width: 40px; min-height: 40px; padding: 0 12px; }
-  .detail-inner { flex-direction: column; align-items: flex-start; gap: 14px; }
+  /* 类型标签改成横滑后 min-content 会变宽，必须显式收住，否则按钮会被挤出屏幕。 */
+  .detail-inner { width: 100%; min-width: 0; flex-direction: column; align-items: flex-start; gap: 14px; }
   .detail-poster { width: 108px; border-radius: 12px; }
   .detail-info { width: 100%; }
   .detail-info h1 { font-size: 22px; }
   .detail-logo { max-width: 70%; max-height: 64px; margin-bottom: 8px; }
   .title-year { font-size: 13px; margin-bottom: 8px; }
   .meta-row { gap: 6px; margin-bottom: 10px; }
-  .genre-row { gap: 6px; }
+  /* 类型标签在手机上横滑一行，不再换行占掉首屏。 */
+  .genre-row {
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 -16px 14px;
+    padding: 0 16px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .genre-row::-webkit-scrollbar { display: none; }
+  .genre-row .genre { flex: 0 0 auto; }
   .overview { font-size: 13px; line-height: 1.6; margin-bottom: 16px; }
+  /* 简介在手机上移到 Hero 外面，Hero 只留标题/元信息/按钮。 */
+  .overview.overview-hero,
+  .overview-toggle { display: none; }
+  .overview-section { display: block; }
+  .overview-section .overview { max-width: none; margin-bottom: 0; }
   .cast-row { font-size: 12.5px; gap: 8px; margin-bottom: 16px; }
   .hero-actions { width: 100%; gap: 8px; }
   .hero-actions .btn { flex: 1 1 auto; padding: 10px 12px; text-align: center; }
