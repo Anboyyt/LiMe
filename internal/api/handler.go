@@ -335,7 +335,7 @@ func (h *Handler) userDto(u *store.User) *dto.UserDto {
 		HasConfiguredPassword:     u.PasswordHash != "",
 		HasConfiguredEasyPassword: false,
 		EnableAutoLogin:           false,
-		Configuration:             map[string]any{},
+		Configuration:             dto.DefaultUserConfiguration(),
 		Policy:                    policy,
 	}
 	if u.LastLoginAt != nil {
