@@ -101,6 +101,34 @@ func TestSameStreamHostProbe(t *testing.T) {
 	}
 }
 
+func TestSameStreamProbeURLSetting(t *testing.T) {
+	f := newUserFixture(t)
+
+	body := map[string]any{
+		"SameStreamMode":     "auto",
+		"SameStreamEntries":  "http://192.0.2.10:1886",
+		"SameStreamHosts":    "ps.example.com",
+		"SameStreamProbeURL": "https://ps.example.com:50021/",
+	}
+	if rr := f.do(http.MethodPut, "/web/api/settings", body, f.adminTok); rr.Code != http.StatusNoContent && rr.Code != http.StatusOK {
+		t.Fatalf("save status = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	rr := f.do(http.MethodGet, "/web/api/settings", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		SameStreamProbeURL string `json:"SameStreamProbeURL"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.SameStreamProbeURL != "https://ps.example.com:50021" {
+		t.Fatalf("probe url = %q", out.SameStreamProbeURL)
+	}
+}
+
 func TestHostPortEqual(t *testing.T) {
 	cases := []struct {
 		a, b string
