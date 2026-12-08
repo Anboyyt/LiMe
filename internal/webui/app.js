@@ -956,14 +956,14 @@
               `<option value="${k}" ${covers.Style === k ? 'selected' : ''}>${COVER_STYLE_LABEL[k]}</option>`).join('')}
           </select>
           <button class="primary" data-action="save-cover-style">保存样式</button>
-          ${covers.CustomCount ? '<button data-action="use-auto-covers">改用自动封面</button>' : ''}
+          ${covers.CustomCount ? '<button data-action="use-auto-covers" title="把自定义封面备份为 .bak，改为使用自动封面">停用自定义封面</button>' : ''}
         </div>
-        <div class="row" style="margin-top:10px;align-items:center;gap:10px">
-          <label style="display:flex;align-items:center;gap:8px">
+        <div class="row cover-text-row">
+          <label class="check-field">
             <input type="checkbox" id="coverText" ${covers.Text ? 'checked' : ''}>
             封面上烧录库名文字
           </label>
-          <button data-action="save-cover-text">保存文字设置</button>
+          <button data-action="save-cover-text">保存</button>
         </div>
         <div class="cover-grid">
           ${(covers.Libraries || []).map((l) => `
@@ -976,7 +976,7 @@
         <p class="muted" style="margin:8px 0 0">
           默认生成纯图封面，不再把库名烧进图片；库名由客户端和网页自行显示。
           勾选「封面上烧录库名文字」可恢复旧效果（标题 + 英文副标题 + 背景色）。
-          「改用自动封面」会把已有自定义封面改名成 *.bak 备份，不会删除。
+          「停用自定义封面」会把自定义封面改名成 *.bak 备份，不会删除，可随时改回。
         </p>
       </div>` : '';
 
@@ -3377,12 +3377,12 @@
         break;
       }
       case 'use-auto-covers': {
-        if (!confirm('把自定义封面备份为 *.bak，并改用自动生成的海报墙封面？')) break;
+        if (!confirm('停用全部自定义封面？\n封面文件会改名成 *.bak 备份（不会删除），之后显示自动生成的封面。')) break;
         const r = await api('/web/api/library-covers', {
           method: 'POST',
           body: JSON.stringify({ UseAuto: true }),
         });
-        toast(`已备份 ${(r && r.BackedUp) || 0} 张自定义封面，后台重新生成中`);
+        toast(`已停用 ${(r && r.BackedUp) || 0} 个自定义封面，文件已备份为 *.bak`);
         await renderLibraries();
         break;
       }

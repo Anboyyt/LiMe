@@ -1061,6 +1061,15 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   flex: none;
 }
 
+/* 标题文字开关：单独一行，和上面的样式选择隔开；窄屏也不把标签挤成竖排 */
+.cover-text-row {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.cover-text-row .check-field { font-size: 13px; }
+.cover-text-row button { margin-left: auto; }
+
 /* 系统页分组标签 */
 .sys-tabs {
   display: flex;
