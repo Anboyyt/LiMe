@@ -3,6 +3,7 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const view = $('#view');
+  const app = $('#app');
   const boot = $('#boot');
   const hideBoot = () => { if (boot) boot.remove(); };
 
@@ -169,6 +170,7 @@
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     hideBoot();
+    syncTopbarHeight();
     state.user = await api('/Users/Me');
     localStorage.setItem('lime.app.user', JSON.stringify(state.user));
     $('#userName').textContent = state.user.Name;
@@ -205,7 +207,7 @@
   }
 
   // ---------- 图片 ----------
-  function imageUrl(it, kind = 'Primary') {
+  function imageUrl(it, kind = 'Primary', width) {
     let tag = '';
     if (kind === 'Primary') tag = it.ImageTags && it.ImageTags.Primary;
     else if (kind === 'Logo') tag = it.ImageTags && it.ImageTags.Logo;
@@ -216,7 +218,7 @@
       return `/Items/${encodeURIComponent(it.Id)}/Images/Logo?tag=${encodeURIComponent(tag)}`;
     }
     // 让服务端按用途缩放，手机不必下载原图。
-    const w = kind === 'Primary' ? 600 : 1600;
+    const w = width || (kind === 'Primary' ? 600 : 1600);
     return `/Items/${encodeURIComponent(it.Id)}/Images/${kind}?tag=${encodeURIComponent(tag)}&maxWidth=${w}`;
   }
 
@@ -225,7 +227,7 @@
   function libraryCoverUrl(lib) {
     const tag = lib.ImageTags && lib.ImageTags.Primary;
     if (!tag) return '';
-    return `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(tag)}&still=1&maxWidth=640`;
+    return `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(tag)}&still=1&maxWidth=400`;
   }
 
   // 单集自己的 Primary 是 16:9 截图，放进 2:3 卡片会被裁得乱七八糟。
@@ -293,14 +295,140 @@
       'E' + String(it.IndexNumber || 0).padStart(2, '0');
   }
 
-  // 首页精选：同一批条目里每天固定选一条，避免每次刷新都换。
-  function dailyPick(items) {
-    if (!items.length) return null;
-    const d = new Date();
-    const seed = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-    let hash = 0;
-    for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-    return items[Math.abs(hash) % items.length];
+  // 首页大图：服务端候选池里全是带背景图的条目，本会话固定一条，
+  // 换会话才重新随机；从详情页退回首页不会换片。
+  function pickHero(pool) {
+    if (!pool.length) return null;
+    let id = '';
+    try { id = sessionStorage.getItem('lime.hero.pick') || ''; } catch (e) {}
+    const found = id && pool.find((it) => it.Id === id);
+    if (found) return found;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    try { sessionStorage.setItem('lime.hero.pick', pick.Id); } catch (e) {}
+    return pick;
+  }
+
+  function heroHTML(h) {
+    // 手机不需要 1920 的原图，省一半流量。
+    const bgW = window.matchMedia('(max-width: 720px)').matches ? 1280 : 1920;
+    const bg = imageUrl(h, 'Backdrop', bgW);
+    const meta = [
+      TYPE[h.Type] || h.Type,
+      h.CommunityRating ? `★ ${h.CommunityRating.toFixed(1)}` : '',
+      h.OfficialRating,
+    ].filter(Boolean).map((x) => `<span class="badge">${esc(x)}</span>`).join('');
+    const canPlay = h.Type === 'Movie' || h.Type === 'Episode';
+    return `<div class="hero-stage">
+      <section class="hero" id="homeHero">
+        <img class="hero-bg" src="${esc(bg)}" alt="" decoding="async" fetchpriority="high">
+        <div class="hero-inner">
+          <span class="hero-eyebrow">LiMe 精选</span>
+          <h1 class="hero-title">${esc(h.Name)}</h1>
+          ${h.ProductionYear ? `<div class="title-year">${h.ProductionYear}</div>` : ''}
+          <div class="hero-meta">${meta}</div>
+          ${h.Overview ? `<p class="hero-overview">${esc(h.Overview)}</p>` : ''}
+          <div class="hero-actions">
+            ${canPlay ? `<button class="btn primary" data-hero-play="${esc(h.Id)}">▶ 播放</button>` : ''}
+            <a class="btn ${canPlay ? 'ghost' : 'primary'}" href="#/item/${encodeURIComponent(h.Id)}">查看详情</a>
+          </div>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  let heroMotionCleanup = null;
+
+  function teardownHeroMotion() {
+    if (heroMotionCleanup) {
+      heroMotionCleanup();
+      heroMotionCleanup = null;
+    }
+    app.classList.remove('home-hero', 'hero-top');
+  }
+
+  function wireHeroPlay() {
+    view.querySelectorAll('[data-hero-play]').forEach((b) => {
+      b.onclick = () => playById(b.dataset.heroPlay);
+    });
+  }
+
+  // 滚动联动收缩：hero 吸顶，高度按滚动量 1:1 缩短，后面的内容按正常速度
+  // 上移。这样不会出现"滑 200px 大图就没了"的加速感，缩到 200px 后整块
+  // 再跟着页面滚走。
+  // 高度是布局属性，但只改 hero 自身；首页 DOM 很小，rAF 合并后开销可忽略。
+  function setupHeroMotion(h, pool) {
+    const stage = view.querySelector('.hero-stage');
+    const hero = stage && stage.querySelector('.hero');
+    if (!hero) return;
+    const img = hero.querySelector('.hero-bg');
+    const compact = window.matchMedia('(max-width: 720px)').matches ? 120 : 200;
+    const canOverlay = window.matchMedia('(min-width: 721px)').matches;
+    let base = 0;
+    let raf = 0;
+
+    const apply = () => {
+      raf = 0;
+      if (!hero.isConnected) return;
+      const y = Math.max(0, window.scrollY);
+      const p = Math.min(1, y / Math.max(1, base - compact));
+      hero.style.height = `${Math.round(Math.max(compact, base - y))}px`;
+      hero.style.setProperty('--hero-scale', (1 + 0.07 * p).toFixed(4));
+      hero.style.setProperty('--hero-lift', `${(-24 * p).toFixed(1)}px`);
+      hero.style.setProperty('--hero-text', Math.max(0, 1 - p * 1.45).toFixed(3));
+      hero.style.setProperty('--hero-radius', `${(20 * p).toFixed(1)}px`);
+      app.classList.toggle('hero-top', canOverlay && y < 40);
+    };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(apply); };
+    const onResize = () => {
+      base = stage.getBoundingClientRect().height;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    // 背景图 404 时换候选池里的下一条；全部失败就把整块收掉，
+    // 不要留一块空图压着首页。
+    const onError = () => {
+      const idx = pool.findIndex((it) => it.Id === h.Id);
+      const next = pool[idx + 1];
+      if (!next) {
+        teardownHeroMotion();
+        stage.remove();
+        return;
+      }
+      try { sessionStorage.setItem('lime.hero.pick', next.Id); } catch (e) {}
+      teardownHeroMotion();
+      stage.outerHTML = heroHTML(next);
+      wireHeroPlay();
+      setupHeroMotion(next, pool);
+    };
+    if (img) img.addEventListener('error', onError);
+    app.classList.add('home-hero');
+
+    // 手机不做吸顶收缩：顶栏不悬浮，缩小后留白不好看，保持整块大图。
+    if (!canOverlay) {
+      heroMotionCleanup = () => {
+        if (img) img.removeEventListener('error', onError);
+      };
+      return;
+    }
+
+    // 先按当前滚动位置摆好，避免从详情页返回时先按大图闪一帧。
+    base = stage.getBoundingClientRect().height;
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onResize);
+    apply();
+
+    heroMotionCleanup = () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onResize);
+      if (raf) cancelAnimationFrame(raf);
+      if (img) img.removeEventListener('error', onError);
+    };
+  }
+
+  // 顶栏高度供 #view 负边距使用；移动端两行布局也要跟着变。
+  function syncTopbarHeight() {
+    const tb = $('.topbar');
+    if (!tb) return;
+    document.documentElement.style.setProperty('--topbar-h', tb.offsetHeight + 'px');
   }
 
   // ---------- 路由 ----------
@@ -315,6 +443,7 @@
 
   async function route() {
     const seq = ++routeSeq;
+    teardownHeroMotion();
     restoreScrollY = scrollPos.get(location.hash || '#/') || 0;
     if (homeObserver) {
       homeObserver.disconnect();
@@ -379,41 +508,20 @@
     const libRequests = initialViews.map((v) =>
       api(`/Items/Latest?ParentId=${encodeURIComponent(v.Id)}&Limit=12`).catch(() => ({ Items: [] })));
     const [hero, resume, latest, ...libLatest] = await Promise.all([
-      api('/web/api/featured?limit=8').catch(() => ({ Items: [] })),
+      api('/web/api/featured?limit=20').catch(() => ({ Items: [] })),
       api(`/Users/${uid}/Items/Resume?Limit=12`).catch(() => ({ Items: [] })),
       api('/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=DateCreated&SortOrder=Descending&Limit=12').catch(() => ({ Items: [] })),
       ...libRequests,
     ]);
     if (seq !== undefined && seq !== routeSeq) return;
 
-    const heroItems = (hero.Items || []).filter((i) => i.BackdropImageTags?.length || i.ImageTags?.Primary);
-    const h = dailyPick(heroItems.length ? heroItems : (hero.Items || []));
+    // 服务端已经只返回带背景图的条目；这里再过滤一次，防止旧响应或
+    // 客户端缓存里混进只有竖版海报的条目。
+    const heroItems = (hero.Items || []).filter((i) => i.BackdropImageTags?.length);
+    const h = pickHero(heroItems);
 
     let html = '';
-    if (h) {
-      // 没有 backdrop 时不要拿 2:3 竖版海报硬铺满屏，交给 CSS 做模糊暗化兜底。
-      const hasBackdrop = !!(h.BackdropImageTags && h.BackdropImageTags.length);
-      const bg = hasBackdrop ? imageUrl(h, 'Backdrop') : imageUrl(h);
-      const meta = [
-        TYPE[h.Type] || h.Type,
-        h.CommunityRating ? `★ ${h.CommunityRating.toFixed(1)}` : '',
-        h.OfficialRating,
-      ].filter(Boolean).map((x) => `<span class="badge">${esc(x)}</span>`).join('');
-      const canPlay = h.Type === 'Movie' || h.Type === 'Episode';
-      html += `<section class="hero${hasBackdrop ? '' : ' no-backdrop'}" ${bg ? `style="background-image:url('${esc(bg)}')"` : ''}>
-        <div class="hero-inner">
-          <span class="hero-eyebrow">LiMe 精选</span>
-          <h1 class="hero-title">${esc(h.Name)}</h1>
-          ${h.ProductionYear ? `<div class="title-year">${h.ProductionYear}</div>` : ''}
-          <div class="hero-meta">${meta}</div>
-          ${h.Overview ? `<p class="hero-overview">${esc(h.Overview)}</p>` : ''}
-          <div class="hero-actions">
-            ${canPlay ? `<button class="btn primary" data-hero-play="${esc(h.Id)}">▶ 播放</button>` : ''}
-            <a class="btn ${canPlay ? 'ghost' : 'primary'}" href="#/item/${encodeURIComponent(h.Id)}">查看详情</a>
-          </div>
-        </div>
-      </section>`;
-    }
+    if (h) html += heroHTML(h);
 
     // Emby 风格：首页用封面卡片展示所有媒体库，替代顶栏的一排文字链接。
     html += libraryShelf(state.views);
@@ -444,12 +552,12 @@
     if (!html) html = '<div class="empty">媒体库还是空的</div>';
     if (seq !== undefined && seq !== routeSeq) return;
     view.innerHTML = html;
-    view.querySelectorAll('[data-hero-play]').forEach((b) => {
-      b.onclick = () => playById(b.dataset.heroPlay);
-    });
+    if (h) app.classList.add('home-hero');
+    wireHeroPlay();
     view.querySelectorAll('.rail-wrap').forEach(wireRail);
     setupHomeMore(homeRailSeq);
     window.scrollTo({ top: restoreScrollY || 0 });
+    if (h) setupHeroMotion(h, heroItems);
   }
 
   // 滚到首页底部再加载下一批媒体库的最新入库。
@@ -1516,6 +1624,11 @@
   }
 
   // ---------- 事件 ----------
+  window.addEventListener('resize', syncTopbarHeight);
+  if ('ResizeObserver' in window) {
+    const tb = $('.topbar');
+    if (tb) new ResizeObserver(syncTopbarHeight).observe(tb);
+  }
   window.addEventListener('hashchange', () => {
     // hash 已经变了，先记下「离开的页面」当时的滚动位置。
     if (lastHash !== (location.hash || '#/')) {
