@@ -91,6 +91,7 @@ type Handler struct {
 	sameMode    string   // auto / on / off
 	sameEntries []string // 反代入口，如 http://192.0.2.10:1886
 	sameHosts   []string // PanSave 反代的公网域名
+	sameProbe   string   // 公网测试地址，可带端口，如 https://ps.example.com:50021
 	// 最近见过的 Host / X-Forwarded-Host，面板里给用户勾选，避免手敲。
 	hostSeenMu sync.Mutex
 	hostSeen   map[string]time.Time

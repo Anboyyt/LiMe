@@ -13,6 +13,7 @@ const (
 	sameModeKey    = "playback_same_stream_mode"
 	sameEntriesKey = "playback_same_stream_entries"
 	sameHostsKey   = "playback_same_stream_hosts"
+	sameProbeKey   = "playback_same_stream_probe_url"
 )
 
 // loadSameStreamSettings 启动时把面板配置读进内存。
@@ -28,10 +29,12 @@ func (h *Handler) loadSameStreamSettings() {
 	}
 	entries, _ := h.db.GetSetting(sameEntriesKey)
 	hosts, _ := h.db.GetSetting(sameHostsKey)
+	probe, _ := h.db.GetSetting(sameProbeKey)
 	h.sameMu.Lock()
 	h.sameMode = mode
 	h.sameEntries = splitProxyEntries(entries)
 	h.sameHosts = splitProxyHosts(hosts)
+	h.sameProbe = strings.TrimRight(strings.TrimSpace(probe), "/")
 	h.sameMu.Unlock()
 
 	h.hostSeenMu.Lock()
@@ -42,7 +45,7 @@ func (h *Handler) loadSameStreamSettings() {
 }
 
 // saveSameStreamSettings 保存面板改动并立刻应用到当前进程。
-func (h *Handler) saveSameStreamSettings(mode, entries, hosts string) error {
+func (h *Handler) saveSameStreamSettings(mode, entries, hosts, probe string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case "on", "force":
@@ -52,6 +55,7 @@ func (h *Handler) saveSameStreamSettings(mode, entries, hosts string) error {
 	default:
 		mode = "auto"
 	}
+	probe = strings.TrimRight(strings.TrimSpace(probe), "/")
 	if err := h.db.SetSetting(sameModeKey, mode); err != nil {
 		return err
 	}
@@ -61,12 +65,23 @@ func (h *Handler) saveSameStreamSettings(mode, entries, hosts string) error {
 	if err := h.db.SetSetting(sameHostsKey, strings.TrimSpace(hosts)); err != nil {
 		return err
 	}
+	if err := h.db.SetSetting(sameProbeKey, probe); err != nil {
+		return err
+	}
 	h.sameMu.Lock()
 	h.sameMode = mode
 	h.sameEntries = splitProxyEntries(entries)
 	h.sameHosts = splitProxyHosts(hosts)
+	h.sameProbe = probe
 	h.sameMu.Unlock()
 	return nil
+}
+
+// sameStreamProbeURL 返回面板里配置的公网测试地址（可带端口）。
+func (h *Handler) sameStreamProbeURL() string {
+	h.sameMu.RLock()
+	defer h.sameMu.RUnlock()
+	return h.sameProbe
 }
 
 func (h *Handler) sameStreamConfig() (mode string, entries, hosts []string) {

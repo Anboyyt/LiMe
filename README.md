@@ -686,6 +686,10 @@ environment:
 > LiMe 只负责把 `DirectStreamUrl` 指过去，真正的副本分配在 PanSave 那边完成。
 > 填成本机 LiMe 端口不会报错，但复制会静默失效——面板保存时会拦一次，
 > 也可以点「测试」确认反代可达。
+>
+> 面板新增「测试公网」：填一个可带端口的公网地址（如 `https://ps.example.com:50021`），
+> 会请求 `/health` 和 `/System/Info/Public`，显示是否检测到反代特征、`LocalAddress` 是否一致。
+> 公网入口如果实际指向 LiMe 的 886/888 而不是 PanSave 的 1886/1888，这里会提示「反代特征：无」。
 
 **也可以完全不管**：`LIME_MEDIA_PATH_STRM` 默认 `auto`，LiMe 检测到请求来自
 内网反代（`X-Forwarded-Host` 是私有地址，即从 PanSave 的 1886/1888 端口进来）

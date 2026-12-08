@@ -168,6 +168,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"SameStreamEntry":         sameEntry,
 			"SameStreamEntries":       strings.Join(sameEntries, ","),
 			"SameStreamHosts":         strings.Join(sameHosts, ","),
+			"SameStreamProbeURL":      h.sameStreamProbeURL(),
 			"SameStreamSeenPrivate":   seenPrivate,
 			"SameStreamSeenPublic":    seenPublic,
 			"SameStreamEnvEntry":      h.cfg.InternalURL,
@@ -299,10 +300,11 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			IngestTGMaxWait   *string `json:"IngestTGMaxWait"`
 			IngestTGBulkLimit *int    `json:"IngestTGBulkLimit"`
 
-			// 多人同播（PanSave 115 复制）：开关、反代入口、反代域名。
-			SameStreamMode    *string `json:"SameStreamMode"`
-			SameStreamEntries *string `json:"SameStreamEntries"`
-			SameStreamHosts   *string `json:"SameStreamHosts"`
+			// 多人同播（PanSave 115 复制）：开关、反代入口、反代域名、公网测试地址。
+			SameStreamMode     *string `json:"SameStreamMode"`
+			SameStreamEntries  *string `json:"SameStreamEntries"`
+			SameStreamHosts    *string `json:"SameStreamHosts"`
+			SameStreamProbeURL *string `json:"SameStreamProbeURL"`
 
 			// 播放开关，面板可配，不需要写 compose。
 			ResolveMode       *string `json:"ResolveMode"`
@@ -903,8 +905,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			h.ingestNotifier.SetConfig(h.ingestTGConfig())
 		}
 
-		if p.SameStreamMode != nil || p.SameStreamEntries != nil || p.SameStreamHosts != nil {
+		if p.SameStreamMode != nil || p.SameStreamEntries != nil || p.SameStreamHosts != nil || p.SameStreamProbeURL != nil {
 			mode, entries, hosts := h.sameStreamConfig()
+			probe := h.sameStreamProbeURL()
 			if p.SameStreamMode != nil {
 				mode = *p.SameStreamMode
 			}
@@ -914,7 +917,10 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			if p.SameStreamHosts != nil {
 				hosts = splitProxyHosts(*p.SameStreamHosts)
 			}
-			if err := h.saveSameStreamSettings(mode, strings.Join(entries, ","), strings.Join(hosts, ",")); err != nil {
+			if p.SameStreamProbeURL != nil {
+				probe = *p.SameStreamProbeURL
+			}
+			if err := h.saveSameStreamSettings(mode, strings.Join(entries, ","), strings.Join(hosts, ","), probe); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
 				return
 			}

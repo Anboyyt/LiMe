@@ -2140,6 +2140,11 @@
             value="${esc(settings.SameStreamHosts || '')}">
           <button class="primary" data-action="save-settings">保存同播</button>
         </div>
+        <div class="row" style="margin-top:8px">
+          <input id="sameStreamProbeUrl" placeholder="公网测试地址（可带端口），如 https://ps.example.com:50021" style="min-width:320px"
+            value="${esc(settings.SameStreamProbeURL || '')}">
+          <button data-action="test-same-host">测试公网</button>
+        </div>
         <p class="muted" style="margin:10px 0 0;line-height:1.6">
           <b>复制不是在 LiMe 里做的。</b>LiMe 只负责把 <code>DirectStreamUrl</code> 指向 PanSave 的
           Emby 反代（如 1886/1888），由 PanSave 按设备分配网盘副本。所以这里要填
@@ -2669,6 +2674,26 @@
         }
         break;
       }
+      case 'test-same-host': {
+        let url = ($('#sameStreamProbeUrl') && $('#sameStreamProbeUrl').value || '').trim();
+        if (!url) {
+          const hosts = ($('#sameStreamHosts') && $('#sameStreamHosts').value || '').split(',')[0].trim();
+          if (!hosts) throw new Error('先填公网测试地址或对外域名');
+          url = 'https://' + hosts;
+        }
+        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+        const r = await api('/web/api/same-stream/probe-host',
+          { method: 'POST', body: JSON.stringify({ Url: url }) });
+        if (!r.Ok) {
+          toast(`公网不可达：${r.Error || ('HTTP ' + r.Status)}`, true);
+          break;
+        }
+        let msg = `公网可达（HTTP ${r.Status}，LiMe ${r.Version || ''}）`;
+        msg += r.Proxied ? ' · 反代特征：有（通常是 PanSave）' : ' · 反代特征：无（可能是直连 LiMe）';
+        if (r.HostMatches === false) msg += `\nLocalAddress 不一致：${r.LocalAddress}`;
+        toast(msg.trim());
+        break;
+      }
       case 'save-settings': {
         // 同一套保存逻辑被多个页面复用，读不到的字段就跳过。
         const val = (sel) => {
@@ -2718,6 +2743,8 @@
           body.SameStreamMode = mode;
           body.SameStreamEntries = entry;
           body.SameStreamHosts = ($('#sameStreamHosts').value || '').trim();
+          const sameProbeEl = $('#sameStreamProbeUrl');
+          if (sameProbeEl) body.SameStreamProbeURL = (sameProbeEl.value || '').trim();
 
           // 填错不会报错、只会静默不复制，所以保存前拦一下。
           if (mode !== 'off') {
