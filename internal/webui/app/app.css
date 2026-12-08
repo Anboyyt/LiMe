@@ -547,8 +547,9 @@ input:focus {
 .library-shelf { margin: 22px 0 8px; }
 .library-grid {
   display: grid;
-  /* 导航用的尺寸，不是内容卡：桌面一屏尽量看到更多媒体库。 */
-  grid-template-columns: repeat(auto-fill, minmax(180px, 215px));
+  /* auto-fit + 1fr：列数按 180px 最小宽算满整行，剩余宽度均分给卡片，
+     不会再在右侧留一条空白。auto-fill 会保留空轨道，不能用。 */
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 14px;
   padding: 0 var(--gutter);
 }
