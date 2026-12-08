@@ -1616,7 +1616,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.user-modal-close { padding: 4px; line-height: 0; color: var(--muted); }
+.user-modal-close { flex: none; padding: 4px; line-height: 0; color: var(--muted); }
 .user-tabs {
   display: flex;
   gap: 4px;
@@ -1646,6 +1646,13 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   padding: 4px 2px 2px;
   overflow-y: auto;
 }
+/* 弹窗正文已经是滚动容器，里面的列表不要再套一层滚动。 */
+.user-modal-body .device-list,
+.user-modal-body .login-list,
+.user-modal-body #userLibList {
+  max-height: none;
+  overflow: visible;
+}
 .user-name-btn {
   padding: 0;
   color: var(--fg);
@@ -1662,7 +1669,16 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   margin: 2px 0 10px;
   font-size: 13px;
 }
-.lib-mode label { display: flex; align-items: center; gap: 6px; }
+.lib-mode label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.lib-mode input[type="radio"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+#ctlRating { width: auto; min-width: 180px; }
 .access-list.disabled { opacity: .55; }
 .user-account-actions { margin-top: 2px; }
 .user-account-actions button.danger { color: var(--danger, #e5484d); }
