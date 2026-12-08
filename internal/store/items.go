@@ -1165,23 +1165,27 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 		where = append(where, "(backdrop_path IS NULL OR backdrop_path = '')")
 	}
 	if q.FavoriteOnly {
+		// 用 IN 子查询而不是相关 EXISTS：EXISTS 会按 items 的排序索引逐行回查
+		// playstates，27 万条目的库上收藏页要扫全表再临时排序（冷盘 3s）。
+		// IN 让 SQLite 先取当前用户的收藏 ID（几十到几千行）再回表，实测 1ms。
 		where = append(where,
-			`EXISTS (SELECT 1 FROM playstates ps WHERE ps.item_id = items.id AND ps.is_favorite = 1 AND ps.user_id = ?)`)
+			`items.id IN (SELECT ps.item_id FROM playstates ps WHERE ps.user_id = ? AND ps.is_favorite = 1)`)
 		args = append(args, q.UserID)
 	}
 	if q.PlayedOnly {
 		where = append(where,
-			`EXISTS (SELECT 1 FROM playstates ps WHERE ps.item_id = items.id AND ps.played = 1 AND ps.user_id = ?)`)
+			`items.id IN (SELECT ps.item_id FROM playstates ps WHERE ps.user_id = ? AND ps.played = 1)`)
 		args = append(args, q.UserID)
 	}
 	if q.UnplayedOnly {
 		where = append(where,
-			`NOT EXISTS (SELECT 1 FROM playstates ps WHERE ps.item_id = items.id AND ps.played = 1 AND ps.user_id = ?)`)
+			`items.id NOT IN (SELECT ps.item_id FROM playstates ps WHERE ps.user_id = ? AND ps.played = 1)`)
 		args = append(args, q.UserID)
 	}
 	if q.ResumableOnly {
 		where = append(where,
-			`EXISTS (SELECT 1 FROM playstates ps WHERE ps.item_id = items.id AND ps.played = 0 AND ps.position_ticks > 0 AND ps.user_id = ?)`)
+			`items.id IN (SELECT ps.item_id FROM playstates ps
+			  WHERE ps.user_id = ? AND ps.played = 0 AND ps.position_ticks > 0)`)
 		args = append(args, q.UserID)
 	}
 	if len(q.Persons) > 0 {

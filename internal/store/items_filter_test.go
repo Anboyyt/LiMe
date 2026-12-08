@@ -31,6 +31,9 @@ func TestQueryItemsPlaybackFilters(t *testing.T) {
 	if err := db.UpsertPlaystate(u.ID, "m2", 100, false); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SetFavorite(u.ID, "m3", true); err != nil {
+		t.Fatal(err)
+	}
 
 	names := func(q ItemQuery) []string {
 		q.LibraryID = "lib"
@@ -58,5 +61,17 @@ func TestQueryItemsPlaybackFilters(t *testing.T) {
 	}
 	if got := names(ItemQuery{ResumableOnly: true}); len(got) != 1 || got[0] != "m2" {
 		t.Fatalf("resumable = %v, want [m2]", got)
+	}
+	// 收藏页的查询形状：类型过滤 + IsFavorite，确认改成 IN 子查询后结果不变。
+	fav := ItemQuery{FavoriteOnly: true, Types: []string{TypeMovie}}
+	fav.LibraryID = "lib"
+	fav.Recursive = true
+	fav.UserID = u.ID
+	items, _, err := db.QueryItems(fav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "m3" {
+		t.Fatalf("favorite = %v, want [m3]", items)
 	}
 }

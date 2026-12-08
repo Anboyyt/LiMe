@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/image/draw"
 )
@@ -154,6 +155,24 @@ func (h *Handler) serveItemImageFile(w http.ResponseWriter, r *http.Request, ful
 	http.ServeFile(w, r, full)
 }
 
+// 缩放结果的并发控制：同一缓存键只让一个请求解码（singleflight），
+// 同时最多 4 个解码任务，避免冷缓存时整页海报并发解码占满 CPU。
+var (
+	scaleSlots = make(chan struct{}, 4)
+	scaleCalls sync.Map // cachePath -> *scaleCall
+)
+
+type scaleCall struct{ done chan struct{} }
+
+func serveScaledCache(w http.ResponseWriter, r *http.Request, path string) bool {
+	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+		w.Header().Set("Content-Type", "image/jpeg")
+		http.ServeFile(w, r, path)
+		return true
+	}
+	return false
+}
+
 // serveScaledImage 按客户端请求的 maxWidth/maxHeight 等比缩放并缓存。
 // Jellyfin 客户端普遍会带这两个参数，原图动辄几 MB，手机上加载很慢。
 func (h *Handler) serveScaledImage(w http.ResponseWriter, r *http.Request, full string, maxW, maxH int) {
@@ -183,10 +202,30 @@ func (h *Handler) serveScaledImage(w http.ResponseWriter, r *http.Request, full 
 	}
 	sum := sha1.Sum([]byte(cacheKey))
 	cachePath := filepath.Join(cacheDir, hex.EncodeToString(sum[:])+".jpg")
-	if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 {
-		w.Header().Set("Content-Type", "image/jpeg")
-		http.ServeFile(w, r, cachePath)
+	if serveScaledCache(w, r, cachePath) {
 		return
+	}
+
+	// 列表首屏会并发请求同一张图（不同列表、返回重进）；同一缓存键只解码一次。
+	// 再用信号量把解码并发压到 4，避免冷缓存时几十张大图同时解码把 NAS CPU 打满。
+	call := &scaleCall{done: make(chan struct{})}
+	if prev, loaded := scaleCalls.LoadOrStore(cachePath, call); loaded {
+		<-prev.(*scaleCall).done
+		if serveScaledCache(w, r, cachePath) {
+			return
+		}
+		// 前一个请求解码失败：自己再试一次，不让客户端直接拿到错误。
+	} else {
+		defer func() {
+			scaleCalls.Delete(cachePath)
+			close(call.done)
+		}()
+		select {
+		case scaleSlots <- struct{}{}:
+			defer func() { <-scaleSlots }()
+		case <-r.Context().Done():
+			return
+		}
 	}
 
 	f, err := os.Open(full)

@@ -12,9 +12,11 @@ func (d *DB) HeroCandidates(limit int) ([]*Item, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
+	// 强制走 created_at 索引：不指定时 SQLite 会选 idx_items_missing_art
+	// 扫完全部电影/剧集再临时排序（实测 38ms），按时间倒序扫到 500 条即可停（4ms）。
 	rows, err := d.Query(`
 SELECT `+itemColumns+`
-FROM items
+FROM items INDEXED BY idx_items_created
 WHERE type IN (?, ?)
   AND COALESCE(backdrop_path, '') <> ''
 ORDER BY created_at DESC

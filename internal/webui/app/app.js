@@ -924,12 +924,59 @@
     }));
     if (seq !== undefined && seq !== routeSeq) return;
     const items = data.Items || [];
+    state.fav = { items, total: data.TotalRecordCount || items.length };
     view.innerHTML = `<div class="page">
       <div class="page-head"><h1>我的收藏</h1>
-        <span class="muted">共 ${data.TotalRecordCount || 0} 条</span></div>
-      <div class="grid">${items.map(card).join('') || '<div class="empty" style="grid-column:1/-1">还没有收藏，详情页点「收藏」即可</div>'}</div>
+        <span class="muted" id="favMeta"></span></div>
+      <div class="grid" id="favGrid">${items.map(card).join('') || '<div class="empty" style="grid-column:1/-1">还没有收藏，详情页点「收藏」即可</div>'}</div>
+      <div style="text-align:center;margin-top:24px" id="favMore"></div>
     </div>`;
+    paintFavMore();
     window.scrollTo({ top: restoreScrollY || 0 });
+  }
+
+  function paintFavMore() {
+    const f = state.fav;
+    const meta = $('#favMeta');
+    const more = $('#favMore');
+    if (!f || !more) return;
+    if (meta) meta.textContent = `共 ${f.total} 条，已加载 ${f.items.length} 条`;
+    if (f.items.length < f.total) {
+      more.innerHTML = '<button class="btn" id="favLoadMore">加载更多</button>';
+      $('#favLoadMore').onclick = loadFavMore;
+    } else {
+      more.innerHTML = '';
+    }
+  }
+
+  async function loadFavMore() {
+    const f = state.fav;
+    if (!f || state.loadingMore) return;
+    state.loadingMore = true;
+    const btn = $('#favLoadMore');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '加载中…';
+    }
+    try {
+      const data = await api('/Items?' + new URLSearchParams({
+        Recursive: 'true',
+        IsFavorite: 'true',
+        IncludeItemTypes: 'Movie,Series,Episode',
+        SortBy: 'DateCreated',
+        SortOrder: 'Descending',
+        Limit: '60',
+        StartIndex: String(f.items.length),
+      }));
+      const newItems = data.Items || [];
+      f.items.push(...newItems);
+      f.total = data.TotalRecordCount || f.total;
+      const grid = $('#favGrid');
+      if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+    } finally {
+      state.loadingMore = false;
+      paintFavMore();
+    }
   }
 
   // ---------- 类型 / 演员浏览 ----------
