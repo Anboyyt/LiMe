@@ -186,6 +186,7 @@
   }
 
   function logout() {
+    if (userDetail) closeUserDetail();
     const token = state.token;
     if (token) {
       // 吊销服务端 token；失败也不影响本地退出
@@ -449,6 +450,7 @@
     routeSeq++;
     if (taskPollTimer) { clearInterval(taskPollTimer); taskPollTimer = null; }
     stopUserPolling();
+    if (userDetail) closeUserDetail();
     markActiveNav();
     watchHints();
     // 顶栏告警在所有页面都要刷新；有缓存时不会多发请求。
