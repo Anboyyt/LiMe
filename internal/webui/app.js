@@ -3589,19 +3589,19 @@
     try {
       if (tab === 'libraries') {
         const data = await api(`/web/api/users/${encodeURIComponent(id)}/libraries`);
-        if (!userDetail || userDetail.id !== id) return;
+        if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
         body.innerHTML = userLibrariesTabHTML(data);
       } else if (tab === 'devices') {
         const data = await api(`/web/api/users/${encodeURIComponent(id)}/devices`);
-        if (!userDetail || userDetail.id !== id) return;
+        if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
         body.innerHTML = userDevicesTabHTML(u, data.Devices || []);
       } else if (tab === 'logins') {
         const list = await api(`/web/api/login-log?userId=${encodeURIComponent(id)}&limit=100`);
-        if (!userDetail || userDetail.id !== id) return;
+        if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
         body.innerHTML = userLoginsTabHTML(list || []);
       }
     } catch (e) {
-      if (!userDetail || userDetail.id !== id) return;
+      if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
       body.innerHTML = `<p class="err">加载失败：${esc(e.message)}</p>`;
     }
   }
