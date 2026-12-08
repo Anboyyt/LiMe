@@ -138,13 +138,16 @@
   // ---------- API ----------
   async function api(path, opts = {}) {
     const seq = routeSeq;
-    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
     if (state.token) headers['X-Emby-Token'] = state.token;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
+    // 老 WebView 可能没有 AbortController：没有就退化成普通请求，不影响业务。
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 20000);
     let res;
     try {
-      res = await fetch(path, { ...opts, headers, signal: ctrl.signal });
+      const init = Object.assign({}, opts, { headers: headers });
+      if (ctrl) init.signal = ctrl.signal;
+      res = await fetch(path, init);
     } catch (e) {
       if (e && e.name === 'AbortError') throw new Error('请求超时，请检查网络');
       throw e;
@@ -316,12 +319,14 @@
     })();
     statsPromise = p;
     statsPromiseSeq = seq;
-    p.finally(() => {
+    // Promise.finally 是 ES2018；老 WebView 用 then 的两种结局代替。
+    const clearStatsPromise = () => {
       if (statsPromise === p) {
         statsPromise = null;
         statsPromiseSeq = -1;
       }
-    }).catch(() => {});
+    };
+    p.then(clearStatsPromise, clearStatsPromise);
     return p;
   }
 
@@ -431,7 +436,7 @@
     let alerts = [];
     try {
       alerts = JSON.parse((($('#alertBtn') || {}).dataset || {}).alerts || '[]');
-    } catch {
+    } catch (e) {
       alerts = [];
     }
     if (alerts.length === 0) return;
@@ -1416,7 +1421,7 @@
   async function copyText(text, message = '已复制') {
     try {
       await navigator.clipboard.writeText(text);
-    } catch {
+    } catch (e) {
       // http 页面没有 clipboard API，退回 execCommand
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -1516,7 +1521,7 @@
     try {
       const w = raw ? JSON.parse(raw) : {};
       if (w && w.Start && w.End) return w;
-    } catch {
+    } catch (e) {
       // 旧数据损坏时按「不限」处理，不影响页面渲染。
     }
     return null;
@@ -1582,7 +1587,7 @@
       try {
         state.sessions = await api('/Sessions');
         updatePresenceCells();
-      } catch {
+      } catch (e) {
         // 轮询失败不打扰用户，下次再试。
       }
     }, 15000);
@@ -3556,7 +3561,7 @@
       case 'save-ac': {
         const cfg = readAccessForm();
         const preview = await api('/web/api/access-control',
-          { method: 'PUT', body: JSON.stringify({ ...cfg, DryRun: true }) });
+          { method: 'PUT', body: JSON.stringify(Object.assign({}, cfg, { DryRun: true })) });
         if (!preview.ClientAllow &&
           !confirm(`保存后当前 IP（${preview.ClientIP}）会被拒绝：${preview.ClientReason}\n\n仍然保存？`)) {
           break;
@@ -3655,7 +3660,7 @@
               const vd = await vr.json();
               extra = ` · 可见 ${(vd.Items || []).length} 个媒体库`;
             }
-          } catch {
+          } catch (e) {
             // 媒体库数量只是附加信息，取不到不影响 Key 有效性判断。
           }
           toast(`Key 有效：${me.Name}（${isAdmin ? '管理员' : '普通用户'}）${extra}`);
@@ -4054,7 +4059,7 @@
       let st;
       try {
         st = await api('/web/api/access-control');
-      } catch {
+      } catch (e) {
         return;
       }
       if (!st.Download || !st.Download.Running) {
@@ -4291,7 +4296,7 @@
     }
     try {
       await enterApp();
-    } catch {
+    } catch (e) {
       showLogin();
     }
   })();

@@ -113,13 +113,16 @@
   }
 
   async function api(path, opts = {}) {
-    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
     if (state.token) headers['X-Emby-Token'] = state.token;
     setPending(1);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
+    // 老 WebView 可能没有 AbortController：没有就退化成普通请求，不影响业务。
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 20000);
     try {
-      const res = await fetch(path, { ...opts, headers, signal: ctrl.signal });
+      const init = Object.assign({}, opts, { headers: headers });
+      if (ctrl) init.signal = ctrl.signal;
+      const res = await fetch(path, init);
       if (res.status === 401) {
         logout();
         throw new Error('登录已失效');
@@ -206,7 +209,7 @@
     try {
       const data = await api(`/Users/${state.user.Id}/Views`);
       state.views = data.Items || [];
-    } catch {
+    } catch (e) {
       state.views = [];
     }
     renderNav();
@@ -1491,7 +1494,7 @@
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
-    } catch {
+    } catch (e) {
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
@@ -1614,13 +1617,12 @@
       if (!session || session.id !== sid) return;
       api(path, {
         method: 'POST',
-        body: JSON.stringify({
+        body: JSON.stringify(Object.assign({
           ItemId: it.Id,
           PlaySessionId: sid,
           PositionTicks: Math.round((video.currentTime || 0) * 10000000),
           IsPaused: video.paused,
-          ...extra,
-        }),
+        }, extra)),
       }).catch(() => {});
     };
 
@@ -1680,7 +1682,7 @@
         const r = await api('/MediaSegments/' + encodeURIComponent(it.Id));
         segs = (r.Items || []).filter((s) => s.Type === 'Intro' || s.Type === 'Outro');
         segmentCache = { itemID: it.Id, items: segs };
-      } catch { segs = []; }
+      } catch (e) { segs = []; }
     }
     if (!segs.length || !btn) return;
     const label = { Intro: '跳过片头', Outro: '跳过片尾' };
@@ -1873,7 +1875,7 @@
     if (!state.token) return showLogin();
     try {
       await enterApp();
-    } catch {
+    } catch (e) {
       showLogin();
     }
   })();
