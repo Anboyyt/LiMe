@@ -48,6 +48,8 @@
     localStorage.setItem('lime.theme', theme);
     const btn = $('#themeBtn');
     if (btn) btn.innerHTML = theme === 'light' ? ICON_MOON : ICON_SUN;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = theme === 'light' ? '#f4f0e7' : '#0b0a08';
   }
 
   function initTheme() {
@@ -69,6 +71,16 @@
     const m = Math.floor((s % 3600) / 60);
     return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
              : `${m}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  // 杂志感的时长写法：8 分钟 / 1 小时 12 分
+  function fmtMinutes(t) {
+    if (!t) return '';
+    const total = Math.round(t / 600000000);
+    if (total < 60) return `${total} 分钟`;
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
   }
 
   let toastTimer = 0;
@@ -271,8 +283,33 @@
     </a>`;
   }
 
+  // 继续观看用 16:9 横版卡片：背景图 + 集号角标 + 压在海报底部的进度。
   function resumeCard(it) {
-    return card(it, { seriesTitle: true });
+    const ud = it.UserData || {};
+    const pct = Math.min(100, Math.max(0, ud.PlayedPercentage || 0));
+    const pos = ud.PlaybackPositionTicks || 0;
+    const run = it.RunTimeTicks || 0;
+    const bg = imageUrl(it, 'Backdrop', 800) || seriesPosterUrl(it) || imageUrl(it);
+    const fallback = esc((it.Name || '?').slice(0, 1));
+    const badge = epLabel(it) || TYPE[it.Type] || '';
+    const title = it.Type === 'Episode' ? (it.SeriesName || it.Name) : it.Name;
+    const seen = pos ? `看到 ${fmtMinutes(pos)}` : '上次看到这里';
+    const left = run > pos ? ` · 剩余 ${fmtMinutes(run - pos)}` : '';
+    const epName = it.Type === 'Episode' && it.Name
+      ? `第 ${it.IndexNumber || '?'} 集 ${it.Name} · `
+      : '';
+    const media = bg
+      ? `<img loading="lazy" decoding="async" src="${esc(bg)}" alt="" onerror="this.style.display='none'">`
+      : `<div class="lcard-fallback">${fallback}</div>`;
+    return `<a class="card lcard" href="#/item/${encodeURIComponent(it.Id)}">
+      <div class="lcard-media">
+        ${badge ? `<span class="lcard-badge">${esc(badge)}</span>` : ''}
+        ${media}
+        ${pct > 0 ? `<div class="progress" aria-hidden="true"><i style="width:${pct}%"></i></div>` : ''}
+      </div>
+      <div class="lcard-title">${esc(title)}</div>
+      <div class="lcard-sub">${esc(epName + seen + left)}</div>
+    </a>`;
   }
 
   // 卡片第二行：年份单独一行；剧集补集号、未看集数和已看状态。
@@ -312,26 +349,34 @@
     // 手机不需要 1920 的原图，省一半流量。
     const bgW = window.matchMedia('(max-width: 720px)').matches ? 1280 : 1920;
     const bg = imageUrl(h, 'Backdrop', bgW);
+    const typeLabel = TYPE[h.Type] || h.Type || '影片';
+    const genres = (h.Genres || []).slice(0, 2).join(' / ');
     const meta = [
-      TYPE[h.Type] || h.Type,
-      h.CommunityRating ? `★ ${h.CommunityRating.toFixed(1)}` : '',
-      h.OfficialRating,
-    ].filter(Boolean).map((x) => `<span class="badge">${esc(x)}</span>`).join('');
+      h.ProductionYear ? `<span>${h.ProductionYear}</span>` : '',
+      `<span>${esc(typeLabel)}</span>`,
+      genres ? `<span>${esc(genres)}</span>` : '',
+      h.CommunityRating ? `<span class="star">★ ${h.CommunityRating.toFixed(1)}</span>` : '',
+      h.RunTimeTicks ? `<span>${fmtMinutes(h.RunTimeTicks)}</span>` : '',
+    ].filter(Boolean).join('<span class="dot"></span>');
+    const original = h.OriginalTitle && h.OriginalTitle !== h.Name
+      ? `<p class="orig">${esc(h.OriginalTitle)}</p>` : '';
     const canPlay = h.Type === 'Movie' || h.Type === 'Episode';
     return `<div class="hero-stage">
       <section class="hero" id="homeHero">
         <img class="hero-bg" src="${esc(bg)}" alt="" decoding="async" fetchpriority="high">
+        <div class="hero-fog"></div>
         <div class="hero-inner">
-          <span class="hero-eyebrow">LiMe 精选</span>
+          <p class="hero-eyebrow">本期精选 · ${esc(typeLabel)}</p>
           <h1 class="hero-title">${esc(h.Name)}</h1>
-          ${h.ProductionYear ? `<div class="title-year">${h.ProductionYear}</div>` : ''}
+          ${original}
           <div class="hero-meta">${meta}</div>
           ${h.Overview ? `<p class="hero-overview">${esc(h.Overview)}</p>` : ''}
           <div class="hero-actions">
-            ${canPlay ? `<button class="btn primary" data-hero-play="${esc(h.Id)}">▶ 播放</button>` : ''}
-            <a class="btn ${canPlay ? 'ghost' : 'primary'}" href="#/item/${encodeURIComponent(h.Id)}">查看详情</a>
+            ${canPlay ? `<button class="btn primary" data-hero-play="${esc(h.Id)}">开始观看</button>` : ''}
+            <a class="btn ${canPlay ? 'ghost' : 'primary'}" href="#/item/${encodeURIComponent(h.Id)}">更多信息</a>
           </div>
         </div>
+        ${h.ProductionYear ? `<div class="hero-folio">N° ${h.ProductionYear}</div>` : ''}
       </section>
     </div>`;
   }
@@ -352,37 +397,25 @@
     });
   }
 
-  // 滚动联动收缩：hero 吸顶，高度按滚动量 1:1 缩短，后面的内容按正常速度
-  // 上移。这样不会出现"滑 200px 大图就没了"的加速感，缩到 200px 后整块
-  // 再跟着页面滚走。
-  // 高度是布局属性，但只改 hero 自身；首页 DOM 很小，rAF 合并后开销可忽略。
+  // 滚动视差：背景按滚动进度轻微放大下沉，和正文形成一点纵深；
+  // 顶栏在首屏透明、滚过 40px 变回毛玻璃。
   function setupHeroMotion(h, pool) {
     const stage = view.querySelector('.hero-stage');
     const hero = stage && stage.querySelector('.hero');
     if (!hero) return;
     const img = hero.querySelector('.hero-bg');
-    const compact = window.matchMedia('(max-width: 720px)').matches ? 120 : 200;
     const canOverlay = window.matchMedia('(min-width: 721px)').matches;
-    let base = 0;
     let raf = 0;
 
     const apply = () => {
       raf = 0;
       if (!hero.isConnected) return;
       const y = Math.max(0, window.scrollY);
-      const p = Math.min(1, y / Math.max(1, base - compact));
-      hero.style.height = `${Math.round(Math.max(compact, base - y))}px`;
-      hero.style.setProperty('--hero-scale', (1 + 0.07 * p).toFixed(4));
-      hero.style.setProperty('--hero-lift', `${(-24 * p).toFixed(1)}px`);
-      hero.style.setProperty('--hero-text', Math.max(0, 1 - p * 1.45).toFixed(3));
-      hero.style.setProperty('--hero-radius', `${(20 * p).toFixed(1)}px`);
+      const p = Math.min(1, y / Math.max(1, hero.offsetHeight * .8));
+      hero.style.setProperty('--hero-p', p.toFixed(3));
       app.classList.toggle('hero-top', canOverlay && y < 40);
     };
     const onScroll = () => { if (!raf) raf = requestAnimationFrame(apply); };
-    const onResize = () => {
-      base = stage.getBoundingClientRect().height;
-      if (!raf) raf = requestAnimationFrame(apply);
-    };
     // 背景图 404 时换候选池里的下一条；全部失败就把整块收掉，
     // 不要留一块空图压着首页。
     const onError = () => {
@@ -402,7 +435,7 @@
     if (img) img.addEventListener('error', onError);
     app.classList.add('home-hero');
 
-    // 手机不做吸顶收缩：顶栏不悬浮，缩小后留白不好看，保持整块大图。
+    // 手机顶栏不悬浮，不做滚动联动，保持整块大图。
     if (!canOverlay) {
       heroMotionCleanup = () => {
         if (img) img.removeEventListener('error', onError);
@@ -410,15 +443,13 @@
       return;
     }
 
-    // 先按当前滚动位置摆好，避免从详情页返回时先按大图闪一帧。
-    base = stage.getBoundingClientRect().height;
     window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', onScroll);
     apply();
 
     heroMotionCleanup = () => {
       window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', onScroll);
       if (raf) cancelAnimationFrame(raf);
       if (img) img.removeEventListener('error', onError);
     };
@@ -523,13 +554,23 @@
     let html = '';
     if (h) html += heroHTML(h);
 
-    // Emby 风格：首页用封面卡片展示所有媒体库，替代顶栏的一排文字链接。
-    html += libraryShelf(state.views);
+    // 章节编号跟随实际渲染顺序，空区块不占号。
+    let sec = 0;
+    const nextSec = () => String(++sec).padStart(2, '0');
 
     const resumeItems = resume.Items || [];
-    if (resumeItems.length) html += rail('继续观看', resumeItems, resumeCard);
+    if (resumeItems.length) {
+      html += rail('继续观看', resumeItems, resumeCard, {
+        index: nextSec(), sub: '上次看到这里', cls: 'resume-rail',
+      });
+    }
     const latestItems = latest.Items || [];
-    if (latestItems.length) html += rail('最近添加', latestItems);
+    if (latestItems.length) {
+      html += posterSection('最近添加', latestItems, { index: nextSec(), sub: '近期入库' });
+    }
+
+    // 首页「放映室」：用封面卡片展示所有媒体库，替代顶栏的一排文字链接。
+    if (state.views.length) html += libraryShelf(state.views, nextSec());
 
     // 每个媒体库单独一行「最新入库」。Jellyfin 的 /Items/Latest 返回的是
     // 数组本身（不是 {Items:[]}），两种形态都兼容一下。
@@ -538,6 +579,7 @@
       const items = Array.isArray(res) ? res : (res && res.Items) || [];
       if (!items.length) return;
       html += rail(`${v.Name} · 最新`, items, card, {
+        index: nextSec(),
         href: `#/library/${encodeURIComponent(v.Id)}`,
       });
     });
@@ -592,11 +634,13 @@
         api(`/Items/Latest?ParentId=${encodeURIComponent(v.Id)}&Limit=12`).catch(() => ({ Items: [] }))));
       if (seq !== routeSeq || seq !== homeRailSeq) return;
       let html = '';
+      let sec = view.querySelectorAll('.section-index').length;
       batch.forEach((v, i) => {
         const res = results[i];
         const items = Array.isArray(res) ? res : (res && res.Items) || [];
         if (!items.length) return;
         html += rail(`${v.Name} · 最新`, items, card, {
+          index: String(++sec).padStart(2, '0'),
           href: `#/library/${encodeURIComponent(v.Id)}`,
         });
       });
@@ -616,17 +660,32 @@
     }
   }
 
-  function rail(title, items, cardFn = card, opts = {}) {
+  // 区块标题：空一格编号，衬线标题，右侧可选「查看全部」。
+  function sectionHead(title, opts = {}) {
+    const idx = opts.index ? `<span class="section-index">${esc(opts.index)}</span>` : '';
+    const sub = opts.sub ? `<span class="section-sub">${esc(opts.sub)}</span>` : '';
     const more = opts.href
-      ? `<a class="rail-more" href="${esc(opts.href)}">查看全部 <span aria-hidden="true">→</span></a>`
+      ? `<a class="section-link" href="${esc(opts.href)}">${esc(opts.moreLabel || '查看全部')} <span aria-hidden="true">→</span></a>`
       : '';
-    return `<section class="rail">
-      <div class="rail-head"><h2>${esc(title)}</h2>${more}<span class="rail-count">${items.length}</span></div>
+    return `<div class="section-head">${idx}<h2 class="section-title">${esc(title)}</h2>${sub}${more}</div>`;
+  }
+
+  function rail(title, items, cardFn = card, opts = {}) {
+    return `<section class="rail${opts.cls ? ' ' + opts.cls : ''}">
+      ${sectionHead(title, opts)}
       <div class="rail-wrap">
         <button class="rail-arrow prev" type="button" aria-label="向左滚动">‹</button>
         <div class="rail-scroll">${items.map(cardFn).join('')}</div>
         <button class="rail-arrow next" type="button" aria-label="向右滚动">›</button>
       </div>
+    </section>`;
+  }
+
+  // 海报栅格区块：最近添加 / 相似推荐。
+  function posterSection(title, items, opts = {}) {
+    return `<section class="section">
+      ${sectionHead(title, opts)}
+      <div class="pgrid">${items.map(card).join('')}</div>
     </section>`;
   }
 
@@ -650,12 +709,12 @@
     update();
   }
 
-  // 首页媒体库封面区：16:9 网格，名称在封面下方。
-  function libraryShelf(views) {
+  // 首页「放映室」：三联封面图，名称与数量压在图上。
+  function libraryShelf(views, index) {
     if (!views || !views.length) return '';
-    return `<section class="library-shelf">
-      <div class="rail-head"><h2>我的媒体</h2><span class="rail-count">${views.length}</span></div>
-      <div class="library-grid">${views.map(libraryTile).join('')}</div>
+    return `<section class="section libs-section">
+      ${sectionHead('放映室', { index, sub: '按分类浏览' })}
+      <div class="libs">${views.map(libraryTile).join('')}</div>
     </section>`;
   }
 
@@ -663,14 +722,19 @@
     const url = libraryCoverUrl(v);
     const fallback = esc((v.Name || '?').slice(0, 1));
     const cover = url
-      ? `<img class="library-cover-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
-           onload="this.classList.add('loaded')"
+      ? `<img class="lib-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
            onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">`
-      : `<div class="library-cover-fallback">${fallback}</div>`;
+      : `<div class="lib-fallback">${fallback}</div>`;
     const kind = v.CollectionType === 'tvshows' ? '剧集' : v.CollectionType === 'movies' ? '电影' : '';
-    return `<a class="library-tile" href="#/library/${encodeURIComponent(v.Id)}">
-      <div class="library-cover" data-fallback="${fallback}">${cover}${kind ? `<span class="library-kind">${kind}</span>` : ''}</div>
-      <div class="library-name">${esc(v.Name)}</div>
+    const count = v.ChildCount > 0
+      ? `${kind ? kind + ' · ' : ''}${v.ChildCount} 部`
+      : (kind || '媒体库');
+    return `<a class="lib" href="#/library/${encodeURIComponent(v.Id)}">
+      ${cover}
+      <div class="lib-text">
+        <div class="lib-name">${esc(v.Name)}</div>
+        <div class="lib-count">${esc(count)}</div>
+      </div>
     </a>`;
   }
 
@@ -1067,7 +1131,7 @@
         api(`/Shows/${encodeURIComponent(id)}/Seasons`),
         api(`/Shows/NextUp?SeriesId=${encodeURIComponent(id)}&Limit=1`),
       ]);
-      childrenHTML = childrenSection('季', seasons.Items || []);
+      childrenHTML = seasonsSection(seasons.Items || []);
       nextItem = (nextUp.Items || [])[0] || null;
       isContinue = !!nextItem;
       if (!nextItem) {
@@ -1094,21 +1158,28 @@
     const bg = hasBackdrop ? imageUrl(it, 'Backdrop') : imageUrl(it);
     const poster = imageUrl(it);
     const logo = imageUrl(it, 'Logo');
-    const overviewLong = (it.Overview || '').length > 180;
+    const overview = it.Overview || '';
+    const overviewLong = overview.length > 260;
+    const typeLabel = TYPE[it.Type] || it.Type;
     const meta = [
-      TYPE[it.Type] || it.Type,
-      it.CommunityRating ? `★ ${it.CommunityRating.toFixed(1)}` : '',
-      it.OfficialRating,
-      it.RunTimeTicks ? fmtTicks(it.RunTimeTicks) : '',
-    ].filter(Boolean).map((x) => `<span class="badge">${esc(x)}</span>`).join('');
+      it.ProductionYear ? `<span>${it.ProductionYear}</span>` : '',
+      typeLabel ? `<span>${esc(typeLabel)}</span>` : '',
+      it.CommunityRating ? `<span class="star">★ ${it.CommunityRating.toFixed(1)}</span>` : '',
+      it.RunTimeTicks ? `<span>${fmtMinutes(it.RunTimeTicks)}</span>` : '',
+      it.OfficialRating ? `<span>${esc(it.OfficialRating)}</span>` : '',
+    ].filter(Boolean).join('<span class="dot"></span>');
     const progress = ud.Played
       ? '<span class="badge ok">已看</span>'
-      : ud.PlaybackPositionTicks ? `<span class="badge warn">看到 ${fmtTicks(ud.PlaybackPositionTicks)}</span>` : '';
+      : ud.PlaybackPositionTicks ? `<span class="badge warn">看到 ${fmtMinutes(ud.PlaybackPositionTicks)}</span>` : '';
 
     const genres = (it.Genres || []).map((g) =>
       `<a class="genre" href="#/genre/${encodeURIComponent(g)}">${esc(g)}</a>`).join('');
-    const cast = (it.People || []).slice(0, 8).map((p) =>
-      `<a class="cast-name" href="#/person/${encodeURIComponent(p.Name)}">${esc(p.Name)}${p.Role ? `<em>${esc(p.Role)}</em>` : ''}</a>`).join('');
+    const people = it.People || [];
+    const directors = people.filter((p) => p.Type === 'Director').slice(0, 2).map((p) => p.Name).join(' / ');
+    const cast = people.filter((p) => p.Type !== 'Director').slice(0, 12).map((p) =>
+      `<li><a class="cast-name" href="#/person/${encodeURIComponent(p.Name)}">${esc(p.Name)}${p.Role ? `<em>${esc(p.Role)}</em>` : ''}</a></li>`).join('');
+    const original = it.OriginalTitle && it.OriginalTitle !== it.Name
+      ? `<p class="orig">${esc(it.OriginalTitle)}</p>` : '';
 
     const parents = [];
     if (it.SeriesId) parents.push(`<a class="btn" href="#/item/${encodeURIComponent(it.SeriesId)}">所属剧集</a>`);
@@ -1118,7 +1189,7 @@
 
     const sources = it.MediaSources || [];
     const curPlayer = localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
-    const sourceHTML = sources.length ? `<div class="section">
+    const sourceHTML = sources.length ? `<section class="detail-section">
       <h2>片源</h2>
       <div class="source-toolbar">
         <span class="badge">本地播放器</span>
@@ -1138,38 +1209,62 @@
           <button class="btn" data-play="${esc(s.Path)}" data-container="${esc(s.Container)}">网页播放</button>
         </div>`;
       }).join('')}
-      </div></div>` : '';
+      </div></section>` : '';
+
+    // 简介下方的硬信息栏：只用真实字段，取不到就不显示。
+    const facts = [];
+    if (directors) facts.push(['导演', directors]);
+    if (it.PremiereDate) facts.push(['首播', it.PremiereDate.slice(0, 10)]);
+    if (it.RunTimeTicks) facts.push(['片长', fmtMinutes(it.RunTimeTicks)]);
+    if (sources.length) facts.push(['片源', `${sources.length} 个 · ${sources[0].Container || '—'}`]);
+    try {
+      const host = sources[0] && sources[0].Path ? new URL(sources[0].Path).hostname.replace(/^www\./, '') : '';
+      if (host) facts.push(['来源', host]);
+    } catch (e) {}
+    const factsHTML = facts.length
+      ? `<div class="facts">${facts.map(([k, v]) => `<div class="fact">${esc(k)}<b>${esc(v)}</b></div>`).join('')}</div>`
+      : '';
 
     if (seq !== undefined && seq !== routeSeq) return;
     view.innerHTML = `
-      <section class="detail-hero${hasBackdrop ? '' : ' no-backdrop'}" ${bg ? `style="background-image:url('${esc(bg)}')"` : ''}>
+      <section class="detail-hero${hasBackdrop ? '' : ' no-backdrop'}">
+        ${bg ? `<div class="detail-bg" style="background-image:url('${esc(bg)}')"></div>` : ''}
+        <div class="detail-fog"></div>
         <button class="btn ghost back-btn" id="backBtn">← 返回</button>
-        <div class="detail-inner">
+        <div class="detail-layout">
           <div class="detail-poster">${poster ? `<img src="${esc(poster)}" alt="">` : ''}</div>
           <div class="detail-info">
             ${logo ? `<img class="detail-logo" src="${esc(logo)}" alt="">` : ''}
             <h1>${esc(it.Name)}</h1>
-            ${it.ProductionYear ? `<div class="title-year">${it.ProductionYear}</div>` : ''}
-            <div class="meta-row">${meta}${progress}${ud.IsFavorite ? '<span class="badge">★ 收藏</span>' : ''}</div>
+            ${original}
+            <div class="meta">${meta}${progress ? `<span class="dot"></span>${progress}` : ''}${ud.IsFavorite ? '<span class="dot"></span><span class="badge">★ 收藏</span>' : ''}</div>
             ${genres ? `<div class="genre-row">${genres}</div>` : ''}
-            ${it.Overview ? `<p class="overview overview-hero${overviewLong ? ' clamped' : ''}" id="overviewText">${esc(it.Overview)}</p>${overviewLong ? '<button type="button" class="overview-toggle" id="overviewToggle">展开简介</button>' : ''}` : ''}
-            ${cast ? `<div class="cast-row"><span class="cast-label">演员</span>${cast}</div>` : ''}
-            <div class="hero-actions">
-              ${playable ? `<button class="btn primary" id="playBtn">${ud.PlaybackPositionTicks ? '继续播放' : '播放'}</button>` : ''}
+            <div class="detail-actions">
+              ${playable ? `<button class="btn primary" id="playBtn">${ud.PlaybackPositionTicks ? '继续观看' : '开始观看'}</button>` : ''}
               ${nextItem ? `<button class="btn ${playable ? '' : 'primary'}" id="nextBtn">${it.Type === 'Series' ? (isContinue ? '继续观看' : '开始观看') : '下一集'} ${epLabel(nextItem)}</button>` : ''}
               <button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
-              <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '收藏'}</button>
+              <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>
               ${canIdentify ? '<button class="btn" id="identifyBtn">手动识别</button>' : ''}
               ${parents.join('')}
             </div>
           </div>
         </div>
       </section>
-      ${it.Overview ? `<div class="section overview-section"><h2>简介</h2><p class="overview">${esc(it.Overview)}</p></div>` : ''}
-      ${sourceHTML}
-      ${childrenHTML}
-      ${similarItems.length ? `<div class="section"><h2>相似推荐</h2>
-        <div class="rail-scroll">${similarItems.map(card).join('')}</div></div>` : ''}`;
+      <div class="detail-body">
+        ${overview ? `<section class="detail-section">
+          <h2>简介</h2>
+          <p class="prose${overviewLong ? ' clamped' : ''}" id="overviewText">${esc(overview)}</p>
+          ${overviewLong ? '<button type="button" class="overview-toggle" id="overviewToggle">展开简介</button>' : ''}
+          ${factsHTML}
+        </section>` : ''}
+        ${cast ? `<section class="detail-section"><h2>演员</h2><ul class="cast">${cast}</ul></section>` : ''}
+        ${sourceHTML}
+        ${childrenHTML}
+        ${similarItems.length ? `<section class="detail-section">
+          <h2>相似推荐</h2>
+          <div class="pgrid">${similarItems.map(card).join('')}</div>
+        </section>` : ''}
+      </div>`;
 
     if (playable) $('#playBtn').onclick = () => playItem(it);
     if (nextItem) $('#nextBtn').onclick = () => playById(nextItem.Id);
@@ -1186,6 +1281,15 @@
     $('#favBtn').onclick = () => toggleFavorite(it, ud);
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);
     $('#backBtn').onclick = () => history.back();
+
+    // 桌面端让详情大图垫到顶栏下面：首屏顶栏透明，滚过 40px 变回玻璃。
+    if (window.matchMedia('(min-width: 721px)').matches) {
+      const onScroll = () => app.classList.toggle('hero-top', window.scrollY < 40);
+      window.addEventListener('scroll', onScroll, { passive: true });
+      heroMotionCleanup = () => window.removeEventListener('scroll', onScroll);
+      onScroll();
+      requestAnimationFrame(onScroll);
+    }
 
     const playerSel = $('#localPlayer');
     if (playerSel) {
@@ -1312,28 +1416,48 @@
     }
   }
 
-  function childrenSection(title, items) {
+  // 剧集详情里的季列表：按选集行的样式排，点进去看这一季的单集。
+  function seasonsSection(items) {
     if (!items.length) return '';
-    return `<div class="section"><h2>${esc(title)}</h2><div class="grid">${items.map(card).join('')}</div></div>`;
+    const rows = items.map((s) => {
+      const no = s.IndexNumber != null
+        ? (s.IndexNumber === 0 ? 'SP' : String(s.IndexNumber).padStart(2, '0'))
+        : '';
+      const count = s.ChildCount > 0 ? `${s.ChildCount} 集` : '';
+      return `<div class="ep" data-episode="${esc(s.Id)}">
+        <span class="ep-no">${no}</span>
+        <span class="ep-name">${esc(s.Name)}${count ? `<small>${count}</small>` : ''}</span>
+        <span class="ep-state"></span>
+        <span class="ep-time"></span>
+      </div>`;
+    }).join('');
+    return `<section class="detail-section">
+      <h2>季</h2>
+      <div class="eps">${rows}</div>
+    </section>`;
   }
 
   function episodeSection(items) {
     if (!items.length) return '';
-    return `<div class="section"><h2>单集</h2>${items.map((e) => {
+    const rows = items.map((e) => {
       const ud = e.UserData || {};
-      const pct = ud.PlayedPercentage || 0;
-      const thumb = imageUrl(e);
-      return `<div class="episode" data-episode="${esc(e.Id)}">
-        ${thumb ? `<img class="thumb" src="${esc(thumb)}" alt="" loading="lazy">` : ''}
-        <div class="num">${e.IndexNumber ? String(e.IndexNumber).padStart(2, '0') : ''}</div>
-        <div class="body">
-          <div class="name">${esc(e.Name)}</div>
-          <div class="ov">${esc(e.Overview || '')}</div>
-          ${pct ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}
-        </div>
-        ${ud.Played ? '<span class="badge ok">已看</span>' : '<span class="go">▶</span>'}
+      const pct = Math.min(100, Math.max(0, ud.PlayedPercentage || 0));
+      const playing = !ud.Played && pct > 0;
+      const no = e.IndexNumber != null ? String(e.IndexNumber).padStart(2, '0') : '';
+      const state = ud.Played ? '已看' : (playing ? '播放中' : '');
+      const sub = playing ? `<small>看到 ${fmtMinutes(ud.PlaybackPositionTicks || 0)}</small>` : '';
+      const bar = playing ? `<span class="ep-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : '';
+      return `<div class="ep" data-episode="${esc(e.Id)}">
+        <span class="ep-no">${no}</span>
+        <span class="ep-name">${esc(e.Name)}${sub}${bar}</span>
+        <span class="ep-state${ud.Played ? ' done' : ''}">${state}</span>
+        <span class="ep-time">${e.RunTimeTicks ? fmtMinutes(e.RunTimeTicks) : ''}</span>
       </div>`;
-    }).join('')}</div>`;
+    }).join('');
+    return `<section class="detail-section">
+      <h2>选集 <span class="section-sub">${items.length} 集</span></h2>
+      <div class="eps">${rows}</div>
+    </section>`;
   }
 
   // ---------- 操作 ----------
