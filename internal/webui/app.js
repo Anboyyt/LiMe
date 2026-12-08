@@ -958,6 +958,13 @@
           <button class="primary" data-action="save-cover-style">保存样式</button>
           ${covers.CustomCount ? '<button data-action="use-auto-covers">改用自动封面</button>' : ''}
         </div>
+        <div class="row" style="margin-top:10px;align-items:center;gap:10px">
+          <label style="display:flex;align-items:center;gap:8px">
+            <input type="checkbox" id="coverText" ${covers.Text ? 'checked' : ''}>
+            封面上烧录库名文字
+          </label>
+          <button data-action="save-cover-text">保存文字设置</button>
+        </div>
         <div class="cover-grid">
           ${(covers.Libraries || []).map((l) => `
             <figure class="cover-tile">
@@ -967,7 +974,8 @@
             </figure>`).join('') || '<p class="muted">还没有媒体库</p>'}
         </div>
         <p class="muted" style="margin:8px 0 0">
-          预览是各库当前封面；自动封面按库名取「标题 + 英文副标题 + 背景色」，与 lime-cover 的配置一致。
+          默认生成纯图封面，不再把库名烧进图片；库名由客户端和网页自行显示。
+          勾选「封面上烧录库名文字」可恢复旧效果（标题 + 英文副标题 + 背景色）。
           「改用自动封面」会把已有自定义封面改名成 *.bak 备份，不会删除。
         </p>
       </div>` : '';
@@ -3356,6 +3364,15 @@
           body: JSON.stringify({ Style: $('#coverStyle').value }),
         });
         toast('库封面样式已保存');
+        await renderLibraries();
+        break;
+      }
+      case 'save-cover-text': {
+        await api('/web/api/library-covers', {
+          method: 'POST',
+          body: JSON.stringify({ Text: $('#coverText').checked }),
+        });
+        toast('封面文字设置已保存，后台重新生成中');
         await renderLibraries();
         break;
       }

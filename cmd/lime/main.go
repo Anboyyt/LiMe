@@ -457,6 +457,11 @@ func main() {
 		go runDailyScan(cfg, db, scanner, scraper, baseLogger)
 		go runDailyScrape(cfg, db, scraper, baseLogger)
 		go runDailyCovers(db, api.NewCoverGenerator(cfg, db, baseLogger), baseLogger)
+		// 升级到新封面版本后，先等启动稳定再后台补生成，避免首次打开首页时逐个等待。
+		go func() {
+			time.Sleep(15 * time.Second)
+			apiHandler.PreGenerateCovers()
+		}()
 	}
 
 	// 实时监控媒体库（Emby 的实时监控行为）：PanSave 写入新 .strm 后

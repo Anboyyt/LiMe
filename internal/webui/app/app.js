@@ -709,7 +709,7 @@
     update();
   }
 
-  // 首页「放映室」：三联封面图，名称与数量压在图上。
+  // 首页「放映室」：三联纯图封面，名称与数量排在图下。
   function libraryShelf(views, index) {
     if (!views || !views.length) return '';
     return `<section class="section libs-section">
@@ -729,8 +729,8 @@
     const count = v.ChildCount > 0
       ? `${kind ? kind + ' · ' : ''}${v.ChildCount} 部`
       : (kind || '媒体库');
-    return `<a class="lib" href="#/library/${encodeURIComponent(v.Id)}">
-      ${cover}
+    return `<a class="lib" href="#/library/${encodeURIComponent(v.Id)}" aria-label="${esc(v.Name)}">
+      <div class="lib-media">${cover}</div>
       <div class="lib-text">
         <div class="lib-name">${esc(v.Name)}</div>
         <div class="lib-count">${esc(count)}</div>

@@ -38,7 +38,7 @@ import (
 const (
 	coverW       = 1920
 	coverH       = 1080
-	coverVersion = "cover-v5"
+	coverVersion = "cover-v6"
 )
 
 // coverTitle 是库封面的标题配置，抄自 lime-cover 的 title_config：
@@ -99,8 +99,32 @@ func (h *Handler) coverTitles() map[string]coverTitle {
 	return out
 }
 
+// coverTextEnabled 控制是否把库名烧进封面图。默认关闭：
+// 官方客户端和网页本身都会显示库名，图里再写一遍只会重复。
+func (h *Handler) coverTextEnabled() bool {
+	v, err := h.db.GetSetting("library_cover_text")
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "on", "true", "1", "yes":
+		return true
+	}
+	return false
+}
+
 // coverTitleFor 按库名取配置；「亚太剧集」和配置里的「亚太剧」也能对上。
+// 关闭封面文字时只保留背景色，标题和副标题置空。
 func (h *Handler) coverTitleFor(lib *store.Library) coverTitle {
+	t := h.coverTitleBase(lib)
+	if !h.coverTextEnabled() {
+		t.Title = ""
+		t.Subtitle = ""
+	}
+	return t
+}
+
+func (h *Handler) coverTitleBase(lib *store.Library) coverTitle {
 	all := h.coverTitles()
 	if t, ok := all[lib.Name]; ok {
 		if t.Title == "" {
@@ -235,7 +259,8 @@ func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, ite
 		return "", "", it, nil
 	}
 
-	sig := coverSignature(lib, it, full)
+	meta := h.coverTitleFor(lib)
+	sig := coverSignature(lib, it, full, meta)
 	rel = filepath.ToSlash(filepath.Join("library-images", lib.ID+"-minimal-"+sig[:12]+".jpg"))
 	absData, err := filepath.Abs(h.cfg.DataDir)
 	if err != nil {
@@ -251,7 +276,7 @@ func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, ite
 	if err != nil {
 		return "", "", it, err
 	}
-	canvas, err := renderMinimalCover(src, lib.Name, coverSubtitle(lib.Kind))
+	canvas, err := renderMinimalCover(src, meta.Title, meta.Subtitle)
 	if err != nil {
 		return "", "", it, err
 	}
@@ -287,9 +312,6 @@ func (h *Handler) collageLibraryPoster(lib *store.Library) (rel, tag string, ite
 	}
 	first := sources[0].item
 	meta := h.coverTitleFor(lib)
-	if meta.Title == "" {
-		meta.Title = lib.Name
-	}
 
 	sig := collageSignature(lib, meta, sources)
 	rel = filepath.ToSlash(filepath.Join("library-images", lib.ID+"-collage-"+sig[:12]+".jpg"))
@@ -383,8 +405,14 @@ func renderCollageCover(posters []image.Image, title, subtitle string, bg *color
 		fillDiagonalGradient(dst, tint)
 		overlayAlpha(dst, small, 0.20)
 	}
-	addLeftShade(dst)
-	drawPosterWall(dst, posters)
+	hasTitle := strings.TrimSpace(title) != ""
+	if hasTitle {
+		addLeftShade(dst)
+		drawPosterWall(dst, posters, false)
+	} else {
+		// 无文字时把海报墙摆到画面正中，左侧不再留标题空档。
+		drawPosterWall(dst, posters, true)
+	}
 	if err := drawCoverTitle(dst, title, subtitle, 120, 620); err != nil {
 		return nil, err
 	}
@@ -438,7 +466,7 @@ func overlayAlpha(dst *image.RGBA, small *image.RGBA, alpha float64) {
 
 // drawPosterWall 三列海报墙：卡片放大、列距收紧，每列上下错位，
 // 整面墙绕自身中心轻微旋转后压在画面右侧，四边都溢出画面，避免出现空角。
-func drawPosterWall(dst *image.RGBA, posters []image.Image) {
+func drawPosterWall(dst *image.RGBA, posters []image.Image, centered bool) {
 	const (
 		cardW = 300
 		cardH = 450
@@ -447,11 +475,14 @@ func drawPosterWall(dst *image.RGBA, posters []image.Image) {
 		gap   = 24.0
 		padX  = 40
 		padY  = 140
-		// 墙面中心落在画面右侧，左边缘让出标题区。
-		centerX = 1395.0
+		// 有标题时墙面靠右，给左侧标题让位；无标题时居中。
 		centerY = 540.0
 		angle   = -9.5 * math.Pi / 180
 	)
+	centerX := 1395.0
+	if centered {
+		centerX = float64(coverW) / 2
+	}
 	wallW := cols*cardW + int(float64(cols-1)*gap)
 	wallH := rows*cardH + int(float64(rows-1)*gap)
 	wall := image.NewRGBA(image.Rect(0, 0, wallW+padX*2, wallH+padY*2))
@@ -582,9 +613,10 @@ func roundCorners(img *image.RGBA, radius int) {
 }
 
 // coverSignature 把会影响成图的输入都算进去：库名/类型、条目、图片文件 mtime。
-func coverSignature(lib *store.Library, it *store.Item, full string) string {
+func coverSignature(lib *store.Library, it *store.Item, full string, meta coverTitle) string {
 	key := strings.Join([]string{
 		coverVersion, lib.ID, lib.Name, lib.Kind, it.ID, it.ImagePath,
+		meta.Title, meta.Subtitle,
 	}, "|")
 	if st, err := os.Stat(full); err == nil {
 		key += fmt.Sprintf("|%d|%d", st.ModTime().UnixNano(), st.Size())

@@ -407,3 +407,48 @@ func decodeImageFileForTest(path string) (image.Image, error) {
 	img, _, err := image.Decode(f)
 	return img, err
 }
+
+func TestCoverTextDefaultsOff(t *testing.T) {
+	f := newUserFixture(t)
+	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 没配 library_cover_text 时默认不烧字，只保留背景色。
+	meta := f.env.api.coverTitleFor(lib)
+	if meta.Title != "" || meta.Subtitle != "" {
+		t.Fatalf("default cover title = %q / %q, want empty", meta.Title, meta.Subtitle)
+	}
+	if meta.Color == "" {
+		t.Fatal("default cover color should be preserved")
+	}
+
+	// 显式打开后恢复库名和英文副标题。
+	if err := f.env.db.SetSetting("library_cover_text", "on"); err != nil {
+		t.Fatal(err)
+	}
+	meta = f.env.api.coverTitleFor(lib)
+	if meta.Title != "电影" || meta.Subtitle != "MOVIES" {
+		t.Fatalf("enabled cover title = %q / %q", meta.Title, meta.Subtitle)
+	}
+}
+
+func TestCoverTextSettingAPI(t *testing.T) {
+	f := newUserFixture(t)
+	rr := f.do(http.MethodGet, "/web/api/library-covers", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get covers = %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), `"Text":false`) {
+		t.Fatalf("default Text should be false: %s", rr.Body.String())
+	}
+
+	rr = f.do(http.MethodPost, "/web/api/library-covers", map[string]bool{"Text": true}, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("post covers = %d: %s", rr.Code, rr.Body.String())
+	}
+	if !f.env.api.coverTextEnabled() {
+		t.Fatal("cover text should be enabled")
+	}
+}

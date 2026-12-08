@@ -45,6 +45,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"Style":       h.libraryCoverStyle(),
+			"Text":        h.coverTextEnabled(),
 			"Titles":      h.coverTitles(),
 			"Libraries":   out,
 			"CustomCount": custom,
@@ -53,6 +54,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var p struct {
 			Style   *string `json:"Style"`
+			Text    *bool   `json:"Text"`
 			UseAuto *bool   `json:"UseAuto"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&p); err != nil {
@@ -72,6 +74,17 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if p.Text != nil {
+			val := "off"
+			if *p.Text {
+				val = "on"
+			}
+			if err := h.db.SetSetting("library_cover_text", val); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			go h.PreGenerateCovers()
+		}
 		backed := 0
 		if p.UseAuto != nil && *p.UseAuto {
 			n, err := h.backupCustomCovers()
@@ -84,6 +97,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"Style":    h.libraryCoverStyle(),
+			"Text":     h.coverTextEnabled(),
 			"BackedUp": backed,
 		})
 	}
