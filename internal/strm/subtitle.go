@@ -83,8 +83,10 @@ func subtitleMeta(suffix, stem string) (lang, title string) {
 		lang = "kor"
 	}
 
-	// 没有语言后缀时，从完整文件名猜一下
-	if lang == "" {
+	// 没有语言后缀时，从完整文件名猜一下。
+	// 有后缀（如 004.fre）但识别不出语言时，不能拿整部片名兜底：
+	// 片名里常带“中文字幕”，会把法语/德语轨道全误标成中文。
+	if lang == "" && suffix == "" {
 		lowStem := strings.ToLower(stem)
 		switch {
 		case containsAny(lowStem, "中文字幕", "中文", "chs", "cht", "简体", "繁体"):

@@ -1186,7 +1186,6 @@ func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaS
 // r 为 nil 时只可能是列表场景，此时 externalSubs 必为 false。
 func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.MediaSource, streams []*store.MediaStream, bitrate int64, externalSubs bool) ([]dto.MediaStreamDto, *int) {
 	ms := make([]dto.MediaStreamDto, 0, len(streams))
-	var defaultAudio *int
 
 	for _, st := range streams {
 		typ := st.Type
@@ -1215,7 +1214,7 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 			PixelFormat:            st.PixelFormat,
 			SampleRate:             st.SampleRate,
 			ChannelLayout:          st.ChannelLayout,
-			IsDefault:              typ != "EmbeddedImage" && (st.IsDefault || st.Index == 0),
+			IsDefault:              st.IsDefault,
 			IsForced:               st.IsForced,
 			IsExternal:             false,
 			IsTextSubtitleStream:   typ == "Subtitle",
@@ -1239,11 +1238,6 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 		if st.Level > 0 {
 			v := st.Level
 			d.Level = &v
-		}
-		if st.Type == "Audio" && defaultAudio == nil {
-			idx := st.Index
-			defaultAudio = &idx
-			d.IsDefault = true
 		}
 		ms = append(ms, d)
 	}
@@ -1269,44 +1263,80 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 		}
 	}
 
-	ms = orderSubtitles(ms)
-	return ms, defaultAudio
+	return normalizeStreamDefaults(ms)
 }
 
-// orderSubtitles 把字幕排到简中、繁中、其他中文、其他语言，并把第一条
-// 简体中文标成默认。蓝光圆盘常有几十条字幕轨，按顺序返回时客户端默认
-// 可能选到日文/注释轨，起播也要多初始化一批渲染器。
-const maxSubtitleStreams = 20
+// normalizeStreamDefaults 只调整默认标记，不移动、不截断轨道。
+//
+// 以前会按简繁把字幕重排到数组末尾：客户端如果按数组位置映射文件轨道，
+// 就会把「第一条中文」映射成「文件里的第一条英文字幕」。实测 SenPlayer
+// 就会出现详情页选了简体、起播却显示英文。保持文件原始顺序、Index 原样，
+// 只把首选中文标成 IsDefault，客户端按位置或索引都能对上。
+//
+// 字幕优先级：简体 > 繁体 > 其他中文；没有中文时保留文件自带的默认字幕。
+// 音频优先容器默认音轨（通常就是原声），没有默认标记再用第一条。
+func normalizeStreamDefaults(ms []dto.MediaStreamDto) ([]dto.MediaStreamDto, *int) {
+	bestSub, bestRank := -1, 99
+	for i := range ms {
+		if ms[i].Type != "Subtitle" {
+			continue
+		}
+		if r := subtitleRank(ms[i]); r < bestRank {
+			bestSub, bestRank = i, r
+		}
+	}
+	if bestSub >= 0 && bestRank <= 2 {
+		for i := range ms {
+			if ms[i].Type == "Subtitle" {
+				ms[i].IsDefault = false
+			}
+		}
+		ms[bestSub].IsDefault = true
+	} else if bestSub >= 0 {
+		// 没有中文：保留文件自带的默认字幕，但只留一条。
+		first := -1
+		for i := range ms {
+			if ms[i].Type == "Subtitle" && ms[i].IsDefault {
+				first = i
+				break
+			}
+		}
+		if first >= 0 {
+			for i := range ms {
+				if ms[i].Type == "Subtitle" {
+					ms[i].IsDefault = i == first
+				}
+			}
+		}
+	}
 
-func orderSubtitles(ms []dto.MediaStreamDto) []dto.MediaStreamDto {
-	subs := make([]dto.MediaStreamDto, 0, 8)
-	others := make([]dto.MediaStreamDto, 0, len(ms))
-	for _, m := range ms {
-		if m.Type == "Subtitle" {
-			m.IsDefault = false
-			subs = append(subs, m)
-		} else {
-			others = append(others, m)
+	audioIdx := -1
+	for i := range ms {
+		if ms[i].Type == "Audio" && ms[i].IsDefault {
+			audioIdx = ms[i].Index
+			break
 		}
 	}
-	if len(subs) == 0 {
-		return ms
-	}
-	sort.SliceStable(subs, func(i, j int) bool {
-		ri, rj := subtitleRank(subs[i]), subtitleRank(subs[j])
-		if ri != rj {
-			return ri < rj
+	if audioIdx < 0 {
+		for i := range ms {
+			if ms[i].Type == "Audio" {
+				audioIdx = ms[i].Index
+				break
+			}
 		}
-		return subs[i].Index < subs[j].Index
-	})
-	// 极端情况（60+ 条）截断，简繁总会保留在前面。
-	if len(subs) > maxSubtitleStreams {
-		subs = subs[:maxSubtitleStreams]
 	}
-	if subtitleRank(subs[0]) <= 1 {
-		subs[0].IsDefault = true
+	for i := range ms {
+		if ms[i].Type == "Audio" {
+			ms[i].IsDefault = audioIdx >= 0 && ms[i].Index == audioIdx
+		}
 	}
-	return append(others, subs...)
+
+	var defaultAudio *int
+	if audioIdx >= 0 {
+		v := audioIdx
+		defaultAudio = &v
+	}
+	return ms, defaultAudio
 }
 
 // subtitleRank：0 简体、1 繁体、2 其他中文、3 其他语言。
