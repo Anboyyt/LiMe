@@ -10,6 +10,10 @@ var (
 	reTmdbInPath   = regexp.MustCompile(`\{tmdb-(\d+)\}`)
 	reFolderParent = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*(?:\{tmdb-\d+\})?\s*$`)
 	reSeasonFolder = regexp.MustCompile(`(?i)^season\s*(\d+)`)
+	// 命名工具给超长/改名目录追加的唯一后缀，例如
+	// 「被放逐的…第二人生。_83b8d1ba」。只认结尾、且必须以下划线分隔，
+	// 避免误伤 Cry_Wolf 这类合法片名。
+	reUniqSuffix = regexp.MustCompile(`_[0-9a-f]{8}[._\-\s]*$`)
 	// 特别篇目录必须显式识别，否则会被当成“没有季信息”而归到第 1 季。
 	// 允许后面跟版本后缀，例如 "Specials - 1080p"。
 	reSpecialFolder = regexp.MustCompile(`(?i)^(?:specials?|sp|特别篇|特别节目)(?:[\s._\-].*)?$`)
@@ -37,7 +41,8 @@ func ParsePath(relPath string) (Metadata, bool) {
 				m.TmdbID = loc[1]
 			}
 			if loc := reFolderParent.FindStringSubmatch(part); loc != nil {
-				if title := strings.TrimSpace(loc[1]); title != "" {
+				// 目录名里的 _83b8d1ba 是网盘侧的唯一后缀，不是标题的一部分。
+				if title := reUniqSuffix.ReplaceAllString(strings.TrimSpace(loc[1]), ""); title != "" {
 					m.Title = title
 					m.Year = atoiSafe(loc[2])
 					if m.TmdbID == "" {

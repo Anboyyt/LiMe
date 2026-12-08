@@ -50,6 +50,25 @@ func TestParsePath(t *testing.T) {
 			wantTmdb:   "136752",
 		},
 		{
+			// 网盘侧对超长目录名截断后追加 _8位hex 唯一后缀，不能进标题。
+			name:       "目录名带唯一后缀",
+			rel:        "被放逐的作弊赋予魔术师享受随心所欲的第二人生。_83b8d1ba (2026) {tmdb-313346}/Season 1 - 1080p WEB-DL SDR/x.2026.S01E01.1080p.strm",
+			wantOK:     true,
+			wantTitle:  "被放逐的作弊赋予魔术师享受随心所欲的第二人生。",
+			wantYear:   2026,
+			wantSeason: 1,
+			wantTmdb:   "313346",
+		},
+		{
+			// 合法片名里的下划线要保留，只剥结尾的 hash。
+			name:      "合法下划线片名",
+			rel:       "豺狼计划 Cry_Wolf (2005) {tmdb-10012}/Cry_Wolf.2005.1080p.strm",
+			wantOK:    true,
+			wantTitle: "豺狼计划 Cry_Wolf",
+			wantYear:  2005,
+			wantTmdb:  "10012",
+		},
+		{
 			name:     "裸年份目录",
 			rel:      "2024/某番 第01话.strm",
 			wantOK:   true,

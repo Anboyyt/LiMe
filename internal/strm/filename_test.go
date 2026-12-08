@@ -262,3 +262,24 @@ func checkBool(t *testing.T, field string, got, want bool) {
 		t.Errorf("%s = %v, want %v", field, got, want)
 	}
 }
+
+// 网盘侧给超长文件名截断后追加 _8位hex 唯一后缀，标题要把后缀剥掉；
+// 合法片名里的下划线（Cry_Wolf）不受影响。
+func TestParseStripsUniqueSuffix(t *testing.T) {
+	m := Parse("被放逐的作弊赋予魔术师享受随心所欲的第二人生。_3b72cad9.2026.S01E01.1080p.24fps.Crunchyroll.WEB-DL.SDR.H.264.8bit.AAC2.0.内封字幕-NEST.strm")
+	if m.Title != "被放逐的作弊赋予魔术师享受随心所欲的第二人生。" {
+		t.Errorf("Title = %q", m.Title)
+	}
+	if m.Year != 2026 || m.Season != 1 || m.Episode != 1 || !m.IsEpisode {
+		t.Errorf("season/episode = S%dE%d (%v), year %d", m.Season, m.Episode, m.IsEpisode, m.Year)
+	}
+
+	// 没有季集/年份标记时，结尾后缀同样要剥掉。
+	if got := Parse("某部电影_83b8d1ba.strm").Title; got != "某部电影" {
+		t.Errorf("no-marker Title = %q", got)
+	}
+
+	if got := Parse("Cry_Wolf.2005.1080p.BluRay.x264.mkv").Title; got != "Cry Wolf" {
+		t.Errorf("Cry_Wolf Title = %q, want %q", got, "Cry Wolf")
+	}
+}

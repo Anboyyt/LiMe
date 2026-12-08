@@ -189,9 +189,10 @@ func Parse(name string) Metadata {
 		}
 	}
 
-	title := cleanTitle(stem[:cut])
+	// 网盘侧会给超长/改名文件追加 _83b8d1ba 这类唯一后缀，先剥掉再清洗标题。
+	title := cleanTitle(reUniqSuffix.ReplaceAllString(stem[:cut], ""))
 	if title == "" {
-		title = cleanTitle(stem)
+		title = cleanTitle(reUniqSuffix.ReplaceAllString(stem, ""))
 	}
 	m.Title = title
 
