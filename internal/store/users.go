@@ -283,7 +283,7 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 		        u.last_login_at,
 		        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id)
 		   FROM users u
-		  ORDER BY u.name`,
+		  ORDER BY u.is_admin DESC, u.is_disabled ASC, u.name`,
 	)
 	if err != nil {
 		return nil, err

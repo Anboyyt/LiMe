@@ -104,6 +104,39 @@ func TestUserAdminAndDelete(t *testing.T) {
 	}
 }
 
+// 面板用户列表：管理员置顶，其次正常用户，禁用用户沉底。
+func TestUserSummariesPinsAdmins(t *testing.T) {
+	db := newTestDB(t)
+
+	if _, err := db.CreateUser("z-admin", "x", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("aaa", "x", false); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := db.CreateUser("bbb", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetUserDisabled(disabled.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	users, err := db.UserSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 3 {
+		t.Fatalf("users = %d, want 3", len(users))
+	}
+	want := []string{"z-admin", "aaa", "bbb"}
+	for i, name := range want {
+		if users[i].Name != name {
+			t.Fatalf("users[%d] = %s, want %s", i, users[i].Name, name)
+		}
+	}
+}
+
 func TestAPITokens(t *testing.T) {
 	db := newTestDB(t)
 

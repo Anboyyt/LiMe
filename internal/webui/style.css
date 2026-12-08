@@ -1598,6 +1598,81 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 .login-list .device-row { align-items: flex-start; }
 
+/* ---------- 用户详情 ---------- */
+.user-modal {
+  width: min(720px, 100%);
+  max-height: min(88vh, 820px);
+  padding: 18px 20px;
+}
+.user-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.user-modal-id { min-width: 0; }
+.user-modal-id h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-modal-close { padding: 4px; line-height: 0; color: var(--muted); }
+.user-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.user-tabs button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.user-tabs button.active {
+  background: var(--panel2);
+  color: var(--fg);
+  font-weight: 600;
+}
+.user-modal-body {
+  max-height: 56vh;
+  min-height: 220px;
+  padding: 4px 2px 2px;
+  overflow-y: auto;
+}
+.user-name-btn {
+  padding: 0;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.user-name-btn:hover { background: none; color: var(--accent); }
+.user-id-line { margin-top: 2px; font-family: monospace; }
+.user-count { margin-left: 6px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.lib-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 2px 0 10px;
+  font-size: 13px;
+}
+.lib-mode label { display: flex; align-items: center; gap: 6px; }
+.access-list.disabled { opacity: .55; }
+.user-account-actions { margin-top: 2px; }
+.user-account-actions button.danger { color: var(--danger, #e5484d); }
+
+@media (max-width: 520px) {
+  .user-modal { padding: 16px; }
+  .user-tabs button { flex: 1; }
+  .user-modal-body { max-height: 60vh; }
+}
+
 /* 启动占位：两套界面都用，避免 JS 加载前一片空白。 */
 .boot{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--bg,#070c09);color:var(--text,#d7e3da);font:600 13px/1 var(--font,system-ui,sans-serif);letter-spacing:.12em}
 .boot-spinner{width:18px;height:18px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:boot-spin .8s linear infinite}

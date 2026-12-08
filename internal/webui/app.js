@@ -448,6 +448,7 @@
   async function route() {
     routeSeq++;
     if (taskPollTimer) { clearInterval(taskPollTimer); taskPollTimer = null; }
+    stopUserPolling();
     markActiveNav();
     watchHints();
     // 顶栏告警在所有页面都要刷新；有缓存时不会多发请求。
@@ -1484,6 +1485,84 @@
     ).join('');
   }
 
+  const USER_DAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
+
+  function parsePlayWindow(raw) {
+    try {
+      const w = raw ? JSON.parse(raw) : {};
+      if (w && w.Start && w.End) return w;
+    } catch {
+      // 旧数据损坏时按「不限」处理，不影响页面渲染。
+    }
+    return null;
+  }
+
+  function playWindowText(raw) {
+    const w = parsePlayWindow(raw);
+    if (!w) return '';
+    const days = Array.isArray(w.Days)
+      ? w.Days.filter((d) => Number.isInteger(Number(d)) && d >= 1 && d <= 7).map(Number)
+      : [];
+    const dayText = days.length === 0 || days.length === 7
+      ? '每天'
+      : days.map((d) => '周' + USER_DAY_LABELS[d - 1]).join(' ');
+    return `${w.Start}–${w.End} · ${dayText}`;
+  }
+
+  function relTime(iso) {
+    if (!iso) return '从未登录';
+    const t = new Date(iso).getTime();
+    if (!Number.isFinite(t)) return '—';
+    const diff = Date.now() - t;
+    if (diff < 60000) return '刚刚';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+    if (diff < 30 * 86400000) return `${Math.floor(diff / 86400000)} 天前`;
+    return new Date(t).toLocaleDateString('zh-CN');
+  }
+
+  function playingSessions(userId) {
+    return (state.sessions || []).filter((s) => s.UserId === userId && s.NowPlayingItem);
+  }
+
+  function presenceHTML(u) {
+    const playing = playingSessions(u.Id);
+    const devices = `<span class="muted mini">${u.DeviceCount ? `${u.DeviceCount} 台设备` : '无设备'}</span>`;
+    if (!playing.length) return devices;
+    const names = playing.map((s) => s.NowPlayingItem.Name).filter(Boolean).join('、');
+    return `<div><span class="badge ok">播放中</span> <span class="mini">${esc(names)}</span></div>${devices}`;
+  }
+
+  function updatePresenceCells() {
+    document.querySelectorAll('[data-presence-cell]').forEach((cell) => {
+      const u = (state.userCache || []).find((x) => x.Id === cell.dataset.presenceCell);
+      if (u) cell.innerHTML = presenceHTML(u);
+    });
+  }
+
+  // 在线状态每 15 秒刷新一次；只在用户页且标签页可见时请求。
+  let userPollTimer = null;
+
+  function stopUserPolling() {
+    if (userPollTimer) {
+      clearInterval(userPollTimer);
+      userPollTimer = null;
+    }
+  }
+
+  function startUserPolling() {
+    stopUserPolling();
+    userPollTimer = setInterval(async () => {
+      if (document.visibilityState !== 'visible' || !location.hash.startsWith('#/users')) return;
+      try {
+        state.sessions = await api('/Sessions');
+        updatePresenceCells();
+      } catch {
+        // 轮询失败不打扰用户，下次再试。
+      }
+    }, 15000);
+  }
+
   async function renderUsers() {
     $('#crumb').textContent = '用户';
     const admin = isAdmin();
@@ -1491,7 +1570,14 @@
     let users;
     let ac = null;
     if (admin) {
-      [users, ac] = await Promise.all([api('/web/api/users'), api('/web/api/access-control')]);
+      const [list, access, sessions] = await Promise.all([
+        api('/web/api/users'),
+        api('/web/api/access-control'),
+        api('/Sessions').catch(() => []),
+      ]);
+      users = list;
+      ac = access;
+      state.sessions = sessions || [];
     } else {
       const all = await api('/Users');
       users = all.filter((u) => u.Id === state.user.Id).map((u) => ({
@@ -1503,9 +1589,11 @@
         MaxActiveSessions: 0,
         AllowDownload: true,
         AllowPlayback: true,
+        PlayWindow: '',
         LastLoginAt: u.LastLoginDate,
         DeviceCount: 0,
       }));
+      state.sessions = [];
     }
 
     state.userCache = users;
@@ -1513,18 +1601,15 @@
     const rows = users.map((u) => {
       const self = u.Id === state.user.Id;
 
-      const last = u.LastLoginAt ? new Date(u.LastLoginAt) : null;
-      const lastCell = last
-        ? `<div>${last.toLocaleDateString('zh-CN')}</div><div class="muted mini">${last.toLocaleTimeString('zh-CN', { hour12: false })}</div>`
-        : '<span class="muted">—</span>';
-
-      const ratingCell = admin && !u.IsAdmin
-        ? `<select data-action="set-rating" data-id="${esc(u.Id)}" style="max-width:128px">${ratingOptions(u.MaxParentalRating)}</select>`
-        : `<span class="muted">${u.MaxParentalRating ? ratingLabel(u.MaxParentalRating) : '不限制'}</span>`;
+      const ratingCell = u.MaxParentalRating
+        ? `<span class="muted">${esc(ratingLabel(u.MaxParentalRating))}</span>`
+        : '<span class="muted">不限制</span>';
 
       // 角色和状态合成一列，正常状态不再单独占一格。
       const role = u.IsAdmin
-        ? '<span class="badge ok">管理员</span>'
+        ? (u.IsDisabled
+          ? '<span class="badge warn">管理员 · 已禁用</span>'
+          : '<span class="badge ok">管理员</span>')
         : (u.IsDisabled
           ? '<span class="badge warn">普通 · 已禁用</span>'
           : '<span class="badge">普通用户</span>');
@@ -1535,39 +1620,39 @@
         if (!u.AllowPlayback) parts.push('禁播');
         if (!u.AllowDownload) parts.push('禁下载');
         const warn = !u.AllowPlayback || !u.AllowDownload;
-        limits = `<span class="${warn ? 'warn-text' : 'muted'}">${esc(parts.join(' · '))}</span>`;
+        const win = playWindowText(u.PlayWindow);
+        limits = `<div class="${warn ? 'warn-text' : 'muted'}">${esc(parts.join(' · '))}</div>
+          <div class="muted mini">${win ? '时段 ' + esc(win) : '时段不限'}</div>`;
       }
 
-      const deviceCell = admin && !u.IsAdmin
-        ? `<button class="link-btn" data-action="user-devices" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">
-             ${u.DeviceCount ? `${u.DeviceCount} 台` : '管理'}</button>`
-        : '<span class="muted">—</span>';
-
       return `<tr>
-        <td>${esc(u.Name)}${self ? ' <span class="badge">当前</span>' : ''}
-          <div class="muted mini" style="font-family:monospace;margin-top:2px">${esc(u.Id.slice(0, 8))}…
+        <td>
+          <button class="link-btn user-name-btn" data-action="user-detail" data-id="${esc(u.Id)}">${esc(u.Name)}</button>
+          ${self ? ' <span class="badge">当前</span>' : ''}
+          <div class="muted mini user-id-line">${esc(u.Id.slice(0, 8))}…
             <button class="link-btn" data-action="copy-user-id" data-id="${esc(u.Id)}">复制 ID</button>
-          </div></td>
+          </div>
+        </td>
         <td>${role}</td>
         <td>${ratingCell}</td>
         <td>${limits}</td>
-        <td>${deviceCell}</td>
-        <td>${lastCell}</td>
+        <td data-presence-cell="${esc(u.Id)}">${presenceHTML(u)}</td>
+        <td><span class="muted">${esc(relTime(u.LastLoginAt))}</span></td>
         <td class="actions">
-          ${admin && !u.IsAdmin ? `
-            <button class="link-btn" data-action="user-ctl" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">权限</button>
-            <button class="link-btn" data-action="user-libs" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">库</button>` : ''}
-          <button class="link-btn" data-action="reset-pw" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">
-            ${self ? '改密' : '密码'}</button>
-          <button class="link-btn" data-action="user-logins" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">记录</button>
-          <button class="link-btn" data-action="rename-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">改名</button>
-          ${admin && !self ? `
-            <button class="link-btn" data-action="toggle-disabled" data-id="${esc(u.Id)}" data-disabled="${u.IsDisabled ? '1' : '0'}">
-              ${u.IsDisabled ? '启用' : '禁用'}</button>
-            <button class="link-btn danger" data-action="delete-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">删除</button>` : ''}
+          <button class="link-btn" data-action="user-detail" data-id="${esc(u.Id)}">详情</button>
         </td>
       </tr>`;
     }).join('') || '<tr><td colspan="7" class="muted">没有用户</td></tr>';
+
+    const admins = users.filter((u) => u.IsAdmin).length;
+    const tablePanel = `
+      <div class="panel">
+        <h3>用户 <span class="user-count">${users.length} 人 · ${admins} 个管理员</span></h3>
+        <table class="user-table">
+          <thead><tr><th>用户</th><th>角色</th><th>分级限制</th><th>播放限制</th><th>设备与状态</th><th>最后登录</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
 
     const createPanel = admin ? `
       <div class="panel">
@@ -1577,20 +1662,14 @@
           <input id="newUserPass" type="password" placeholder="密码（可留空）" style="max-width:220px">
           <button data-action="create-user">创建</button>
         </div>
-        <p class="muted" style="margin-bottom:0">普通用户可以浏览和播放，不能改配置、管理用户或生成 API Key。</p>
+        <p class="muted" style="margin-bottom:0">普通用户可以浏览和播放，不能改配置、管理用户或生成 API Key。密码留空会创建无密码账号，公网访问时不建议。</p>
       </div>` : `
       <div class="panel"><p class="muted" style="margin:0">普通用户只能修改自己的密码和用户名。</p></div>`;
 
     const accessPanel = admin ? renderAccessPanel(ac) : '';
 
-    $('#view').innerHTML = `${createPanel}${accessPanel}
-      <div class="panel">
-        <h3>用户</h3>
-        <table class="user-table">
-          <thead><tr><th>用户</th><th>角色</th><th>分级限制</th><th>播放限制</th><th>设备</th><th>最后登录</th><th></th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`;
+    $('#view').innerHTML = `${tablePanel}${createPanel}${accessPanel}`;
+    if (admin) startUserPolling();
   }
 
   // ---------- 访问控制 ----------
@@ -3290,6 +3369,7 @@
         if (!trimmed) throw new Error('用户名不能为空');
         await api(`/Users/${encodeURIComponent(el.dataset.id)}`,
           { method: 'POST', body: JSON.stringify({ Name: trimmed }) });
+        if (userDetail) closeUserDetail();
         toast('用户名已修改');
         await route();
         break;
@@ -3297,31 +3377,46 @@
       case 'reset-pw':
         openPwModal(el.dataset.id, el.dataset.name, el.dataset.id === state.user.Id);
         break;
+      case 'user-detail':
+        await openUserDetail(el.dataset.id);
+        break;
+      case 'user-ctl':
+        await openUserDetail(el.dataset.id, 'policy');
+        break;
       case 'user-libs':
-        await openUserLibs(el.dataset.id, el.dataset.name);
+        await openUserDetail(el.dataset.id, 'libraries');
+        break;
+      case 'user-devices':
+        await openUserDetail(el.dataset.id, 'devices');
+        break;
+      case 'user-logins':
+        await openUserDetail(el.dataset.id, 'logins');
+        break;
+      case 'save-user-policy':
+        await saveUserPolicy();
+        break;
+      case 'save-user-libs':
+        await saveUserLibraries();
         break;
       case 'stop-session': {
         if (!confirm(`停止播放「${el.dataset.name}」？`)) break;
         await api(`/web/api/sessions/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
+        state.sessions = (state.sessions || []).filter((s) => s.Id !== el.dataset.id);
+        updatePresenceCells();
         toast('已停止该会话');
-        await route();
+        if (userDetail) await paintUserTab(userDetail.tab);
+        else await route();
         break;
       }
-      case 'user-devices':
-        await openUserDevices(el.dataset.id, el.dataset.name);
-        break;
-      case 'user-ctl':
-        openUserCtl(el.dataset.id, el.dataset.name);
-        break;
-      case 'user-logins':
-        await openUserLogins(el.dataset.id, el.dataset.name);
-        break;
       case 'kick-device': {
         if (!confirm('确定让这台设备下线？该设备需要重新登录。')) break;
         await api(`/web/api/users/${encodeURIComponent(el.dataset.user)}/devices/${encodeURIComponent(el.dataset.device)}`,
           { method: 'DELETE' });
+        state.sessions = await api('/Sessions').catch(() => state.sessions);
+        updatePresenceCells();
         toast('设备已下线');
-        await openUserDevices(el.dataset.user, el.dataset.userName || '');
+        if (userDetail) await paintUserTab('devices');
+        else await route();
         break;
       }
       case 'save-ac': {
@@ -3361,13 +3456,15 @@
         if (!wasDisabled && !confirm('禁用该用户？禁用后无法登录和播放，可随时重新启用。')) break;
         await api(`/Users/${encodeURIComponent(el.dataset.id)}/Policy`,
           { method: 'POST', body: JSON.stringify({ IsDisabled: !wasDisabled }) });
+        closeUserDetail();
         toast(wasDisabled ? '已启用' : '已禁用');
         await route();
         break;
       }
       case 'delete-user': {
-        if (!confirm(`确定删除用户「${el.dataset.name}」？`)) break;
+        if (!confirm(`确定删除用户「${el.dataset.name}」？该用户的设备登录、播放进度和媒体库权限会一并删除。`)) break;
         await api(`/Users/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
+        closeUserDetail();
         toast('用户已删除');
         await route();
         break;
@@ -3422,36 +3519,8 @@
     }
   }
 
-  // ---------- 设备管理弹窗 ----------
-  let deviceTarget = null;
-
-  async function openUserDevices(id, name) {
-    deviceTarget = { id, name };
-    const data = await api(`/web/api/users/${encodeURIComponent(id)}/devices`);
-    const list = data.Devices || [];
-    $('#deviceTitle').textContent = `设备管理：${name}`;
-    $('#deviceList').innerHTML = list.map((d) => `
-      <div class="device-row">
-        <div class="device-info">
-          <div>${esc(d.Name || d.Client || d.DeviceId)}</div>
-          <div class="muted" style="font-size:12px">
-            ${esc(d.Client || '未知客户端')} · ${esc(d.LastIP || '—')} ·
-            ${d.LastSeenAt ? new Date(d.LastSeenAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
-          </div>
-        </div>
-        <button data-action="kick-device" data-user="${esc(id)}" data-user-name="${esc(name)}"
-          data-device="${esc(d.DeviceId)}" ${d.TokenCount ? '' : 'disabled'}>下线</button>
-      </div>`).join('') || '<p class="muted">该用户还没有登录过的设备。</p>';
-    $('#deviceModal').classList.remove('hidden');
-  }
-
-  function closeDeviceModal() {
-    deviceTarget = null;
-    $('#deviceModal').classList.add('hidden');
-  }
-
-  // ---------- 用户权限弹窗 ----------
-  let userCtlTarget = null;
+  // ---------- 用户详情（权限 / 媒体库 / 设备 / 登录记录） ----------
+  let userDetail = null;
 
   // 权限预设，点一下把常用组合填进表单，仍可手动改。
   const USER_TEMPLATES = {
@@ -3474,39 +3543,151 @@
     toast('已套用预设，保存后生效');
   }
 
-  function openUserCtl(id, name) {
-    const u = (state.userCache || []).find((x) => x.Id === id);
+  function cachedUser(id) {
+    return (state.userCache || []).find((x) => x.Id === id);
+  }
+
+  async function openUserDetail(id, tab = 'policy') {
+    const u = cachedUser(id);
     if (!u) throw new Error('用户信息已过期，请刷新页面');
-    userCtlTarget = { id, name };
-    $('#userCtlTitle').textContent = `用户权限：${name}`;
-    $('#ctlSessions').value = u.MaxActiveSessions || 0;
-    $('#ctlDownload').checked = !!u.AllowDownload;
-    $('#ctlPlayback').checked = !!u.AllowPlayback;
+    userDetail = { id, tab };
+    $('#userModalTitle').textContent = u.Name;
+    $('#userModalSub').textContent = `${u.Id} · ${u.IsAdmin ? '管理员' : '普通用户'}`;
+    $('#userTabs').classList.toggle('hidden', !isAdmin());
+    $('#userModal').classList.remove('hidden');
+    await paintUserTab(isAdmin() ? tab : 'policy');
+  }
 
-    let win = {};
-    try {
-      win = u.PlayWindow ? JSON.parse(u.PlayWindow) : {};
-    } catch {
-      win = {};
-    }
-    $('#ctlWinStart').value = win.Start || '';
-    $('#ctlWinEnd').value = win.End || '';
-    const days = Array.isArray(win.Days) ? win.Days : [];
-    document.querySelectorAll('.wk-chip').forEach((b) => {
-      b.classList.toggle('on', days.includes(Number(b.dataset.day)));
+  function closeUserDetail() {
+    userDetail = null;
+    $('#userModal').classList.add('hidden');
+  }
+
+  async function paintUserTab(tab) {
+    if (!userDetail) return;
+    const id = userDetail.id;
+    userDetail.tab = tab;
+    document.querySelectorAll('#userTabs [data-user-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.userTab === tab);
     });
+    const body = $('#userModalBody');
+    const u = cachedUser(id);
+    if (!u) {
+      body.innerHTML = '<p class="muted">用户信息已过期，请刷新页面。</p>';
+      return;
+    }
+    if (!isAdmin()) {
+      body.innerHTML = userPolicyTabHTML(u);
+      return;
+    }
+    if (tab === 'policy') {
+      body.innerHTML = userPolicyTabHTML(u);
+      return;
+    }
 
-    $('#userCtlModal').classList.remove('hidden');
+    body.innerHTML = '<p class="muted">加载中…</p>';
+    try {
+      if (tab === 'libraries') {
+        const data = await api(`/web/api/users/${encodeURIComponent(id)}/libraries`);
+        if (!userDetail || userDetail.id !== id) return;
+        body.innerHTML = userLibrariesTabHTML(data);
+      } else if (tab === 'devices') {
+        const data = await api(`/web/api/users/${encodeURIComponent(id)}/devices`);
+        if (!userDetail || userDetail.id !== id) return;
+        body.innerHTML = userDevicesTabHTML(u, data.Devices || []);
+      } else if (tab === 'logins') {
+        const list = await api(`/web/api/login-log?userId=${encodeURIComponent(id)}&limit=100`);
+        if (!userDetail || userDetail.id !== id) return;
+        body.innerHTML = userLoginsTabHTML(list || []);
+      }
+    } catch (e) {
+      if (!userDetail || userDetail.id !== id) return;
+      body.innerHTML = `<p class="err">加载失败：${esc(e.message)}</p>`;
+    }
   }
 
-  function closeUserCtl() {
-    userCtlTarget = null;
-    $('#userCtlModal').classList.add('hidden');
+  function userPolicyTabHTML(u) {
+    const admin = isAdmin();
+    const self = u.Id === state.user.Id;
+    const adminCount = (state.userCache || []).filter((x) => x.IsAdmin).length;
+    const lastAdmin = u.IsAdmin && adminCount <= 1;
+    const win = parsePlayWindow(u.PlayWindow) || {};
+    const days = Array.isArray(win.Days) ? win.Days.map(Number) : [];
+
+    if (!admin) {
+      return `<p class="muted">普通用户只能修改自己的密码和用户名。</p>
+        <div class="row user-account-actions">
+          <button type="button" data-action="rename-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">改名</button>
+          <button type="button" data-action="reset-pw" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">修改密码</button>
+        </div>`;
+    }
+
+    const adminToggle = self ? `
+      <p class="muted" style="margin:0">当前登录账号，不能在这里取消自己的管理员权限。</p>` : `
+      <label class="ctl-row">
+        <input id="ctlAdmin" type="checkbox" ${u.IsAdmin ? 'checked' : ''} ${lastAdmin ? 'disabled' : ''}>
+        <span>管理员</span>
+      </label>
+      <p class="muted" style="margin:-4px 0 4px">${lastAdmin
+        ? '至少保留一个管理员，不能取消。'
+        : '管理员可以管理媒体库、用户和系统设置；取消后该用户会失去面板访问权限。'}</p>`;
+
+    return `
+      <div class="tpl-row">
+        <span class="muted">套用</span>
+        <button type="button" data-template="kid">小孩</button>
+        <button type="button" data-template="family">家人</button>
+        <button type="button" data-template="guest">访客</button>
+      </div>
+      ${adminToggle}
+      <label class="ctl-row">
+        <span>分级限制</span>
+        <select id="ctlRating" ${u.IsAdmin ? 'disabled' : ''}>${ratingOptions(u.MaxParentalRating)}</select>
+      </label>
+      <p class="muted" style="margin:-4px 0 10px">${u.IsAdmin ? '管理员默认不受分级限制。' : '限制该用户能看到的最高分级。'}</p>
+      <label class="ctl-row">
+        <span>同时播放数</span>
+        <input id="ctlSessions" type="number" min="0" max="100" step="1" value="${u.MaxActiveSessions || 0}" style="max-width:100px">
+      </label>
+      <p class="muted" style="margin:-4px 0 12px">0 表示不限制；超过上限时新起的播放会被拒绝。</p>
+      <label class="ctl-row"><input id="ctlDownload" type="checkbox" ${u.AllowDownload ? 'checked' : ''}><span>允许下载</span></label>
+      <label class="ctl-row"><input id="ctlPlayback" type="checkbox" ${u.AllowPlayback ? 'checked' : ''}><span>允许播放</span></label>
+      <p class="muted" style="margin:8px 0 0">关闭播放后仍然可以浏览媒体库，但拿不到播放地址。</p>
+
+      <div class="ctl-sep">允许播放时段</div>
+      <div class="ctl-grid">
+        <div class="ac-field"><label>开始</label><input id="ctlWinStart" type="time" value="${esc(win.Start || '')}"></div>
+        <div class="ac-field"><label>结束</label><input id="ctlWinEnd" type="time" value="${esc(win.End || '')}"></div>
+      </div>
+      <div class="week-grid" id="ctlWinDays">
+        <button type="button" class="wk-chip${days.includes(1) ? ' on' : ''}" data-day="1">一</button>
+        <button type="button" class="wk-chip${days.includes(2) ? ' on' : ''}" data-day="2">二</button>
+        <button type="button" class="wk-chip${days.includes(3) ? ' on' : ''}" data-day="3">三</button>
+        <button type="button" class="wk-chip${days.includes(4) ? ' on' : ''}" data-day="4">四</button>
+        <button type="button" class="wk-chip${days.includes(5) ? ' on' : ''}" data-day="5">五</button>
+        <button type="button" class="wk-chip${days.includes(6) ? ' on' : ''}" data-day="6">六</button>
+        <button type="button" class="wk-chip${days.includes(7) ? ' on' : ''}" data-day="7">日</button>
+      </div>
+      <p class="muted" style="margin:6px 0 0">时间留空表示不限制；星期不选表示每天。结束时间早于开始时按跨夜处理。</p>
+
+      <div class="modal-actions">
+        <button type="button" data-action="save-user-policy" class="primary">保存权限</button>
+      </div>
+
+      <div class="ctl-sep">账号操作</div>
+      <div class="row user-account-actions">
+        <button type="button" data-action="rename-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">改名</button>
+        <button type="button" data-action="reset-pw" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">${self ? '修改密码' : '重置密码'}</button>
+        <button type="button" data-action="copy-user-id" data-id="${esc(u.Id)}">复制 ID</button>
+        ${self ? '' : `<button type="button" data-action="toggle-disabled" data-id="${esc(u.Id)}" data-disabled="${u.IsDisabled ? '1' : '0'}">${u.IsDisabled ? '启用账号' : '禁用账号'}</button>
+        <button type="button" class="danger" data-action="delete-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">删除用户</button>`}
+      </div>`;
   }
 
-  async function submitUserCtl(ev) {
-    ev.preventDefault();
-    if (!userCtlTarget) return;
+  async function saveUserPolicy() {
+    if (!userDetail) return;
+    const u = cachedUser(userDetail.id);
+    if (!u) throw new Error('用户信息已过期，请刷新页面');
     const n = Number($('#ctlSessions').value);
     if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error('同时播放数需要是 0-100');
 
@@ -3515,39 +3696,117 @@
     if ((start && !end) || (!start && end)) throw new Error('播放时段需要同时填写开始和结束');
 
     const days = Array.from(document.querySelectorAll('.wk-chip.on')).map((b) => Number(b.dataset.day));
+    const body = {
+      MaxActiveSessions: Math.floor(n),
+      EnableContentDownloading: $('#ctlDownload').checked,
+      EnableMediaPlayback: $('#ctlPlayback').checked,
+      PlayWindow: { Start: start, End: end, Days: days },
+    };
+    const rating = $('#ctlRating');
+    if (rating && !rating.disabled) body.MaxParentalRating = Number(rating.value);
+    const adminBox = $('#ctlAdmin');
+    if (adminBox && !adminBox.disabled) body.IsAdministrator = adminBox.checked;
 
-    await api(`/Users/${encodeURIComponent(userCtlTarget.id)}/Policy`, {
+    await api(`/Users/${encodeURIComponent(u.Id)}/Policy`, {
       method: 'POST',
-      body: JSON.stringify({
-        MaxActiveSessions: Math.floor(n),
-        EnableContentDownloading: $('#ctlDownload').checked,
-        EnableMediaPlayback: $('#ctlPlayback').checked,
-        PlayWindow: { Start: start, End: end, Days: days },
-      }),
+      body: JSON.stringify(body),
     });
-    closeUserCtl();
     toast('权限已保存');
+    closeUserDetail();
     await route();
   }
 
-  // ---------- 登录记录 ----------
-  async function openUserLogins(id, name) {
-    const list = await api(`/web/api/login-log?userId=${encodeURIComponent(id)}&limit=100`);
-    $('#loginLogTitle').textContent = `登录记录：${name}`;
-    $('#loginLogList').innerHTML = (list || []).map((e) => `
-      <div class="device-row">
-        <div class="device-info">
-          <div>${e.Success ? '<span class="badge ok">成功</span>' : '<span class="badge warn">失败</span>'}
-            <span class="muted" style="font-size:12px">${esc(e.Reason || '')}</span></div>
-          <div class="muted" style="font-size:12px">
-            ${esc(e.IP || '—')} · ${esc(e.Client || '未知客户端')}${e.Device ? ' · ' + esc(e.Device) : ''}
+  function userLibrariesTabHTML(data) {
+    const libs = data.Libraries || [];
+    const access = new Set(data.Access || []);
+    const all = access.size === 0;
+    return `
+      <div class="lib-mode">
+        <label><input type="radio" name="userLibMode" value="all" ${all ? 'checked' : ''}> 全部媒体库</label>
+        <label><input type="radio" name="userLibMode" value="some" ${all ? '' : 'checked'}> 指定媒体库</label>
+      </div>
+      <div id="userLibList" class="access-list${all ? ' disabled' : ''}">
+        ${libs.map((l) => `
+          <label class="access-row">
+            <input type="checkbox" value="${esc(l.ID)}" ${all || access.has(l.ID) ? 'checked' : ''} ${all ? 'disabled' : ''}>
+            <span>${esc(l.Name)}</span>
+          </label>`).join('') || '<span class="muted">还没有媒体库</span>'}
+      </div>
+      <p class="muted" style="margin:8px 0 0">「全部媒体库」表示不限制；选「指定媒体库」后至少勾选一个。</p>
+      <div class="modal-actions">
+        <button type="button" data-action="save-user-libs" class="primary">保存媒体库</button>
+      </div>`;
+  }
+
+  async function saveUserLibraries() {
+    if (!userDetail) return;
+    const mode = (document.querySelector('input[name="userLibMode"]:checked') || {}).value || 'all';
+    let ids = [];
+    if (mode === 'some') {
+      ids = Array.from(document.querySelectorAll('#userLibList input[type=checkbox]'))
+        .filter((b) => b.checked && !b.disabled)
+        .map((b) => b.value);
+      if (!ids.length) throw new Error('至少选择一个媒体库，或改选「全部媒体库」');
+    }
+    await api(`/web/api/users/${encodeURIComponent(userDetail.id)}/libraries`, {
+      method: 'PUT',
+      body: JSON.stringify({ LibraryIds: ids }),
+    });
+    toast('媒体库权限已保存');
+    closeUserDetail();
+    await route();
+  }
+
+  function userDevicesTabHTML(u, devices) {
+    const playing = playingSessions(u.Id);
+    const live = playing.length ? `
+      <div class="ctl-sep">正在播放</div>
+      ${playing.map((s) => {
+        const it = s.NowPlayingItem || {};
+        return `<div class="device-row">
+          <div class="device-info">
+            <div>${esc(it.Name || '未知条目')}</div>
+            <div class="muted mini">${esc(s.DeviceName || s.Client || '—')} · ${fmtTicks((s.PlayState && s.PlayState.PositionTicks) || 0)}</div>
           </div>
-        </div>
-        <div class="muted" style="font-size:12px;white-space:nowrap">
-          ${e.CreatedAt ? new Date(e.CreatedAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
-        </div>
-      </div>`).join('') || '<p class="muted">还没有登录记录。</p>';
-    $('#loginLogModal').classList.remove('hidden');
+          <button type="button" data-action="stop-session" data-id="${esc(s.Id)}" data-name="${esc(it.Name || '')}">停止</button>
+        </div>`;
+      }).join('')}` : '';
+
+    return `${live}
+      <div class="ctl-sep">登录设备</div>
+      <div class="device-list">
+        ${devices.map((d) => `
+          <div class="device-row">
+            <div class="device-info">
+              <div>${esc(d.Name || d.Client || d.DeviceId)}</div>
+              <div class="muted mini">
+                ${esc(d.Client || '未知客户端')} · ${esc(d.LastIP || '—')} ·
+                ${d.LastSeenAt ? new Date(d.LastSeenAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
+              </div>
+            </div>
+            <button type="button" data-action="kick-device" data-user="${esc(u.Id)}" data-user-name="${esc(u.Name)}"
+              data-device="${esc(d.DeviceId)}" ${d.TokenCount ? '' : 'disabled'}>下线</button>
+          </div>`).join('') || '<p class="muted">该用户还没有登录过的设备。</p>'}
+      </div>
+      <p class="muted" style="margin:8px 0 0">下线会立刻吊销该设备的登录凭据，下次打开客户端需要重新登录。</p>`;
+  }
+
+  function userLoginsTabHTML(list) {
+    return `<div class="login-list">
+      ${(list || []).map((e) => `
+        <div class="device-row">
+          <div class="device-info">
+            <div>${e.Success ? '<span class="badge ok">成功</span>' : '<span class="badge warn">失败</span>'}
+              <span class="muted mini">${esc(e.Reason || '')}</span></div>
+            <div class="muted mini">
+              ${esc(e.IP || '—')} · ${esc(e.Client || '未知客户端')}${e.Device ? ' · ' + esc(e.Device) : ''}
+            </div>
+          </div>
+          <div class="muted mini" style="white-space:nowrap">
+            ${e.CreatedAt ? new Date(e.CreatedAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
+          </div>
+        </div>`).join('') || '<p class="muted">还没有登录记录。</p>'}
+    </div>`;
   }
 
   // ---------- 地理库下载轮询 ----------
@@ -3567,41 +3826,6 @@
         return;
       }
     }
-  }
-
-  // ---------- 库权限弹窗 ----------
-  let libAccessUser = null;
-
-  async function openUserLibs(id, name) {
-    libAccessUser = { id, name };
-    const data = await api(`/web/api/users/${encodeURIComponent(id)}/libraries`);
-    const libs = data.Libraries || [];
-    const access = new Set(data.Access || []);
-    const all = access.size === 0;
-    $('#libAccessTitle').textContent = `媒体库权限：${name}`;
-    $('#libAccessList').innerHTML = libs.map((l) => `
-      <label class="access-row">
-        <input type="checkbox" value="${esc(l.ID)}" ${all || access.has(l.ID) ? 'checked' : ''}>
-        <span>${esc(l.Name)}</span>
-      </label>`).join('') || '<span class="muted">还没有媒体库</span>';
-    $('#libAccessModal').classList.remove('hidden');
-  }
-
-  async function saveUserLibs() {
-    if (!libAccessUser) return;
-    const boxes = Array.from(document.querySelectorAll('#libAccessList input[type=checkbox]'));
-    const checked = boxes.filter((b) => b.checked).map((b) => b.value);
-    // 全选和全不选都等于「不限制」（后端用空数组表示默认全部）；
-    // 全不选容易被误当成「禁止访问」，保存前说明清楚。
-    if (boxes.length && checked.length === 0 &&
-      !confirm('全部取消勾选等于「不限制」，该用户能看到所有媒体库。\n\n确定保存？')) return;
-    const ids = boxes.length && (checked.length === 0 || checked.length === boxes.length) ? [] : checked;
-    await api(`/web/api/users/${encodeURIComponent(libAccessUser.id)}/libraries`, {
-      method: 'PUT',
-      body: JSON.stringify({ LibraryIds: ids }),
-    });
-    $('#libAccessModal').classList.add('hidden');
-    toast('库权限已保存');
   }
 
   // ---------- 密码弹窗 ----------
@@ -3655,14 +3879,6 @@
     }
   }
 
-  async function setUserRating(id, rating) {
-    await api(`/Users/${encodeURIComponent(id)}/Policy`, {
-      method: 'POST',
-      body: JSON.stringify({ MaxParentalRating: rating }),
-    });
-    toast(rating ? `分级限制已设为 ${ratingLabel(rating)}` : '分级限制已关闭');
-  }
-
   // ---------- 事件绑定 ----------
   document.addEventListener('click', (e) => {
     const chip = e.target.closest('.prov-chip');
@@ -3677,6 +3893,12 @@
     if (wk) {
       e.preventDefault();
       wk.classList.toggle('on');
+      return;
+    }
+    const userTab = e.target.closest('[data-user-tab]');
+    if (userTab) {
+      e.preventDefault();
+      paintUserTab(userTab.dataset.userTab).catch((err) => toast(err.message, true));
       return;
     }
     const tpl = e.target.closest('[data-template]');
@@ -3703,9 +3925,17 @@
       paintLogRows();
       return;
     }
-    const el = e.target.closest('select[data-action="set-rating"]');
-    if (!el) return;
-    setUserRating(el.dataset.id, Number(el.value)).catch((err) => toast(err.message, true));
+    if (e.target.name === 'userLibMode') {
+      const all = e.target.value === 'all';
+      const list = $('#userLibList');
+      if (list) {
+        list.classList.toggle('disabled', all);
+        list.querySelectorAll('input[type=checkbox]').forEach((box) => {
+          box.disabled = all;
+          if (all) box.checked = true;
+        });
+      }
+    }
   });
 
   // 日志页最多 1000 行，逐字重绘会明显卡顿；输入停顿 180ms 再过滤。
@@ -3755,7 +3985,11 @@
       dir.classList.add('hidden');
       return;
     }
-    if (pwTarget) closePwModal();
+    if (pwTarget) {
+      closePwModal();
+      return;
+    }
+    if (userDetail) closeUserDetail();
   });
   $('#logout').addEventListener('click', logout);
   $('#pwForm').addEventListener('submit', submitPwModal);
@@ -3794,27 +4028,9 @@
   $('#dirModal').addEventListener('click', (e) => {
     if (e.target.id === 'dirModal') $('#dirModal').classList.add('hidden');
   });
-  $('#libAccessCancel').addEventListener('click', () => $('#libAccessModal').classList.add('hidden'));
-  $('#libAccessSave').addEventListener('click', () => {
-    saveUserLibs().catch((err) => toast(err.message, true));
-  });
-  $('#libAccessModal').addEventListener('click', (e) => {
-    if (e.target.id === 'libAccessModal') e.target.classList.add('hidden');
-  });
-  $('#deviceClose').addEventListener('click', closeDeviceModal);
-  $('#deviceModal').addEventListener('click', (e) => {
-    if (e.target.id === 'deviceModal') closeDeviceModal();
-  });
-  $('#userCtlForm').addEventListener('submit', (e) => {
-    submitUserCtl(e).catch((err) => toast(err.message, true));
-  });
-  $('#userCtlCancel').addEventListener('click', closeUserCtl);
-  $('#loginLogClose').addEventListener('click', () => $('#loginLogModal').classList.add('hidden'));
-  $('#loginLogModal').addEventListener('click', (e) => {
-    if (e.target.id === 'loginLogModal') e.target.classList.add('hidden');
-  });
-  $('#userCtlModal').addEventListener('click', (e) => {
-    if (e.target.id === 'userCtlModal') closeUserCtl();
+  $('#userModalClose').addEventListener('click', closeUserDetail);
+  $('#userModal').addEventListener('click', (e) => {
+    if (e.target.id === 'userModal') closeUserDetail();
   });
   $('#scanBtn').addEventListener('click', () => {
     handleAction('scan', $('#scanBtn')).catch((err) => toast(err.message, true));
