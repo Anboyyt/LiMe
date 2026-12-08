@@ -22,6 +22,9 @@
     libDraft: null,
     libCache: [],
     libRoots: [],
+    apiKeys: [],
+    keyUsers: [],
+    newKey: null,
   };
 
   // ---------- 主题 ----------
@@ -1390,7 +1393,7 @@
     slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  async function copyText(text) {
+  async function copyText(text, message = '已复制') {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -1404,7 +1407,7 @@
       document.execCommand('copy');
       ta.remove();
     }
-    toast('已复制直链');
+    toast(message);
   }
 
   // 下载/离线缓存：Android App 里交给原生下载器，浏览器直接走下载链接。
@@ -1915,46 +1918,146 @@
   }
 
   // ---------- API Key ----------
+  function shortKey(token) {
+    const s = String(token || '');
+    return s.length > 12 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s;
+  }
+
+  function keyExpiryCell(k) {
+    if (!k.ExpiresAt) return '<span class="muted">永久</span>';
+    const t = new Date(k.ExpiresAt).getTime();
+    if (!Number.isFinite(t)) return '<span class="muted">—</span>';
+    if (t <= Date.now()) return '<span class="badge warn">已过期</span>';
+    return `<span class="muted">${new Date(t).toLocaleDateString('zh-CN')}</span>`;
+  }
+
+  function keyOwner() {
+    const id = $('#keyUser') ? $('#keyUser').value : '';
+    return (state.keyUsers || []).find((u) => u.Id === id) || null;
+  }
+
+  function renderKeyPrivilege() {
+    const el = $('#keyPrivilege');
+    if (!el) return;
+    const u = keyOwner();
+    if (!u) {
+      el.textContent = '';
+      return;
+    }
+    if (u.IsDisabled) {
+      el.innerHTML = '<span class="badge warn">已禁用</span> 该用户的 Key 不会生效。';
+    } else if (u.IsAdmin) {
+      el.innerHTML = '<span class="badge warn">管理员 · 完全权限</span> 该 Key 可调用管理接口，等同于管理员登录态。';
+    } else {
+      el.innerHTML = '<span class="badge">普通用户</span> 只能访问该用户可见的媒体库，受分级、并发和播放时段限制。';
+    }
+  }
+
   async function renderKeys() {
     $('#crumb').textContent = 'API Key';
     let keys;
+    let users = [];
     try {
-      keys = await api('/Auth/Keys');
+      [keys, users] = await Promise.all([
+        api('/Auth/Keys'),
+        api('/web/api/users').catch(() => []),
+      ]);
     } catch (e) {
-      $('#view').innerHTML = `<div class="empty">${esc(e.message)}<br>只有管理员可以管理 API Key。</div>`;
+      const msg = String(e.message || '');
+      const hint = /Forbidden|403/.test(msg) ? '只有管理员可以管理 API Key。' : '加载失败，请检查网络后重试。';
+      $('#view').innerHTML = `<div class="empty">${esc(msg)}<br>${hint}</div>`;
       return;
     }
+    state.apiKeys = keys || [];
+    state.keyUsers = users || [];
+    if (!state.keyUsers.length && state.user) {
+      state.keyUsers = [{ Id: state.user.Id, Name: state.user.Name, IsAdmin: true, IsDisabled: false }];
+    }
 
-    const rows = (keys || []).map((k) => `
-      <tr>
+    const selfId = state.user ? state.user.Id : '';
+    const owners = [...state.keyUsers].sort((a, b) => {
+      if ((a.Id === selfId) !== (b.Id === selfId)) return a.Id === selfId ? -1 : 1;
+      if (a.IsAdmin !== b.IsAdmin) return a.IsAdmin ? -1 : 1;
+      return String(a.Name).localeCompare(String(b.Name), 'zh-CN');
+    });
+    const ownerOpts = owners.map((u) => {
+      const tags = [u.IsAdmin ? '管理员' : '普通用户'];
+      if (u.Id === selfId) tags.push('当前');
+      if (u.IsDisabled) tags.push('已禁用');
+      return `<option value="${esc(u.Id)}" ${u.Id === selfId ? 'selected' : ''} ${u.IsDisabled ? 'disabled' : ''}>${esc(u.Name)}（${esc(tags.join(' · '))}）</option>`;
+    }).join('');
+
+    const userMap = new Map((state.keyUsers || []).map((u) => [u.Id, u]));
+    const rows = (state.apiKeys || []).map((k) => {
+      const owner = userMap.get(k.UserId);
+      let role = '<span class="badge">普通用户</span>';
+      if (owner && owner.IsDisabled) role = '<span class="badge warn">已禁用</span>';
+      else if (owner && owner.IsAdmin) role = '<span class="badge ok">管理员</span>';
+      const created = k.DateCreated ? new Date(k.DateCreated) : null;
+      const createdText = created && Number.isFinite(created.getTime())
+        ? `<span title="${esc(created.toLocaleString('zh-CN', { hour12: false }))}">${esc(relTime(k.DateCreated))}</span>`
+        : '—';
+      return `<tr>
         <td>${esc(k.AppName)}</td>
-        <td class="muted">${esc(k.UserName || '—')}</td>
-        <td class="muted" style="font-family:monospace">${esc(String(k.AccessToken).slice(0, 8))}…</td>
-        <td class="muted">${k.DateCreated ? new Date(k.DateCreated).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
-        <td style="white-space:nowrap">
-          <button data-action="copy-key" data-key="${esc(k.AccessToken)}">复制</button>
-          <button data-action="delete-key" data-key="${esc(k.AccessToken)}">删除</button>
+        <td>${esc(k.UserName || '—')} ${role}</td>
+        <td class="key-token">${esc(shortKey(k.AccessToken))}</td>
+        <td>${keyExpiryCell(k)}</td>
+        <td class="muted">${createdText}</td>
+        <td class="actions">
+          <button class="link-btn" data-action="copy-key" data-key="${esc(k.AccessToken)}">复制</button>
+          <button class="link-btn" data-action="test-key" data-key="${esc(k.AccessToken)}">测试</button>
+          <button class="link-btn" data-action="rotate-key" data-key="${esc(k.AccessToken)}"
+            data-app="${esc(k.AppName)}" data-user="${esc(k.UserId)}" data-expires="${esc(k.ExpiresAt || '')}">轮换</button>
+          <button class="link-btn danger" data-action="delete-key" data-key="${esc(k.AccessToken)}">删除</button>
         </td>
-      </tr>`).join('') || '<tr><td colspan="5" class="muted">还没有 API Key</td></tr>';
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="muted">还没有 API Key</td></tr>';
+
+    const created = state.newKey;
+    state.newKey = null;
+    const createdPanel = created ? `
+      <div class="key-created">
+        <div>
+          <b>已生成：${esc(created.AppName)}</b>
+          <span class="muted">归属 ${esc(created.UserName || '')} · ${created.ExpiresAt
+            ? '到期 ' + esc(new Date(created.ExpiresAt).toLocaleString('zh-CN', { hour12: false }))
+            : '永久有效'}</span>
+          <div class="key-token" id="newKeyToken">${esc(created.Token)}</div>
+        </div>
+        <button type="button" data-action="copy-key" data-key="${esc(created.Token)}">复制 Token</button>
+      </div>` : '';
 
     $('#view').innerHTML = `
       <div class="panel">
         <h3>生成 API Key</h3>
-        <div class="row">
-          <input id="keyApp" placeholder="用途，如 Infuse / 脚本" style="max-width:240px">
-          <input id="keyUser" placeholder="归属用户 ID（留空=自己）" style="max-width:320px">
-          <button data-action="create-key">生成</button>
-          <span class="muted">生成后可直接作为 <code>X-Emby-Token</code> 或 <code>?api_key=</code> 使用</span>
+        <div class="key-form">
+          <label class="key-field"><span>用途</span>
+            <input id="keyApp" maxlength="60" placeholder="如 Infuse / 脚本"></label>
+          <label class="key-field"><span>归属用户</span>
+            <select id="keyUser">${ownerOpts}</select></label>
+          <label class="key-field"><span>有效期</span>
+            <select id="keyExpire">
+              <option value="0">永久</option>
+              <option value="7">7 天</option>
+              <option value="30">30 天</option>
+              <option value="90">90 天</option>
+              <option value="365">1 年</option>
+            </select></label>
+          <button data-action="create-key" class="primary">生成</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">mdc_ng 这类工具会用一个 Key + <code>userId</code> 查演员；把 Key 归到只允许 AV 库的普通用户，演员范围就只包含该库。</p>
+        <div id="keyPrivilege" class="key-privilege"></div>
+        <p class="muted" style="margin:8px 0 0">Key 可直接作为 <code>X-Emby-Token</code> 或 <code>?api_key=</code> 使用；权限等同于归属用户。</p>
+        <p class="muted" style="margin:4px 0 0">mdc_ng 这类工具会用一个 Key + <code>userId</code> 查演员；把 Key 归到只允许 AV 库的普通用户，演员范围就只包含该库。</p>
       </div>
+      ${createdPanel}
       <div class="panel">
-        <h3>现有 Key</h3>
+        <h3>现有 Key <span class="user-count">${(state.apiKeys || []).length} 个</span></h3>
         <table>
-          <thead><tr><th>用途</th><th>归属用户</th><th>Token</th><th>创建时间</th><th></th></tr></thead>
+          <thead><tr><th>用途</th><th>归属用户</th><th>Token</th><th>有效期</th><th>创建时间</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;
+    renderKeyPrivilege();
   }
 
   function segmentModeLabel(v) {
@@ -3099,7 +3202,7 @@
         break;
       }
       case 'copy-user-id':
-        await copyText(el.dataset.id);
+        await copyText(el.dataset.id, '用户 ID 已复制');
         break;
       case 'refresh-backdrops': {
         const sizeEl = $('#backdropSize');
@@ -3472,21 +3575,124 @@
         break;
       }
       case 'create-key': {
-        const app = (($('#keyApp') || {}).value || '').trim() || 'API Key';
+        const app = (($('#keyApp') || {}).value || '').trim();
+        if (!app) throw new Error('请填写用途名称');
+        if (app.length > 60) throw new Error('用途名称不能超过 60 个字符');
         const owner = (($('#keyUser') || {}).value || '').trim();
-        let url = '/Auth/Keys?App=' + encodeURIComponent(app);
-        if (owner) url += '&UserId=' + encodeURIComponent(owner);
-        await api(url, { method: 'POST' });
-        toast('API Key 已生成');
-        await route();
+        if (!owner) throw new Error('请选择归属用户');
+        const days = Number((($('#keyExpire') || {}).value || '0'));
+        if ((state.apiKeys || []).some((k) => k.AppName === app && k.UserId === owner) &&
+          !confirm(`已存在同名 Key「${app}」，仍要创建？`)) break;
+
+        const old = el.textContent;
+        el.disabled = true;
+        el.textContent = '生成中…';
+        try {
+          const created = await api('/web/api/api-keys', {
+            method: 'POST',
+            body: JSON.stringify({ AppName: app, UserId: owner, ExpiresInDays: days }),
+          });
+          state.newKey = created;
+          await copyText(created.Token, 'API Key 已生成，Token 已复制');
+          await route();
+        } finally {
+          if (document.body.contains(el)) {
+            el.disabled = false;
+            el.textContent = old;
+          }
+        }
         break;
       }
-      case 'delete-key':
-        if (!confirm('删除这个 API Key？使用它的客户端/脚本会立即失去访问权限，且无法恢复。')) break;
-        await api('/Auth/Keys/' + encodeURIComponent(el.dataset.key), { method: 'DELETE' });
-        toast('API Key 已删除');
-        await route();
+      case 'test-key': {
+        const key = el.dataset.key;
+        const old = el.textContent;
+        el.disabled = true;
+        el.textContent = '测试中…';
+        try {
+          const res = await fetch('/Users/Me', { headers: { 'X-Emby-Token': key } });
+          if (!res.ok) {
+            throw new Error(res.status === 401
+              ? 'Key 无效、已过期或归属用户已禁用'
+              : `测试失败（${res.status}）`);
+          }
+          const me = await res.json();
+          const isAdmin = !!(me.Policy && me.Policy.IsAdministrator);
+          let extra = '';
+          try {
+            const vr = await fetch(`/Users/${encodeURIComponent(me.Id)}/Views`, {
+              headers: { 'X-Emby-Token': key },
+            });
+            if (vr.ok) {
+              const vd = await vr.json();
+              extra = ` · 可见 ${(vd.Items || []).length} 个媒体库`;
+            }
+          } catch {
+            // 媒体库数量只是附加信息，取不到不影响 Key 有效性判断。
+          }
+          toast(`Key 有效：${me.Name}（${isAdmin ? '管理员' : '普通用户'}）${extra}`);
+        } finally {
+          if (document.body.contains(el)) {
+            el.disabled = false;
+            el.textContent = old;
+          }
+        }
         break;
+      }
+      case 'rotate-key': {
+        if (!confirm('轮换会立即生成新 Token 并删除旧 Key，使用旧 Key 的客户端会掉线。确定？')) break;
+        const oldKey = el.dataset.key;
+        let days = 0;
+        if (el.dataset.expires) {
+          const t = new Date(el.dataset.expires).getTime();
+          if (Number.isFinite(t)) days = Math.max(1, Math.ceil((t - Date.now()) / 86400000));
+        }
+        const old = el.textContent;
+        el.disabled = true;
+        el.textContent = '轮换中…';
+        try {
+          const created = await api('/web/api/api-keys', {
+            method: 'POST',
+            body: JSON.stringify({
+              AppName: el.dataset.app || 'API Key',
+              UserId: el.dataset.user || '',
+              ExpiresInDays: days,
+            }),
+          });
+          state.newKey = created;
+          let delErr = null;
+          try {
+            await api('/Auth/Keys/' + encodeURIComponent(oldKey), { method: 'DELETE' });
+          } catch (e) {
+            delErr = e;
+          }
+          await copyText(created.Token, '新 Token 已复制');
+          await route();
+          if (delErr) throw new Error('新 Key 已生成，但旧 Key 删除失败：' + delErr.message);
+        } finally {
+          if (document.body.contains(el)) {
+            el.disabled = false;
+            el.textContent = old;
+          }
+        }
+        break;
+      }
+      case 'delete-key': {
+        if (!confirm('删除这个 API Key？使用它的客户端/脚本会立即失去访问权限，且无法恢复。')) break;
+        const old = el.textContent;
+        el.disabled = true;
+        el.textContent = '删除中…';
+        try {
+          await api('/Auth/Keys/' + encodeURIComponent(el.dataset.key), { method: 'DELETE' });
+          toast('API Key 已删除');
+          await route();
+        } finally {
+          if (document.body.contains(el)) {
+            el.disabled = false;
+            el.textContent = old;
+          }
+        }
+        break;
+      }
       case 'delete-history': {
         await api('/web/api/playback-history/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
         toast('记录已删除');
@@ -3501,10 +3707,10 @@
         break;
       }
       case 'copy-key':
-        await copyText(el.dataset.key);
+        await copyText(el.dataset.key, 'Token 已复制');
         break;
       case 'copy':
-        await copyText(el.dataset.path);
+        await copyText(el.dataset.path, '直链已复制');
         break;
       case 'download':
         await downloadSource(el);
@@ -3937,6 +4143,10 @@
           if (all) box.checked = true;
         });
       }
+      return;
+    }
+    if (e.target.id === 'keyUser') {
+      renderKeyPrivilege();
     }
   });
 

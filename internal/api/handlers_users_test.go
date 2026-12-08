@@ -251,6 +251,75 @@ func TestAPIKeys(t *testing.T) {
 	}
 }
 
+func TestWebAPICreateKey(t *testing.T) {
+	f := newUserFixture(t)
+
+	// 非管理员不能走面板创建接口
+	if rr := f.do(http.MethodPost, "/web/api/api-keys",
+		map[string]any{"AppName": "Script"}, f.bobTok); rr.Code != http.StatusForbidden {
+		t.Fatalf("non-admin create = %d, want 403", rr.Code)
+	}
+	// 名称必填，有效期不能为负
+	if rr := f.do(http.MethodPost, "/web/api/api-keys",
+		map[string]any{"AppName": "  "}, f.adminTok); rr.Code != http.StatusBadRequest {
+		t.Fatalf("empty name = %d, want 400", rr.Code)
+	}
+	if rr := f.do(http.MethodPost, "/web/api/api-keys",
+		map[string]any{"AppName": "Script", "ExpiresInDays": -1}, f.adminTok); rr.Code != http.StatusBadRequest {
+		t.Fatalf("negative expiry = %d, want 400", rr.Code)
+	}
+
+	var created struct {
+		Token     string
+		AppName   string
+		UserID    string
+		UserName  string
+		IsAdmin   bool
+		ExpiresAt *string
+	}
+	rr := f.do(http.MethodPost, "/web/api/api-keys", map[string]any{
+		"AppName":       "脚本",
+		"UserId":        f.bob.ID,
+		"ExpiresInDays": 7,
+	}, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create = %d: %s", rr.Code, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Token == "" || created.AppName != "脚本" || created.UserID != f.bob.ID ||
+		created.UserName != f.bob.Name || created.IsAdmin || created.ExpiresAt == nil {
+		t.Fatalf("created = %+v", created)
+	}
+
+	// 归属普通用户，Key 查到的身份必须是 bob
+	if rr := f.do(http.MethodGet, "/Users/Me", nil, created.Token); rr.Code != http.StatusOK {
+		t.Fatalf("key auth = %d", rr.Code)
+	}
+
+	var keys []apiKeyDto
+	if rr := f.do(http.MethodGet, "/Auth/Keys", nil, f.adminTok); rr.Code != http.StatusOK {
+		t.Fatalf("list = %d", rr.Code)
+	} else if err := json.Unmarshal(rr.Body.Bytes(), &keys); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[0].ExpiresAt == nil {
+		t.Fatalf("keys = %+v", keys)
+	}
+
+	// /Auth/Keys 只能删 API Key，不能误删登录 token
+	if rr := f.do(http.MethodDelete, "/Auth/Keys/"+f.bobTok, nil, f.adminTok); rr.Code != http.StatusNotFound {
+		t.Fatalf("delete login token = %d, want 404", rr.Code)
+	}
+	if rr := f.do(http.MethodGet, "/Users/Me", nil, f.bobTok); rr.Code != http.StatusOK {
+		t.Fatalf("login token should survive, got %d", rr.Code)
+	}
+	if rr := f.do(http.MethodDelete, "/Auth/Keys/"+created.Token, nil, f.adminTok); rr.Code != http.StatusNoContent {
+		t.Fatalf("delete key = %d", rr.Code)
+	}
+}
+
 func TestLogout(t *testing.T) {
 	f := newUserFixture(t)
 

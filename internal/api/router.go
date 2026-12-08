@@ -177,6 +177,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Auth/Keys", h.apiKeys)
 	mux.HandleFunc("POST /Auth/Keys", h.apiKeys)
 	mux.HandleFunc("DELETE /Auth/Keys/{key}", h.apiKeys)
+	mux.HandleFunc("POST /web/api/api-keys", h.webAPICreate)
 
 	// 观看状态：标记已看 / 取消已看 / 收藏
 	mux.HandleFunc("POST /Users/{userId}/PlayedItems/{itemId}", h.setPlayed)

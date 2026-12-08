@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestUserPasswordAndDisable(t *testing.T) {
 	db := newTestDB(t)
@@ -105,6 +108,47 @@ func TestUserAdminAndDelete(t *testing.T) {
 }
 
 // 面板用户列表：管理员置顶，其次正常用户，禁用用户沉底。
+func TestAPITokenExpiryAndDeleteGuard(t *testing.T) {
+	db := newTestDB(t)
+
+	u, err := db.CreateUser("alice", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := db.CreateToken(u.ID, "dev1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expired := time.Now().Add(-time.Minute)
+	key, err := db.CreateAPIToken(u.ID, "temp", &expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UserByToken(key); err != ErrNotFound {
+		t.Fatalf("expired key err = %v, want ErrNotFound", err)
+	}
+
+	keys, err := db.ListAPITokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[0].ExpiresAt == nil {
+		t.Fatalf("keys = %+v, want one with expiry", keys)
+	}
+
+	// /Auth/Keys 的删除只能作用于 API Key，不能误删登录 token。
+	if err := db.DeleteAPIToken(login); err != ErrNotFound {
+		t.Fatalf("delete login token err = %v, want ErrNotFound", err)
+	}
+	if _, err := db.UserByToken(login); err != nil {
+		t.Fatal("login token should survive")
+	}
+	if err := db.DeleteAPIToken(key); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUserSummariesPinsAdmins(t *testing.T) {
 	db := newTestDB(t)
 
@@ -153,7 +197,7 @@ func TestAPITokens(t *testing.T) {
 		t.Fatalf("keys = %v, %v; want empty", keys, err)
 	}
 
-	key, err := db.CreateAPIToken(u.ID, "Infuse")
+	key, err := db.CreateAPIToken(u.ID, "Infuse", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

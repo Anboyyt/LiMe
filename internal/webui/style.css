@@ -1689,6 +1689,57 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   .user-modal-body { max-height: 60vh; }
 }
 
+/* ---------- API Key ---------- */
+.key-form {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.1fr) minmax(220px, 1.2fr) 120px auto;
+  gap: 10px;
+  align-items: end;
+}
+.key-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.key-field input,
+.key-field select { width: 100%; }
+.key-privilege {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.key-created {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel2));
+}
+.key-created > div { min-width: 0; }
+.key-token {
+  margin-top: 6px;
+  color: var(--fg);
+  font-family: monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+.key-created .key-token { user-select: all; }
+#newKeyToken { font-size: 13px; }
+.key-created button { flex: none; }
+
+@media (max-width: 640px) {
+  .key-form { grid-template-columns: 1fr; }
+  .key-form > button { width: 100%; }
+  .key-created { flex-direction: column; }
+}
+
 /* 启动占位：两套界面都用，避免 JS 加载前一片空白。 */
 .boot{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--bg,#070c09);color:var(--text,#d7e3da);font:600 13px/1 var(--font,system-ui,sans-serif);letter-spacing:.12em}
 .boot-spinner{width:18px;height:18px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:boot-spin .8s linear infinite}
