@@ -7,9 +7,20 @@
   const boot = $('#boot');
   const hideBoot = () => { if (boot) boot.remove(); };
 
+  // 部分 WebView 关闭了 DOM Storage，直接访问 localStorage 会抛异常，
+  // 整份脚本会停在初始化阶段，页面永远卡在启动图。这里统一兜底。
+  const store = {
+    get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+  function readStoredUser() {
+    try { return JSON.parse(store.get('lime.app.user') || 'null'); } catch (e) { return null; }
+  }
+
   const state = {
-    token: localStorage.getItem('lime.app.token') || '',
-    user: JSON.parse(localStorage.getItem('lime.app.user') || 'null'),
+    token: store.get('lime.app.token') || '',
+    user: readStoredUser(),
     views: [],
     list: null,
     loadingMore: false,
@@ -45,7 +56,7 @@
 
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem('lime.theme', theme);
+    store.set('lime.theme', theme);
     const btn = $('#themeBtn');
     if (btn) btn.innerHTML = theme === 'light' ? ICON_MOON : ICON_SUN;
     const meta = document.querySelector('meta[name="theme-color"]');
@@ -53,14 +64,14 @@
   }
 
   function initTheme() {
-    const saved = localStorage.getItem('lime.theme');
+    const saved = store.get('lime.theme');
     const light = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
     applyTheme(saved || (light ? 'light' : 'dark'));
   }
   initTheme();
 
   // ---------- 工具 ----------
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+  const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 
@@ -144,8 +155,8 @@
     }
     state.token = '';
     state.user = null;
-    localStorage.removeItem('lime.app.token');
-    localStorage.removeItem('lime.app.user');
+    store.del('lime.app.token');
+    store.del('lime.app.user');
     showLogin();
   }
 
@@ -168,8 +179,8 @@
       const data = await res.json();
       state.token = data.AccessToken;
       state.user = data.User;
-      localStorage.setItem('lime.app.token', state.token);
-      localStorage.setItem('lime.app.user', JSON.stringify(state.user));
+      store.set('lime.app.token', state.token);
+      store.set('lime.app.user', JSON.stringify(state.user));
       $('#lpass').value = '';
       await enterApp();
     } catch (e) {
@@ -184,7 +195,7 @@
     hideBoot();
     syncTopbarHeight();
     state.user = await api('/Users/Me');
-    localStorage.setItem('lime.app.user', JSON.stringify(state.user));
+    store.set('lime.app.user', JSON.stringify(state.user));
     $('#userName').textContent = state.user.Name;
     await loadViews();
     if (!location.hash) location.hash = '#/';
@@ -548,7 +559,7 @@
 
     // 服务端已经只返回带背景图的条目；这里再过滤一次，防止旧响应或
     // 客户端缓存里混进只有竖版海报的条目。
-    const heroItems = (hero.Items || []).filter((i) => i.BackdropImageTags?.length);
+    const heroItems = (hero.Items || []).filter((i) => i.BackdropImageTags && i.BackdropImageTags.length);
     const h = pickHero(heroItems);
 
     let html = '';
@@ -1188,7 +1199,7 @@
     const similarItems = (await similarPromise).Items || [];
 
     const sources = it.MediaSources || [];
-    const curPlayer = localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
+    const curPlayer = store.get('lime.localPlayer.v2') || 'potplayer';
     const sourceHTML = sources.length ? `<section class="detail-section">
       <h2>片源</h2>
       <div class="source-toolbar">
@@ -1293,7 +1304,7 @@
 
     const playerSel = $('#localPlayer');
     if (playerSel) {
-      playerSel.onchange = () => localStorage.setItem('lime.localPlayer.v2', playerSel.value);
+      playerSel.onchange = () => store.set('lime.localPlayer.v2', playerSel.value);
     }
     view.querySelectorAll('[data-copy]').forEach((b) => {
       b.onclick = () => copyText(b.dataset.copy);
@@ -1523,7 +1534,7 @@
 
   // 唤起系统播放器。默认 PotPlayer，选择记在这台设备。
   async function playLocal(itemId, sourceId) {
-    const player = localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
+    const player = store.get('lime.localPlayer.v2') || 'potplayer';
     let path = `/web/api/play-target?itemId=${encodeURIComponent(itemId)}` +
       `&player=${encodeURIComponent(player)}`;
     if (sourceId) path += `&sourceId=${encodeURIComponent(sourceId)}`;
@@ -1533,7 +1544,7 @@
   }
 
   async function playPlaylist(itemId, sourceId) {
-    const player = localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
+    const player = store.get('lime.localPlayer.v2') || 'potplayer';
     const r = await api(`/web/api/play-target?itemId=${encodeURIComponent(itemId)}` +
       `&sourceId=${encodeURIComponent(sourceId)}&player=${encodeURIComponent(player)}`);
     location.href = r.M3uUrl;
@@ -1556,7 +1567,7 @@
   }
 
   function savedPlaybackRate() {
-    const rate = parseFloat(localStorage.getItem('lime.rate') || '1');
+    const rate = parseFloat(store.get('lime.rate') || '1');
     return [0.75, 1, 1.25, 1.5, 2].includes(rate) ? rate : 1;
   }
 
@@ -1818,7 +1829,7 @@
   $('#playerRate').addEventListener('change', (e) => {
     const rate = parseFloat(e.target.value) || 1;
     $('#video').playbackRate = rate;
-    localStorage.setItem('lime.rate', String(rate));
+    store.set('lime.rate', String(rate));
   });
   window.addEventListener('keydown', (e) => {
     if ($('#player').classList.contains('hidden')) return;

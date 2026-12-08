@@ -6,9 +6,21 @@
   let taskPollTimer = null;
   const boot = $('#boot');
   const hideBoot = () => { if (boot) boot.remove(); };
+
+  // 部分 WebView 关闭了 DOM Storage，直接访问 localStorage 会抛异常，
+  // 整份脚本会停在初始化阶段，页面永远卡在启动图。这里统一兜底。
+  const store = {
+    get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+  function readStoredUser() {
+    try { return JSON.parse(store.get('lime.user') || 'null'); } catch (e) { return null; }
+  }
+
   const state = {
-    token: localStorage.getItem('lime.token') || '',
-    user: JSON.parse(localStorage.getItem('lime.user') || 'null'),
+    token: store.get('lime.token') || '',
+    user: readStoredUser(),
     stats: null,
     statsAt: 0,
     systemTab: 'basic',
@@ -34,20 +46,20 @@
 
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem('lime.theme', theme);
+    store.set('lime.theme', theme);
     const btn = $('#themeBtn');
     if (btn) btn.innerHTML = theme === 'light' ? ICON_MOON : ICON_SUN;
   }
 
   function initTheme() {
-    const saved = localStorage.getItem('lime.theme');
+    const saved = store.get('lime.theme');
     const light = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
     applyTheme(saved || (light ? 'light' : 'dark'));
   }
   initTheme();
 
   // ---------- 工具 ----------
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+  const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 
@@ -198,8 +210,8 @@
     }
     state.token = '';
     state.user = null;
-    localStorage.removeItem('lime.token');
-    localStorage.removeItem('lime.user');
+    store.del('lime.token');
+    store.del('lime.user');
     showLogin();
   }
 
@@ -230,8 +242,8 @@
       const data = await res.json();
       state.token = data.AccessToken;
       state.user = data.User;
-      localStorage.setItem('lime.token', state.token);
-      localStorage.setItem('lime.user', JSON.stringify(state.user));
+      store.set('lime.token', state.token);
+      store.set('lime.user', JSON.stringify(state.user));
       $('#lpass').value = '';
       card.classList.remove('authing');
       card.classList.add('leaving');
@@ -265,7 +277,7 @@
     $('#app').classList.remove('hidden');
     hideBoot();
     state.user = me;
-    localStorage.setItem('lime.user', JSON.stringify(me));
+    store.set('lime.user', JSON.stringify(me));
     $('#userName').textContent = me.Name;
     applyRoleUI();
     await ensureStats();
@@ -418,7 +430,7 @@
     }
     let alerts = [];
     try {
-      alerts = JSON.parse(($('#alertBtn') || {}).dataset?.alerts || '[]');
+      alerts = JSON.parse((($('#alertBtn') || {}).dataset || {}).alerts || '[]');
     } catch {
       alerts = [];
     }
@@ -1269,7 +1281,7 @@
     $('#crumb').textContent = it.Name;
     const ud = it.UserData || {};
     const sources = it.MediaSources || [];
-    const curPlayer = localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
+    const curPlayer = store.get('lime.localPlayer.v2') || 'potplayer';
 
     let children = '';
     if (it.Type === 'Series') {
@@ -1453,8 +1465,8 @@
   // 唤起本地播放器。直接跳协议，不碰剪贴板；协议没注册时用「播放列表」回退。
   async function playWithLocalPlayer(itemId, sourceId) {
     const sel = $('#localPlayer');
-    const player = (sel && sel.value) || localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
-    localStorage.setItem('lime.localPlayer.v2', player);
+    const player = (sel && sel.value) || store.get('lime.localPlayer.v2') || 'potplayer';
+    store.set('lime.localPlayer.v2', player);
     let target = `/web/api/play-target?itemId=${encodeURIComponent(itemId)}` +
       `&player=${encodeURIComponent(player)}`;
     if (sourceId) target += `&sourceId=${encodeURIComponent(sourceId)}`;
@@ -1465,8 +1477,8 @@
 
   async function downloadPlaylist(itemId, sourceId) {
     const sel = $('#localPlayer');
-    const player = (sel && sel.value) || localStorage.getItem('lime.localPlayer.v2') || 'potplayer';
-    localStorage.setItem('lime.localPlayer.v2', player);
+    const player = (sel && sel.value) || store.get('lime.localPlayer.v2') || 'potplayer';
+    store.set('lime.localPlayer.v2', player);
     const r = await api(`/web/api/play-target?itemId=${encodeURIComponent(itemId)}` +
       `&sourceId=${encodeURIComponent(sourceId)}&player=${encodeURIComponent(player)}`);
     window.location.href = r.M3uUrl;
@@ -3099,7 +3111,7 @@
         break;
       }
       case 'segment-search': {
-        const q = ($('#segmentSearch')?.value || '').trim();
+        const q = (($('#segmentSearch') || {}).value || '').trim();
         const box = $('#segmentSearchResults');
         if (!q) { toast('先输入剧名关键词'); break; }
         if (box) box.textContent = '搜索中…';
