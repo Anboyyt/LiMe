@@ -273,8 +273,13 @@ input:focus {
 
 /* ---------- 顶栏 ---------- */
 .topbar {
-  position: sticky;
+  /* 必须是 fixed，不能用 sticky：Chrome 在页面滚动后，对 sticky 顶栏内
+     输入框打字会触发「把光标滚进视口」，每按一个键页面就往上跳一截
+     （搜索框里空格/删除键向上爬的根因）。fixed 不参与文档流，没这个问题。 */
+  position: fixed;
   top: 0;
+  left: 0;
+  right: 0;
   z-index: 40;
   display: flex;
   align-items: center;
@@ -312,6 +317,11 @@ input:focus {
 /* 首页 hero 全宽垫到顶栏下面 */
 .app.home-hero .hero-stage { margin-top: calc(-1 * var(--topbar-h, 66px)); }
 #view { display: flow-root; }
+/* 顶栏 fixed 后不再占文档流：非首页补回 66px，首页 hero 仍从最顶部铺满。
+   手机端顶栏是 static（见 ≤720 断点），不需要补。 */
+@media (min-width: 721px) {
+  .app:not(.home-hero) #view { padding-top: 66px; }
+}
 
 .brand { display: flex; align-items: baseline; gap: 12px; flex: 0 0 auto; }
 .brand img { display: none; }
