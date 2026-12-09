@@ -95,8 +95,8 @@ func TestCreateUserPermissions(t *testing.T) {
 		t.Fatalf("created = %+v", created)
 	}
 
-	// 重名
-	if rr := f.do(http.MethodPost, "/Users/New", map[string]string{"Name": "alice"}, f.adminTok); rr.Code != http.StatusConflict {
+	// 重名（带合法密码，确保先命中唯一约束而不是空密码校验）
+	if rr := f.do(http.MethodPost, "/Users/New", map[string]string{"Name": "alice", "Password": "alice-pw"}, f.adminTok); rr.Code != http.StatusConflict {
 		t.Fatalf("duplicate create = %d, want 409", rr.Code)
 	}
 }

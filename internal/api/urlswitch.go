@@ -292,6 +292,22 @@ func isPrivateIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
+// isIPv4LAN 只认 IPv4 私有网段（含回环）。IPv6 一律 false：
+// 无密码账号按产品约定只允许 IPv4 局域网使用。
+func isIPv4LAN(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	return v4.IsLoopback() || v4.IsPrivate()
+}
+
+// passwordlessSourceAllowed 判断请求是否来自允许无密码登录的 IPv4 局域网。
+// 走 accessClientIP 的信任边界，反代还原后的公网 IP 会被拒绝。
+func passwordlessSourceAllowed(r *http.Request) bool {
+	return isIPv4LAN(accessClientIP(r))
+}
+
 // isPrivateHost 判断请求 Host 是否是局域网地址。
 // 裸主机名（如 nas）也按局域网处理，公网域名按公网处理。
 func isPrivateHost(host string) bool {

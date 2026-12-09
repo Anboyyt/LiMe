@@ -49,6 +49,25 @@
     if (el && d && d.productVersion) el.textContent = ' ' + d.productVersion;
   }).catch(() => {});
 
+  // 初始管理员仍是默认密码时提示改密；改过密码后接口不再返回该标记。
+  function loadBootstrapHint() {
+    fetch('/System/Info/Public').then((r) => r.json()).then((d) => {
+      if (!d || !d.BootstrapDefaultAdmin) return;
+      const text = `首次登录默认账号 ${d.BootstrapAdminName || 'Lime'} / change-me，登录后请立即修改`;
+      const hint = $('#loginHint');
+      if (hint) {
+        hint.textContent = text;
+        hint.classList.remove('hidden');
+      }
+      const banner = $('#bootstrapBanner');
+      if (banner) {
+        banner.textContent = text;
+        banner.classList.remove('hidden');
+      }
+    }).catch(() => {});
+  }
+  loadBootstrapHint();
+
   // ---------- 主题 ----------
   // 图标用内联 SVG，避免部分安卓机型缺少 ☀/☾ 字体字形显示成方块。
   const ICON_SUN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';

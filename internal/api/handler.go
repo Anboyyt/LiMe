@@ -323,6 +323,10 @@ func (h *Handler) userDto(u *store.User) *dto.UserDto {
 	policy.IsDisabled = u.IsDisabled
 	policy.EnableContentDownloading = u.AllowDownload && h.downloadEnabled()
 	policy.EnableMediaPlayback = u.AllowPlayback
+	if u.Passwordless {
+		// 无密码账号只允许 IPv4 局域网，语义上等同于关闭远程访问。
+		policy.EnableRemoteAccess = false
+	}
 	if u.MaxParentalRating > 0 {
 		v := u.MaxParentalRating
 		policy.MaxParentalRating = &v

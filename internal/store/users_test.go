@@ -230,3 +230,42 @@ func TestAPITokens(t *testing.T) {
 		t.Fatal("api key should be deleted")
 	}
 }
+
+func TestPasswordlessPersistenceAndBootstrapHint(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.EnsureAdmin("Lime", DefaultAdminPassword); err != nil {
+		t.Fatal(err)
+	}
+	name, ok := db.BootstrapDefaultAdmin()
+	if !ok || name != "Lime" {
+		t.Fatalf("bootstrap hint = %q, %v", name, ok)
+	}
+
+	admin, err := db.GetUserByName("Lime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := HashPassword("new-pass")
+	if err := db.UpdatePassword(admin.ID, hash); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := db.BootstrapDefaultAdmin(); ok {
+		t.Fatalf("bootstrap hint still present for %q", name)
+	}
+
+	u, err := db.CreateUser("tv", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetPasswordless(u.ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetUserByID(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Passwordless || got.PasswordHash != "" {
+		t.Fatalf("passwordless user = %+v", got)
+	}
+}

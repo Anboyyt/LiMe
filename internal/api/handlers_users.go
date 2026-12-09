@@ -260,7 +260,15 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := h.db.UpdatePassword(target.ID, hash); err != nil {
+	// 给无密码账号重置密码时，一并关闭无密码模式，避免出现
+	// “哈希存在但 passwordless=1” 的不一致状态。
+	var saveErr error
+	if target.Passwordless {
+		saveErr = h.db.SetPasswordless(target.ID, false, hash)
+	} else {
+		saveErr = h.db.UpdatePassword(target.ID, hash)
+	}
+	if saveErr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -272,11 +280,73 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// validatePassword 只做最基本的强度检查：允许空密码（沿用旧习惯），
-// 非空时至少 4 位且不能等于用户名。
+type passwordlessRequest struct {
+	Enabled  *bool  `json:"Enabled"`
+	Password string `json:"Password"`
+}
+
+// setUserPasswordless 处理 POST /web/api/users/{id}/passwordless。
+// 开启后账号不再需要密码，但只允许 IPv4 局域网登录；
+// 关闭时必须同时设置新密码，否则账号无法再登录。
+func (h *Handler) setUserPasswordless(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+
+	target, err := h.db.GetUserByID(r.PathValue("userId"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if target.IsAdmin {
+		writeError(w, http.StatusBadRequest, "管理员账号必须使用密码")
+		return
+	}
+
+	var req passwordlessRequest
+	if err := decodeOptionalJSON(r, &req); err != nil || req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+
+	if *req.Enabled {
+		if err := h.db.SetPasswordless(target.ID, true, ""); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if err := h.db.DeleteTokensForUser(target.ID); err != nil {
+			h.log.Warn("revoke tokens after enabling passwordless", "user", target.Name, "err", err)
+		}
+		h.log.Info("passwordless enabled", "user", target.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"Passwordless": true})
+		return
+	}
+
+	if msg := validatePassword(target.Name, req.Password); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	hash, err := store.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.db.SetPasswordless(target.ID, false, hash); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.db.DeleteTokensForUser(target.ID); err != nil {
+		h.log.Warn("revoke tokens after disabling passwordless", "user", target.Name, "err", err)
+	}
+	h.log.Info("passwordless disabled", "user", target.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"Passwordless": false})
+}
+
+// validatePassword 只做最基本的强度检查：密码不能为空，
+// 至少 4 位且不能等于用户名。无密码账号走单独的 passwordless 开关。
 func validatePassword(name, pw string) string {
 	if pw == "" {
-		return ""
+		return "密码不能为空"
 	}
 	if utf8.RuneCountInString(pw) < 4 {
 		return "密码至少 4 位"
@@ -333,6 +403,10 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.IsAdministrator != nil {
+		if *req.IsAdministrator && target.Passwordless {
+			writeError(w, http.StatusBadRequest, "无密码账号不能设为管理员")
+			return
+		}
 		if err := h.db.SetUserAdmin(target.ID, *req.IsAdministrator); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return

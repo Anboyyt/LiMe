@@ -16,7 +16,7 @@
     })();
   </script>
   <link rel="icon" href="/Branding/brand-icon.png">
-  <link rel="stylesheet" href="style.css?v=134">
+  <link rel="stylesheet" href="style.css?v=135">
 </head>
 <body>
   <div id="boot" class="boot"><div class="boot-spinner"></div><span>LiMe</span></div>
@@ -27,6 +27,7 @@
       <div class="logo"><img class="wordmark" src="/Branding/brand-wordmark.png" alt="LiMe"></div>
       <p class="tagline">媒体服务器 · 运维面板</p>
       <p class="login-tip">管理员账号登录后可管理媒体库、用户和播放设置；日常观看请用 Jellyfin / Emby 客户端。</p>
+      <p id="loginHint" class="login-hint hidden"></p>
       <input id="luser" placeholder="用户名" autocomplete="username" required>
       <input id="lpass" type="password" placeholder="密码" autocomplete="current-password" required>
       <button class="primary" id="loginBtn" type="submit">登录</button>
@@ -71,6 +72,7 @@
         </button>
         <button id="logout" class="ghost">退出</button>
       </header>
+      <div id="bootstrapBanner" class="bootstrap-banner hidden"></div>
       <section id="view"></section>
     </main>
   </div>
@@ -142,6 +144,6 @@
         '<br><a href="" style="color:#6f7c46">重试</a></div>';
     }, 8000);
   </script>
-  <script src="app.js?v=137"></script>
+  <script src="app.js?v=138"></script>
 </body>
 </html>

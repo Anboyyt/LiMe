@@ -19,7 +19,7 @@ func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) publicSystemInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, dto.PublicSystemInfo{
+	info := dto.PublicSystemInfo{
 		LocalAddress:           h.requestBaseURL(r),
 		ServerName:             h.cfg.ServerName,
 		Version:                h.cfg.Version,
@@ -27,7 +27,18 @@ func (h *Handler) publicSystemInfo(w http.ResponseWriter, r *http.Request) {
 		OperatingSystem:        "",
 		Id:                     h.serverID,
 		StartupWizardCompleted: true,
-	})
+	}
+	h.fillBootstrapHint(&info)
+	writeJSON(w, http.StatusOK, info)
+}
+
+// fillBootstrapHint 只给“仍在用默认密码的初始管理员”打提示标记。
+// 改过密码或没有标记的已有部署不会出现任何提示。
+func (h *Handler) fillBootstrapHint(info *dto.PublicSystemInfo) {
+	if name, ok := h.db.BootstrapDefaultAdmin(); ok {
+		info.BootstrapDefaultAdmin = true
+		info.BootstrapAdminName = name
+	}
 }
 
 func (h *Handler) systemInfo(w http.ResponseWriter, r *http.Request) {
@@ -35,16 +46,18 @@ func (h *Handler) systemInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	public := dto.PublicSystemInfo{
+		LocalAddress:           h.requestBaseURL(r),
+		ServerName:             h.cfg.ServerName,
+		Version:                h.cfg.Version,
+		ProductName:            productName(r),
+		OperatingSystem:        "",
+		Id:                     h.serverID,
+		StartupWizardCompleted: true,
+	}
+	h.fillBootstrapHint(&public)
 	writeJSON(w, http.StatusOK, dto.SystemInfo{
-		PublicSystemInfo: dto.PublicSystemInfo{
-			LocalAddress:           h.requestBaseURL(r),
-			ServerName:             h.cfg.ServerName,
-			Version:                h.cfg.Version,
-			ProductName:            productName(r),
-			OperatingSystem:        "",
-			Id:                     h.serverID,
-			StartupWizardCompleted: true,
-		},
+		PublicSystemInfo:           public,
 		OperatingSystemDisplayName: "",
 		HasPendingRestart:          false,
 		IsShuttingDown:             false,

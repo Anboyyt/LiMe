@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.9.46** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.17.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -116,12 +116,16 @@ services:
       - "886:886"
     environment:
       TZ: Asia/Shanghai
-      LIME_ADMIN_USER: "admin"
+      LIME_ADMIN_USER: "Lime"
       LIME_ADMIN_PASSWORD: "change-me"
     volumes:
       - ./data:/data
       - /path/to/your/strm:/strm:ro    # ← 你的 PanSave STRM 目录
 ```
+
+> **首次登录**：账号 `Lime`，密码 `change-me`。这个密码是公开的默认值，
+> 登录后请立即在 `/web/` 面板里修改；仍在用默认密码时，首页和面板都会提示。
+> 默认账号只在数据库还没有用户时创建，升级已有部署不会改动现有账号。
 
 媒体目录挂到容器内 `/strm` 即可，LiMe 会按 `/strm` 下的一级子目录
 （电影 / 剧集 / 动漫 …）自动建库并推断类型，不需要写
@@ -154,7 +158,7 @@ docker run -d --name lime \
   -p 886:886 \
   -v /path/to/data:/data \
   -v /path/to/strm:/strm:ro \
-  -e LIME_ADMIN_USER=admin \
+  -e LIME_ADMIN_USER=Lime \
   -e LIME_ADMIN_PASSWORD=change-me \
   lixxh/lime:latest
 ```
@@ -396,6 +400,18 @@ healthcheck:
 > 「复制直链」拿到的 302 地址交给 VLC / PotPlayer / 官方客户端用。
 > 页面上的「浏览器播放」只对 mp4/webm 这类容器有意义。
 
+### 无密码登录（可选，仅 IPv4 局域网）
+
+面板 → 用户 → 详情 → 权限里可以给单个**非管理员**账号开启「允许无密码登录」：
+
+- 默认关闭，不开启的账号仍然必须密码登录
+- 开启后该账号无需密码即可登录，但**只允许 IPv4 私有网段**：
+  `10/8`、`172.16/12`、`192.168/16`、`127/8`
+- 公网、所有 IPv6 来源一律拒绝；该账号的 token 也只能在上述 IPv4 内网使用
+- 管理员账号不能开启；无密码账号也不能提升为管理员
+- 关闭时必须设置新密码，旧登录立即失效
+- `/` 媒体界面密码框可以直接留空；`/web/` 运维面板仍只允许管理员
+
 ## 访问控制
 
 运维面板 `/web/` → 用户页顶部的「访问控制」，可以按国家、省份或 IP 限制谁能访问：
@@ -556,8 +572,8 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 | 变量 | 说明 | 默认 |
 |---|---|---|
 | `LIME_SERVER_NAME` | 客户端里显示的服务器名 | `LiMe` |
-| `LIME_ADMIN_USER` | 初始管理员用户名 | `admin` |
-| `LIME_ADMIN_PASSWORD` | 初始管理员密码（仅首次生效） | `password` |
+| `LIME_ADMIN_USER` | 初始管理员用户名 | `Lime` |
+| `LIME_ADMIN_PASSWORD` | 初始管理员密码（仅首次生效） | `change-me` |
 | `LIME_HTTP_ADDR` | 监听地址 | `:886` |
 | `LIME_DATA_DIR` | 数据目录（SQLite、缓存） | `./data` |
 | `LIME_BACKUP_DIR` | 数据库每日快照输出目录，留空写数据目录；可指到独立挂载点 | 空 |
@@ -1240,7 +1256,7 @@ LIME_DATA_DIR=./data LIME_HTTP_ADDR=:886 ./lime
 curl -s -X POST http://127.0.0.1:886/Users/AuthenticateByName \
   -H 'Content-Type: application/json' \
   -H 'Authorization: MediaBrowser Client="Test", Device="PC", DeviceId="dev1", Version="1.0"' \
-  -d '{"Username":"admin","Pw":"password"}'
+  -d '{"Username":"Lime","Pw":"change-me"}'
 ```
 
 ## 目录结构

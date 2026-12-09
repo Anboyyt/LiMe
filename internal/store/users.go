@@ -20,6 +20,7 @@ type User struct {
 	ID                string
 	Name              string
 	PasswordHash      string
+	Passwordless      bool // 仅 IPv4 局域网可无密码登录
 	IsAdmin           bool
 	IsDisabled        bool
 	MaxParentalRating int // 0 = 不限制
@@ -36,7 +37,7 @@ type User struct {
 func (u *User) PlayWindow() PlayWindow { return ParsePlayWindow(u.PlayWindowRaw) }
 
 // userColumns 保持所有查询列顺序一致，scanUser 依赖它。
-const userColumns = `id, name, password_hash, is_admin, is_disabled, max_parental_rating,
+const userColumns = `id, name, password_hash, passwordless, is_admin, is_disabled, max_parental_rating,
 	max_active_sessions, allow_download, allow_playback, play_window, created_at, last_login_at`
 
 // ---------- 口令哈希（argon2id） ----------
@@ -142,22 +143,24 @@ func (d *DB) scanUser(row interface {
 	Scan(dest ...any) error
 }) (*User, error) {
 	var (
-		u           User
-		createdAt   int64
-		lastLoginAt sql.NullInt64
-		isAdmin     int
-		isDisabled  int
-		maxRating   int
-		allowDL     int
-		allowPlay   int
+		u            User
+		createdAt    int64
+		lastLoginAt  sql.NullInt64
+		passwordless int
+		isAdmin      int
+		isDisabled   int
+		maxRating    int
+		allowDL      int
+		allowPlay    int
 	)
-	if err := row.Scan(&u.ID, &u.Name, &u.PasswordHash, &isAdmin, &isDisabled, &maxRating,
+	if err := row.Scan(&u.ID, &u.Name, &u.PasswordHash, &passwordless, &isAdmin, &isDisabled, &maxRating,
 		&u.MaxActiveSessions, &allowDL, &allowPlay, &u.PlayWindowRaw, &createdAt, &lastLoginAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
+	u.Passwordless = passwordless != 0
 	u.IsAdmin = isAdmin != 0
 	u.IsDisabled = isDisabled != 0
 	u.MaxParentalRating = maxRating
@@ -175,7 +178,15 @@ func (d *DB) TouchLogin(userID string) {
 	_, _ = d.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, time.Now().Unix(), userID)
 }
 
+// 初始管理员的默认密码。仍使用它时，面板会一直提示改密。
+const (
+	DefaultAdminPassword        = "change-me"
+	BootstrapAdminIDKey         = "bootstrap_admin_id"
+	BootstrapDefaultPasswordKey = "bootstrap_default_password"
+)
+
 // EnsureAdmin 在用户表为空时创建初始管理员。
+// 同时记下初始管理员 ID，以及密码是否仍是公开的默认值（用于首页/面板提示）。
 func (d *DB) EnsureAdmin(name, password string) error {
 	var count int
 	if err := d.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
@@ -189,11 +200,39 @@ func (d *DB) EnsureAdmin(name, password string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.CreateUser(name, hash, true); err != nil {
+	user, err := d.CreateUser(name, hash, true)
+	if err != nil {
+		return err
+	}
+	if err := d.SetSetting(BootstrapAdminIDKey, user.ID); err != nil {
+		return err
+	}
+	defaultPassword := "0"
+	if password == DefaultAdminPassword {
+		defaultPassword = "1"
+	}
+	if err := d.SetSetting(BootstrapDefaultPasswordKey, defaultPassword); err != nil {
 		return err
 	}
 	slog.Info("created initial admin user", "name", name)
 	return nil
+}
+
+// BootstrapDefaultAdmin 返回仍在使用默认密码的初始管理员；不再需要提示时返回空。
+func (d *DB) BootstrapDefaultAdmin() (name string, ok bool) {
+	id, err := d.GetSetting(BootstrapAdminIDKey)
+	if err != nil || id == "" {
+		return "", false
+	}
+	v, err := d.GetSetting(BootstrapDefaultPasswordKey)
+	if err != nil || v != "1" {
+		return "", false
+	}
+	u, err := d.GetUserByID(id)
+	if err != nil || u.IsDisabled {
+		return "", false
+	}
+	return u.Name, true
 }
 
 func (d *DB) UpdateUserName(userID, name string) error {
@@ -202,7 +241,29 @@ func (d *DB) UpdateUserName(userID, name string) error {
 }
 
 func (d *DB) UpdatePassword(userID, passwordHash string) error {
-	_, err := d.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	if _, err := d.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID); err != nil {
+		return err
+	}
+	// 初始管理员改过密码后，首页/面板的默认密码提示不再显示。
+	if id, err := d.GetSetting(BootstrapAdminIDKey); err == nil && id == userID {
+		_ = d.SetSetting(BootstrapDefaultPasswordKey, "0")
+	}
+	return nil
+}
+
+// SetPasswordless 开启/关闭无密码登录。
+// 开启时清空密码哈希；关闭时必须同时提供新密码哈希。
+func (d *DB) SetPasswordless(userID string, on bool, passwordHash string) error {
+	if on {
+		_, err := d.Exec(
+			`UPDATE users SET password_hash = '', passwordless = 1 WHERE id = ?`, userID)
+		return err
+	}
+	if passwordHash == "" {
+		return errors.New("password required")
+	}
+	_, err := d.Exec(
+		`UPDATE users SET password_hash = ?, passwordless = 0 WHERE id = ?`, passwordHash, userID)
 	return err
 }
 
@@ -265,6 +326,7 @@ func (d *DB) CountAdmins() (int, error) {
 type UserSummary struct {
 	ID                string
 	Name              string
+	Passwordless      bool
 	IsAdmin           bool
 	IsDisabled        bool
 	MaxParentalRating int
@@ -278,7 +340,7 @@ type UserSummary struct {
 
 func (d *DB) UserSummaries() ([]*UserSummary, error) {
 	rows, err := d.Query(
-		`SELECT u.id, u.name, u.is_admin, u.is_disabled, u.max_parental_rating,
+		`SELECT u.id, u.name, u.passwordless, u.is_admin, u.is_disabled, u.max_parental_rating,
 		        u.max_active_sessions, u.allow_download, u.allow_playback, u.play_window,
 		        u.last_login_at,
 		        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id)
@@ -293,17 +355,19 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 	out := make([]*UserSummary, 0, 4)
 	for rows.Next() {
 		var (
-			v         UserSummary
-			admin     int
-			disabled  int
-			allowDL   int
-			allowPlay int
-			last      sql.NullInt64
+			v            UserSummary
+			passwordless int
+			admin        int
+			disabled     int
+			allowDL      int
+			allowPlay    int
+			last         sql.NullInt64
 		)
-		if err := rows.Scan(&v.ID, &v.Name, &admin, &disabled, &v.MaxParentalRating,
+		if err := rows.Scan(&v.ID, &v.Name, &passwordless, &admin, &disabled, &v.MaxParentalRating,
 			&v.MaxActiveSessions, &allowDL, &allowPlay, &v.PlayWindowRaw, &last, &v.DeviceCount); err != nil {
 			return nil, err
 		}
+		v.Passwordless = passwordless != 0
 		v.IsAdmin = admin != 0
 		v.IsDisabled = disabled != 0
 		v.AllowDownload = allowDL != 0

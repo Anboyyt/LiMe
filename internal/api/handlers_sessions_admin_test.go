@@ -92,7 +92,7 @@ func TestCreateUserPasswordPolicy(t *testing.T) {
 		{"u1", "abc", http.StatusBadRequest},       // 太短
 		{"u2", "u2", http.StatusBadRequest},        // 和用户名相同
 		{"u3", "abcd", http.StatusOK},              // 合法
-		{"u4", "", http.StatusOK},                  // 允许空密码（旧行为）
+		{"u4", "", http.StatusBadRequest},          // 空密码不再允许，改用无密码开关
 	}
 	for _, c := range cases {
 		rr := f.do(http.MethodPost, "/Users/New",

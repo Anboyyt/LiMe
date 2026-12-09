@@ -26,6 +26,7 @@ func (h *Handler) webUsers(w http.ResponseWriter, r *http.Request) {
 	type userDto struct {
 		Id                string  `json:"Id"`
 		Name              string  `json:"Name"`
+		Passwordless      bool    `json:"Passwordless"`
 		IsAdmin           bool    `json:"IsAdmin"`
 		IsDisabled        bool    `json:"IsDisabled"`
 		MaxParentalRating int     `json:"MaxParentalRating"`
@@ -41,6 +42,7 @@ func (h *Handler) webUsers(w http.ResponseWriter, r *http.Request) {
 		d := userDto{
 			Id:                u.ID,
 			Name:              u.Name,
+			Passwordless:      u.Passwordless,
 			IsAdmin:           u.IsAdmin,
 			IsDisabled:        u.IsDisabled,
 			MaxParentalRating: u.MaxParentalRating,

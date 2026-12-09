@@ -130,6 +130,12 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (*store.Us
 		writeError(w, http.StatusUnauthorized, "Unauthorized")
 		return nil, false
 	}
+	// 无密码账号的 token 也只允许在 IPv4 局域网内使用，
+	// 防止局域网登录后把 token 带到公网。
+	if u.Passwordless && !passwordlessSourceAllowed(r) {
+		writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return nil, false
+	}
 	return u, true
 }
 

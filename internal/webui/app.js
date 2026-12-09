@@ -1659,6 +1659,7 @@
         <td>
           <button class="link-btn user-name-btn" data-action="user-detail" data-id="${esc(u.Id)}">${esc(u.Name)}</button>
           ${self ? ' <span class="badge">当前</span>' : ''}
+          ${u.Passwordless ? ' <span class="badge warn">无密码 · 仅 IPv4 内网</span>' : ''}
           <div class="muted mini user-id-line">${esc(u.Id.slice(0, 8))}…
             <button class="link-btn" data-action="copy-user-id" data-id="${esc(u.Id)}">复制 ID</button>
           </div>
@@ -1689,10 +1690,10 @@
         <h3>新建用户</h3>
         <div class="row">
           <input id="newUserName" placeholder="用户名" style="max-width:180px">
-          <input id="newUserPass" type="password" placeholder="密码（可留空）" style="max-width:220px">
+          <input id="newUserPass" type="password" placeholder="密码（必填）" required style="max-width:220px">
           <button data-action="create-user">创建</button>
         </div>
-        <p class="muted" style="margin-bottom:0">普通用户可以浏览和播放，不能改配置、管理用户或生成 API Key。密码留空会创建无密码账号，公网访问时不建议。</p>
+        <p class="muted" style="margin-bottom:0">普通用户可以浏览和播放，不能改配置、管理用户或生成 API Key。创建后如需无密码登录，在用户详情「权限」里开启（仅 IPv4 局域网可用）。</p>
       </div>` : `
       <div class="panel"><p class="muted" style="margin:0">普通用户只能修改自己的密码和用户名。</p></div>`;
 
@@ -3496,6 +3497,7 @@
         const name = ($('#newUserName').value || '').trim();
         const pw = $('#newUserPass').value || '';
         if (!name) throw new Error('用户名不能为空');
+        if (!pw) throw new Error('密码不能为空；如需无密码请先建号再在详情里开启');
         await api('/Users/New', { method: 'POST', body: JSON.stringify({ Name: name, Password: pw }) });
         toast('用户已创建');
         await route();
@@ -3516,6 +3518,32 @@
       case 'reset-pw':
         openPwModal(el.dataset.id, el.dataset.name, el.dataset.id === state.user.Id);
         break;
+      case 'save-passwordless': {
+        if (!userDetail) break;
+        const u = cachedUser(userDetail.id);
+        if (!u) throw new Error('用户信息已过期，请刷新页面');
+        const want = $('#ctlPasswordless').checked;
+        if (want === !!u.Passwordless) {
+          toast('登录方式没有变化');
+          break;
+        }
+        if (want) {
+          if (!confirm(`开启后「${u.Name}」无需密码即可登录，但只允许 IPv4 局域网来源。\n\n确认开启？`)) {
+            $('#ctlPasswordless').checked = false;
+            break;
+          }
+          await api(`/web/api/users/${encodeURIComponent(u.Id)}/passwordless`, {
+            method: 'POST',
+            body: JSON.stringify({ Enabled: true }),
+          });
+          closeUserDetail();
+          toast('已开启无密码登录（仅 IPv4 局域网）');
+          await route();
+        } else {
+          openPwModal(u.Id, u.Name, false, 'passwordless-off');
+        }
+        break;
+      }
       case 'user-detail':
         await openUserDetail(el.dataset.id);
         break;
@@ -3916,6 +3944,17 @@
         <button type="button" data-action="save-user-policy" class="primary">保存权限</button>
       </div>
 
+      ${u.IsAdmin ? '' : `
+      <div class="ctl-sep">无密码登录</div>
+      <label class="ctl-row">
+        <input id="ctlPasswordless" type="checkbox" ${u.Passwordless ? 'checked' : ''}>
+        <span>允许无密码登录（仅 IPv4 局域网）</span>
+      </label>
+      <p class="muted" style="margin:-4px 0 8px">开启后该账号无需密码即可登录，但只允许 10/8、172.16/12、192.168/16、127/8 的 IPv4 来源；公网和 IPv6 一律拒绝。关闭时必须设置新密码。</p>
+      <div class="modal-actions">
+        <button type="button" data-action="save-passwordless" class="primary">保存登录方式</button>
+      </div>`}
+
       <div class="ctl-sep">账号操作</div>
       <div class="row user-account-actions">
         <button type="button" data-action="rename-user" data-id="${esc(u.Id)}" data-name="${esc(u.Name)}">改名</button>
@@ -4073,9 +4112,11 @@
   // ---------- 密码弹窗 ----------
   let pwTarget = null;
 
-  function openPwModal(id, name, self) {
-    pwTarget = { id, name, self };
-    $('#pwTitle').textContent = self ? '修改我的密码' : `重置「${name}」的密码`;
+  function openPwModal(id, name, self, mode = 'password') {
+    pwTarget = { id, name, self, mode };
+    $('#pwTitle').textContent = mode === 'passwordless-off'
+      ? `关闭「${name}」的无密码登录并设置新密码`
+      : (self ? '修改我的密码' : `重置「${name}」的密码`);
     $('#pwCurrent').classList.toggle('hidden', !self);
     $('#pwCurrent').value = '';
     $('#pwNew').value = '';
@@ -4104,8 +4145,24 @@
       err.classList.remove('hidden');
       return;
     }
+    if (next === '') {
+      err.textContent = '新密码不能为空';
+      err.classList.remove('hidden');
+      return;
+    }
 
     try {
+      if (pwTarget.mode === 'passwordless-off') {
+        await api(`/web/api/users/${encodeURIComponent(pwTarget.id)}/passwordless`, {
+          method: 'POST',
+          body: JSON.stringify({ Enabled: false, Password: next }),
+        });
+        closePwModal();
+        closeUserDetail();
+        toast('已关闭无密码登录并设置新密码');
+        await route();
+        return;
+      }
       const body = pwTarget.self
         ? { CurrentPw: current, NewPw: next }
         : { NewPw: next, ResetPassword: true };
@@ -4287,6 +4344,25 @@
     if (!term) return;
     location.hash = '#/search/' + encodeURIComponent(term);
   });
+
+  // 初始管理员仍是默认密码时提示改密；改过密码后接口不再返回该标记。
+  function loadBootstrapHint() {
+    fetch('/System/Info/Public').then((r) => r.json()).then((d) => {
+      if (!d || !d.BootstrapDefaultAdmin) return;
+      const text = `首次登录默认账号 ${d.BootstrapAdminName || 'Lime'} / change-me，登录后请立即修改`;
+      const hint = $('#loginHint');
+      if (hint) {
+        hint.textContent = text;
+        hint.classList.remove('hidden');
+      }
+      const banner = $('#bootstrapBanner');
+      if (banner) {
+        banner.textContent = text;
+        banner.classList.remove('hidden');
+      }
+    }).catch(() => {});
+  }
+  loadBootstrapHint();
 
   // 启动：有 token 先试，失效则回登录页
   (async () => {

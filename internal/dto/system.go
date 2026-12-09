@@ -8,6 +8,9 @@ type PublicSystemInfo struct {
 	OperatingSystem        string `json:"OperatingSystem"`
 	Id                     string `json:"Id"`
 	StartupWizardCompleted bool   `json:"StartupWizardCompleted"`
+	// 初始管理员仍在用公开的默认密码时为 true，首页/登录页提示改密。
+	BootstrapDefaultAdmin bool   `json:"BootstrapDefaultAdmin,omitempty"`
+	BootstrapAdminName    string `json:"BootstrapAdminName,omitempty"`
 }
 
 type SystemInfo struct {

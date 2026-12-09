@@ -4,7 +4,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-当前版本 **v1.9.46**。
+当前版本 **v1.17.0**。
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -76,7 +76,7 @@ services:
       - "886:886"
     environment:
       TZ: Asia/Shanghai
-      LIME_ADMIN_USER: "admin"
+      LIME_ADMIN_USER: "Lime"
       LIME_ADMIN_PASSWORD: "change-me"
     volumes:
       - ./data:/data
@@ -103,19 +103,28 @@ docker run -d --name lime \
   -p 886:886 \
   -v /path/to/data:/data \
   -v /path/to/strm:/strm:ro \
-  -e LIME_ADMIN_USER=admin \
+  -e LIME_ADMIN_USER=Lime \
   -e LIME_ADMIN_PASSWORD=change-me \
   lixxh/lime:latest
 ```
 
 启动后打开 `http://<服务器IP>:886` 登录，运维面板在 `/web/`（仅管理员可进）。
 
+> **首次登录**：账号 `Lime`，密码 `change-me`。这是公开的默认密码，登录后请立即修改。
+> 仍在使用默认密码时，首页和面板都会显示提示；默认账号只在空数据库首次启动时创建。
+
+### 无密码登录（可选，仅 IPv4 局域网）
+
+面板 → 用户 → 详情 → 权限，可以给单个非管理员账号开启「允许无密码登录」。
+开启后该账号无需密码，但只允许 `10/8`、`172.16/12`、`192.168/16`、`127/8`
+的 IPv4 来源；公网和 IPv6 一律拒绝，token 也只能在上述内网使用。管理员账号不能开启。
+
 ## 常用环境变量
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `LIME_ADMIN_USER` | 初始管理员 | `admin` |
-| `LIME_ADMIN_PASSWORD` | 初始密码（仅首次生效） | `password` |
+| `LIME_ADMIN_USER` | 初始管理员 | `Lime` |
+| `LIME_ADMIN_PASSWORD` | 初始密码（仅首次生效） | `change-me` |
 | `LIME_LIBRARIES` | 媒体库定义：`名称\|容器内路径\|类型` | 自动按 `/strm`、`/media` 一级子目录建库 |
 | `LIME_BACKUP_DIR` | 数据库每日快照目录，留空写数据目录 | 空 |
 | `LIME_LOG_LEVEL` | 日志级别 `debug` / `info` / `warn` / `error` | `info` |

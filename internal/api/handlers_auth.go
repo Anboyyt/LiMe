@@ -90,7 +90,19 @@ func (h *Handler) authenticateByName(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !store.VerifyPassword(user.PasswordHash, password) {
+	if user.Passwordless {
+		// 无密码账号只允许 IPv4 局域网；公网、IPv6 一律拒绝。
+		// 密码字段仅作兼容，不参与校验（客户端可能强制输入非空值）。
+		if user.IsAdmin || !passwordlessSourceAllowed(r) {
+			h.loginLimiter.fail(limitKeys)
+			h.log.Warn("login failed: passwordless source not allowed", "user", username, "ip", clientIP(r))
+			h.recordLogin(r, username, user.ID, false, "passwordless source not allowed")
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": "Invalid username or password",
+			})
+			return
+		}
+	} else if password == "" || !store.VerifyPassword(user.PasswordHash, password) {
 		h.loginLimiter.fail(limitKeys)
 		h.log.Warn("login failed: bad password", "user", username, "ip", clientIP(r))
 		h.recordLogin(r, username, user.ID, false, "wrong password")

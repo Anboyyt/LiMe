@@ -16,7 +16,7 @@
     })();
   </script>
   <link rel="icon" href="/Branding/brand-icon.png">
-  <link rel="stylesheet" href="/app/app.css?v=23">
+  <link rel="stylesheet" href="/app/app.css?v=24">
 </head>
 <body>
   <div id="boot" class="boot"><div class="boot-spinner"></div><span>LiMe</span></div>
@@ -27,8 +27,9 @@
     <form class="login-card" id="loginForm">
       <div class="logo"><img class="wordmark" src="/Branding/brand-wordmark.png" alt="LiMe"></div>
       <p class="tagline">私人放映室</p>
+      <p id="loginHint" class="login-hint hidden"></p>
       <input id="luser" placeholder="用户名" autocomplete="username" required>
-      <input id="lpass" type="password" placeholder="密码" autocomplete="current-password" required>
+      <input id="lpass" type="password" placeholder="密码（无密码账号留空）" autocomplete="current-password">
       <button class="btn primary" type="submit">登录</button>
       <p id="loginErr" class="err hidden"></p>
     </form>
@@ -120,6 +121,6 @@
         '<br><a href="" style="color:#6f7c46">重试</a></div>';
     }, 8000);
   </script>
-  <script src="/app/app.js?v=24"></script>
+  <script src="/app/app.js?v=25"></script>
 </body>
 </html>
