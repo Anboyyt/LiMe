@@ -228,3 +228,82 @@ func TestSettingsExposePersonFallback(t *testing.T) {
 		t.Fatalf("SearchPersonFallback after put on = %v, want true", settings["SearchPersonFallback"])
 	}
 }
+
+// 演员名同时能命中片名里的两个字时，默认应该片名优先；
+// 老实现里演员作品和片名「包含」同档，会被 DateCreated/名称排到前面。
+func TestSearchMatchOrderActorVsTitle(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+	lib, err := env.db.GetItem("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(items []*store.Item, persons []store.PersonImage) {
+		t.Helper()
+		for _, it := range items {
+			it.LibraryID = lib.LibraryID
+			it.ParentID = lib.ParentID
+			if err := env.db.UpsertItem(it); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := env.db.UpsertPersons(persons); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed([]*store.Item{
+		{ID: "t1", Type: store.TypeMovie, Name: "回忆成龙", SortName: "回忆成龙"},
+		{ID: "a1", Type: store.TypeMovie, Name: "A计划", SortName: "A计划",
+			People: `[{"Name":"成龙","Role":"主演","Type":"Actor"}]`},
+	}, []store.PersonImage{{ID: store.PersonID("成龙"), Name: "成龙"}})
+
+	var res struct {
+		Items []map[string]any
+	}
+	path := "/Items?Recursive=true&SearchTerm=" + url.QueryEscape("成龙") +
+		"&SortBy=SortName&SortOrder=Ascending"
+
+	getJSON(t, env, tok, path, &res)
+	if len(res.Items) != 2 || res.Items[0]["Name"] != "回忆成龙" {
+		t.Fatalf("default title-first = %v, want 回忆成龙 first", res.Items)
+	}
+
+	if err := env.db.SetSetting("search_match_order", "person"); err != nil {
+		t.Fatal(err)
+	}
+	res.Items = nil
+	getJSON(t, env, tok, path, &res)
+	if len(res.Items) != 2 || res.Items[0]["Name"] != "A计划" {
+		t.Fatalf("person-first = %v, want A计划 first", res.Items)
+	}
+}
+
+// 三个字的演员名同样不能靠「同档 + 名称排序」压过片名包含。
+func TestSearchMatchOrderThreeCharActor(t *testing.T) {
+	env, tok := seedPersonsEnv(t)
+	lib, err := env.db.GetItem("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []*store.Item{
+		{ID: "t2", LibraryID: lib.LibraryID, ParentID: lib.ParentID, Type: store.TypeMovie, Name: "致敬周星驰", SortName: "致敬周星驰"},
+		{ID: "a2", LibraryID: lib.LibraryID, ParentID: lib.ParentID, Type: store.TypeMovie, Name: "B喜剧之王", SortName: "B喜剧之王",
+			People: `[{"Name":"周星驰","Role":"主演","Type":"Actor"}]`},
+	} {
+		if err := env.db.UpsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := env.db.UpsertPersons([]store.PersonImage{{ID: store.PersonID("周星驰"), Name: "周星驰"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var res struct {
+		Items []map[string]any
+	}
+	path := "/Items?Recursive=true&SearchTerm=" + url.QueryEscape("周星驰") +
+		"&SortBy=SortName&SortOrder=Ascending"
+	getJSON(t, env, tok, path, &res)
+	if len(res.Items) != 2 || res.Items[0]["Name"] != "致敬周星驰" {
+		t.Fatalf("three-char title-first = %v, want 致敬周星驰 first", res.Items)
+	}
+}

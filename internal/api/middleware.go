@@ -407,6 +407,9 @@ var queryAliases = map[string]string{
 	"enableImageTypes":       "EnableImageTypes",
 	"enableUserData":         "EnableUserData",
 	"enableTotalRecordCount": "EnableTotalRecordCount",
+	"enableResumable":        "EnableResumable",
+	"enableRewatching":       "EnableRewatching",
+	"nextUpDateCutoff":       "NextUpDateCutoff",
 	"mediaSourceId":          "MediaSourceId",
 	"includeExternalContent": "IncludeExternalContent",
 }

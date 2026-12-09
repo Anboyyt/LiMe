@@ -910,8 +910,13 @@ type ItemQuery struct {
 	SeasonID        string
 	ScrapeState     string   // none / unscraped / missing_poster / missing_backdrop
 	Persons         []string // 演员名，多个之间 OR
-	// AlsoPerson 用于搜索兜底：搜索词之外再按该演员名匹配作品（OR）。
-	AlsoPerson    string
+	// ActorNames 用于搜索兜底：搜索词之外再按这些演员名匹配作品（OR）。
+	// 与 Persons 分开，只有 Persons 是客户端显式筛选，ActorNames 是服务端补的。
+	ActorNames []string
+	// ActorOnly 为 true 时兜底只认演员署名，不把导演/编剧的作品带出来。
+	ActorOnly bool
+	// MatchOrder 决定搜索结果的先后：title（默认，片名优先）或 person（演员优先）。
+	MatchOrder    string
 	UserID        string
 	FavoriteOnly  bool
 	PlayedOnly    bool // 只看已看完
@@ -927,26 +932,16 @@ type ItemQuery struct {
 }
 
 func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
-	where, args, genreSearch := d.buildItemWhere(q)
+	where, args, rank := d.buildItemWhere(q)
 
 	order, orderArgs := buildOrderBy(q)
-	// 搜索先按相关性：完全相等 > 开头匹配 > 其他命中，再走用户选择的排序。
-	// 以前搜英文片名会按字母序返回，准确条目可能被挤到第二页。
-	if term := strings.TrimSpace(q.SearchTerm); term != "" {
-		prefix := term + "%"
-		order = `CASE
-  WHEN items.name = ? OR items.original_title = ? OR items.sort_name = ? THEN 0
-  WHEN items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ? THEN 1
-  ELSE 2 END, ` + order
-		orderArgs = append([]any{term, term, term, prefix, prefix, prefix}, orderArgs...)
-	}
-	// 搜索词本身是一个类型名时，标题/原名命中排在类型命中前面，
-	// 否则搜「爱情」会被两千多条类型结果把标题匹配挤到后面。
-	if genreSearch && q.SearchTerm != "" {
-		like := "%" + strings.TrimSpace(q.SearchTerm) + "%"
-		order = `CASE WHEN items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ?
-THEN 0 ELSE 1 END, ` + order
-		orderArgs = append([]any{like, like, like}, orderArgs...)
+	// 搜索先按命中来源排：片名完全相等 > 开头匹配 > 片名其他命中 >
+	// 演员作品（默认）> 类型名。演员和片名的先后由 q.MatchOrder 控制。
+	// 以前演员命中没有独立权重，会和片名包含挤在同一档，再被 DateCreated
+	// 排到前面；2～3 字的演员名尤其明显。
+	if rank != nil {
+		order = rank.expr + ", " + order
+		orderArgs = append(append([]any{}, rank.args...), orderArgs...)
 	}
 
 	// 随机排序要先知道总数才能算出随机窗口，必须提前 COUNT。
@@ -1067,12 +1062,18 @@ func (d *DB) genreSearchNames(term string) []string {
 	return out
 }
 
-// buildItemWhere 返回 WHERE 条件、参数，以及本次搜索是否命中了类型名。
-// 最后一个返回值用于把标题命中排在类型命中前面。
-func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
+// searchRank 是搜索结果的命中来源排序表达式，和它自己的参数。
+type searchRank struct {
+	expr string
+	args []any
+}
+
+// buildItemWhere 返回 WHERE 条件、参数和搜索命中来源排序。
+// rank 为 nil 表示本次不是搜索请求。
+func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 	var where []string
 	var args []any
-	genreSearch := false
+	var rank *searchRank
 
 	if q.NoResults {
 		where = append(where, "1 = 0")
@@ -1201,49 +1202,38 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 		}
 	}
 	if term := strings.TrimSpace(q.SearchTerm); term != "" {
-		// 3 个字符以上走 FTS5 trigram；两字走 bigram；单字走 unigram。
-		// 索引不可用（重建失败）时才退回全表 LIKE。
-		n := utf8.RuneCountInString(term)
-		var cond string
-		var condArgs []any
-		switch {
-		case d.searchReady && n >= 3:
-			cond = "items.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)"
-			condArgs = []any{ftsPhrase(term)}
-		case d.searchReady && n == 2:
-			cond = "items.rowid IN (SELECT rowid FROM items_bigram WHERE items_bigram MATCH ?)"
-			condArgs = []any{ftsPhrase(term)}
-		case d.searchReady && n == 1:
-			cond = "items.rowid IN (SELECT rowid FROM items_unigram WHERE items_unigram MATCH ?)"
-			condArgs = []any{ftsPhrase(term)}
-		default:
-			like := "%" + term + "%"
-			cond = "(name LIKE ? OR original_title LIKE ? OR sort_name LIKE ?)"
-			condArgs = []any{like, like, like}
-		}
+		titleCond, titleArgs := d.searchTitleCond(term)
+		conds := []string{titleCond}
+		condArgs := append([]any{}, titleArgs...)
+
 		// 纯字母输入额外匹配拼音全拼和首字母前缀：st / santi 都能搜到「三体」。
 		// 用范围查询而不是 LIKE，保证命中 pinyin / pinyin_abbr 的 B-tree 索引。
-		if lo, hi := pinyin.PrefixRange(term); isASCIILetters(lo) {
-			cond = "(" + cond + " OR (pinyin >= ? AND pinyin < ?) OR (pinyin_abbr >= ? AND pinyin_abbr < ?))"
-			condArgs = append(condArgs, lo, hi, lo, hi)
+		pinyinCond, pinyinArgs := pinyinSearchCond(term)
+		if pinyinCond != "" {
+			conds = append(conds, pinyinCond)
+			condArgs = append(condArgs, pinyinArgs...)
 		}
-		// 演员名兜底：搜索词恰好是某演员名时，把他的作品也带出来。
-		// 只对完全相等生效（调用方已校验），不会把标题搜索变成模糊人物搜索。
-		if name := strings.TrimSpace(q.AlsoPerson); name != "" {
-			cond = "(" + cond + " OR items.id IN (SELECT ip.item_id FROM item_persons ip WHERE ip.name_lower = ?))"
-			condArgs = append(condArgs, strings.ToLower(name))
+		// 演员名兜底：搜索词命中某演员名时，把他的作品也带出来。
+		// 匹配强度由调用方按面板设置决定；ActorOnly 控制只认演员署名。
+		actorCond, actorArgs := actorSearchCond(q.ActorNames, q.ActorOnly)
+		if actorCond != "" {
+			conds = append(conds, actorCond)
+			condArgs = append(condArgs, actorArgs...)
 		}
 		// 搜索词正好是某个类型名时，把该类型的片子也带出来。只做精确
 		// 匹配：类型只有几十个，精确匹配能走 item_genres(genre, item_id)
 		// 索引，也不会把「战」这种单字误当类型前缀污染结果。
-		if names := d.genreSearchNames(term); len(names) > 0 {
-			cond = "(" + cond + " OR items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre IN (" +
-				placeholders(len(names)) + ")))"
-			condArgs = append(condArgs, toAnyArgs(names)...)
-			genreSearch = true
+		genreCond, genreArgs := d.genreSearchCond(term)
+		if genreCond != "" {
+			conds = append(conds, genreCond)
+			condArgs = append(condArgs, genreArgs...)
 		}
-		where = append(where, cond)
+		where = append(where, "("+strings.Join(conds, " OR ")+")")
 		args = append(args, condArgs...)
+
+		rank = buildSearchRank(q.MatchOrder, term,
+			titleCond, titleArgs, pinyinCond, pinyinArgs,
+			actorCond, actorArgs, genreCond, genreArgs)
 	}
 	if len(q.Genres) > 0 {
 		// 走 item_genres 关联表，避免每行展开 genres JSON。
@@ -1282,7 +1272,117 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, bool) {
 		args = append(args, q.MaxRating)
 	}
 
-	return where, args, genreSearch
+	return where, args, rank
+}
+
+// searchTitleCond 按搜索词长度选择索引，返回标题/原名的匹配条件。
+func (d *DB) searchTitleCond(term string) (string, []any) {
+	// 3 个字符以上走 FTS5 trigram；两字走 bigram；单字走 unigram。
+	// 索引不可用（重建失败）时才退回全表 LIKE。
+	n := utf8.RuneCountInString(term)
+	switch {
+	case d.searchReady && n >= 3:
+		return "items.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)",
+			[]any{ftsPhrase(term)}
+	case d.searchReady && n == 2:
+		return "items.rowid IN (SELECT rowid FROM items_bigram WHERE items_bigram MATCH ?)",
+			[]any{ftsPhrase(term)}
+	case d.searchReady && n == 1:
+		return "items.rowid IN (SELECT rowid FROM items_unigram WHERE items_unigram MATCH ?)",
+			[]any{ftsPhrase(term)}
+	default:
+		like := "%" + term + "%"
+		return "(name LIKE ? OR original_title LIKE ? OR sort_name LIKE ?)",
+			[]any{like, like, like}
+	}
+}
+
+// pinyinSearchCond 返回拼音全拼/首字母前缀条件；非纯字母输入返回空。
+func pinyinSearchCond(term string) (string, []any) {
+	lo, hi := pinyin.PrefixRange(term)
+	if !isASCIILetters(lo) {
+		return "", nil
+	}
+	return "(pinyin >= ? AND pinyin < ?) OR (pinyin_abbr >= ? AND pinyin_abbr < ?)",
+		[]any{lo, hi, lo, hi}
+}
+
+// actorSearchCond 生成演员作品子查询；ActorOnly 时只认演员署名。
+func actorSearchCond(names []string, actorOnly bool) (string, []any) {
+	lowered := lowerPersonNames(names)
+	if len(lowered) == 0 {
+		return "", nil
+	}
+	cond := "items.id IN (SELECT ip.item_id FROM item_persons ip WHERE ip.name_lower IN (" +
+		placeholders(len(lowered)) + ")"
+	if actorOnly {
+		cond += " AND ip.is_actor = 1"
+	}
+	cond += ")"
+	return cond, lowered
+}
+
+// genreSearchCond 生成类型名精确匹配条件；搜索词不是已知类型时返回空。
+func (d *DB) genreSearchCond(term string) (string, []any) {
+	names := d.genreSearchNames(term)
+	if len(names) == 0 {
+		return "", nil
+	}
+	return "items.id IN (SELECT ig.item_id FROM item_genres ig WHERE ig.genre IN (" +
+		placeholders(len(names)) + "))", toAnyArgs(names)
+}
+
+// buildSearchRank 生成命中来源排序：
+//
+//	title 模式：片名完全相等 0 > 开头匹配 1 > 片名其他命中 2 > 演员作品 3 > 类型 4
+//	person 模式：演员作品 0 > 片名完全相等 1 > 开头匹配 2 > 片名其他命中 3 > 类型 4
+//
+// 同一部片既命中片名又命中演员时，按 CASE 的先后来，title 模式下片名优先。
+func buildSearchRank(matchOrder, term string,
+	titleCond string, titleArgs []any,
+	pinyinCond string, pinyinArgs []any,
+	actorCond string, actorArgs []any,
+	genreCond string, genreArgs []any) *searchRank {
+	exactCond := `(items.name COLLATE NOCASE = ? OR items.original_title COLLATE NOCASE = ? OR items.sort_name COLLATE NOCASE = ?)`
+	exactArgs := []any{term, term, term}
+	prefixCond := `(items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ?)`
+	prefix := term + "%"
+	prefixArgs := []any{prefix, prefix, prefix}
+
+	titleHitCond, titleHitArgs := titleCond, titleArgs
+	if pinyinCond != "" {
+		titleHitCond = "(" + titleCond + " OR " + pinyinCond + ")"
+		titleHitArgs = append(append([]any{}, titleArgs...), pinyinArgs...)
+	}
+
+	var parts []string
+	var rankArgs []any
+	add := func(cond string, condArgs []any, n int) {
+		parts = append(parts, fmt.Sprintf("WHEN %s THEN %d", cond, n))
+		rankArgs = append(rankArgs, condArgs...)
+	}
+
+	personFirst := strings.EqualFold(matchOrder, "person") && actorCond != ""
+	if personFirst {
+		add(actorCond, actorArgs, 0)
+		add(exactCond, exactArgs, 1)
+		add(prefixCond, prefixArgs, 2)
+		add(titleHitCond, titleHitArgs, 3)
+	} else {
+		add(exactCond, exactArgs, 0)
+		add(prefixCond, prefixArgs, 1)
+		add(titleHitCond, titleHitArgs, 2)
+		if actorCond != "" {
+			add(actorCond, actorArgs, 3)
+		}
+	}
+	if genreCond != "" {
+		add(genreCond, genreArgs, 4)
+	}
+	return &searchRank{
+		expr: "CASE " + strings.Join(parts, " ") + " ELSE 5 END",
+		args: rankArgs,
+	}
 }
 
 // sortKeyExpr 与迁移 0020 里的表达式索引必须逐字一致，否则索引不生效。

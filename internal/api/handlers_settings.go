@@ -18,6 +18,37 @@ import (
 
 const segmentPendingCacheTTL = 5 * time.Minute
 
+// nextUpIncludeResumable 默认关闭：没看完的本集只留在「继续观看」，
+// 「接下来观看」只显示上一集已看完、下一集还没开始的剧，避免两条栏目重复。
+func (h *Handler) nextUpIncludeResumable() bool {
+	v, err := h.db.GetSetting("nextup_include_resumable")
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// nextUpLookbackDays 默认 365 天；0 表示不限。
+func (h *Handler) nextUpLookbackDays() int {
+	v, err := h.db.GetSetting("nextup_lookback_days")
+	if err != nil {
+		return 365
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		return 365
+	}
+	if n > 3650 {
+		n = 3650
+	}
+	return n
+}
+
 // segmentPendingCached 返回缓存的待分析数量；过期时后台刷新，不阻塞设置页。
 func (h *Handler) segmentPendingCached() int {
 	h.segmentPendingMu.Lock()
@@ -174,6 +205,11 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"SameStreamEnvEntry":      h.cfg.InternalURL,
 			"SameStreamEnvHosts":      h.cfg.ProxyHosts,
 			"SearchPersonFallback":    h.searchPersonFallback(),
+			"SearchPersonMatch":       h.searchPersonMatchMode(),
+			"SearchMatchOrder":        h.searchMatchOrder(),
+			"SearchPersonActorOnly":   h.searchPersonActorOnly(),
+			"NextUpIncludeResumable":  h.nextUpIncludeResumable(),
+			"NextUpLookbackDays":      h.nextUpLookbackDays(),
 			"SeriesView":              h.seriesViewValue(),
 			"ScanDailyAt":             scanDaily,
 			"ScrapeDailyAt":           scrapeDaily,
@@ -312,8 +348,18 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			DirectMode        *string `json:"DirectMode"`
 			StreamRequireAuth *bool   `json:"StreamRequireAuth"`
 
-			// 搜索兜底：搜索词等于演员名时一并返回其作品。
+			// 搜索兜底：搜索词命中演员名时一并返回其作品。
 			SearchPersonFallback *bool `json:"SearchPersonFallback"`
+			// 演员兜底匹配强度：off / exact / prefix / contains。
+			SearchPersonMatch *string `json:"SearchPersonMatch"`
+			// 搜索结果先后：title（片名优先）/ person（演员优先）。
+			SearchMatchOrder *string `json:"SearchMatchOrder"`
+			// 兜底是否只认演员署名（不把导演/编剧作品带出来）。
+			SearchPersonActorOnly *bool `json:"SearchPersonActorOnly"`
+
+			// 接下来观看：没看完的本集是否也进 Next Up；回看时间窗（天）。
+			NextUpIncludeResumable *bool `json:"NextUpIncludeResumable"`
+			NextUpLookbackDays     *int  `json:"NextUpLookbackDays"`
 
 			// 剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
 			SeriesView *string `json:"SeriesView"`
@@ -962,6 +1008,77 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				v = "true"
 			}
 			if err := h.db.SetSetting("search_person_fallback", v); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.SearchPersonMatch != nil {
+			mode := strings.ToLower(strings.TrimSpace(*p.SearchPersonMatch))
+			switch mode {
+			case "off", "exact", "prefix", "contains":
+			default:
+				writeError(w, http.StatusBadRequest, "invalid SearchPersonMatch")
+				return
+			}
+			if err := h.db.SetSetting("search_person_match", mode); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			// 兼容老版本面板/脚本：布尔键跟着模式一起更新。
+			fallback := "false"
+			if mode != "off" {
+				fallback = "true"
+			}
+			if err := h.db.SetSetting("search_person_fallback", fallback); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.SearchMatchOrder != nil {
+			order := strings.ToLower(strings.TrimSpace(*p.SearchMatchOrder))
+			if order != "title" && order != "person" {
+				writeError(w, http.StatusBadRequest, "invalid SearchMatchOrder")
+				return
+			}
+			if err := h.db.SetSetting("search_match_order", order); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.SearchPersonActorOnly != nil {
+			v := "false"
+			if *p.SearchPersonActorOnly {
+				v = "true"
+			}
+			if err := h.db.SetSetting("search_person_actor_only", v); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.NextUpIncludeResumable != nil {
+			v := "false"
+			if *p.NextUpIncludeResumable {
+				v = "true"
+			}
+			if err := h.db.SetSetting("nextup_include_resumable", v); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.NextUpLookbackDays != nil {
+			days := *p.NextUpLookbackDays
+			if days < 0 {
+				days = 0
+			}
+			if days > 3650 {
+				days = 3650
+			}
+			if err := h.db.SetSetting("nextup_lookback_days", strconv.Itoa(days)); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
 				return
 			}

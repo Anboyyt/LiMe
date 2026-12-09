@@ -98,7 +98,8 @@ func (d *DB) ListLibraryPersons(libraryID, search string, start, limit int) ([]P
 	}
 	where := "lp.library_id = ?"
 	args := []any{libraryID}
-	if s := strings.TrimSpace(search); s != "" {
+	s := strings.TrimSpace(search)
+	if s != "" {
 		where += ` AND lp.name LIKE ? ESCAPE '\'`
 		args = append(args, likeContains(s))
 	}
@@ -112,13 +113,20 @@ WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
+	order := "lp.name COLLATE NOCASE"
+	orderArgs := []any{}
+	if s != "" {
+		order = `CASE WHEN lp.name COLLATE NOCASE = ? THEN 0
+			WHEN lp.name LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, ` + order
+		orderArgs = append(orderArgs, s, likePrefix(s))
+	}
 	sqlText := `
 SELECT p.id, p.name, p.image_url, lp.created_at
 FROM library_persons lp
 JOIN persons p ON p.name = lp.name COLLATE NOCASE
 WHERE ` + where + `
-ORDER BY lp.name COLLATE NOCASE`
-	pageArgs := append([]any(nil), args...)
+ORDER BY ` + order
+	pageArgs := append(append([]any(nil), args...), orderArgs...)
 	if limit > 0 {
 		sqlText += " LIMIT ? OFFSET ?"
 		pageArgs = append(pageArgs, limit, max0(start))

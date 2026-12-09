@@ -45,8 +45,9 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 		includeMedia = false
 	}
 
-	// 先查人物：演员名精确/包含匹配通常只有几条，占不满 limit，
-	// 剩下的名额留给媒体结果。人物排在前面，客户端的「人物」分组更容易命中。
+	// 人物和媒体分别取，最后按面板设置决定先后。
+	// 默认片名优先：媒体结果在前，人物在后；老客户端要靠人物分组时才反过来。
+	var peopleHints []dto.SearchHint
 	if includePeople {
 		peopleCap := limit
 		if peopleCap > 10 {
@@ -60,7 +61,7 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range list {
 			p := h.personToDto(&list[i])
-			result.SearchHints = append(result.SearchHints, dto.SearchHint{
+			peopleHints = append(peopleHints, dto.SearchHint{
 				ItemId:          p.Id,
 				Id:              p.Id,
 				Name:            p.Name,
@@ -71,12 +72,14 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if includeMedia && len(result.SearchHints) < limit {
+	var mediaHints []dto.SearchHint
+	if includeMedia {
 		q.SearchTerm = term
 		q.Types = mediaTypes
 		q.StartIndex = 0
-		q.Limit = limit - len(result.SearchHints)
+		q.Limit = limit
 		q.SkipTotal = true
+		q.MatchOrder = h.searchMatchOrder()
 		// 搜索是全局的，客户端不一定带 Recursive；不带的话会退化成
 		// 只查父级子项（媒体库视图），这里强制递归。
 		if q.ParentID == "" {
@@ -101,8 +104,17 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, it := range items {
-			result.SearchHints = append(result.SearchHints, h.itemSearchHint(it, term))
+			mediaHints = append(mediaHints, h.itemSearchHint(it, term))
 		}
+	}
+
+	if strings.EqualFold(h.searchMatchOrder(), "person") {
+		result.SearchHints = append(peopleHints, mediaHints...)
+	} else {
+		result.SearchHints = append(mediaHints, peopleHints...)
+	}
+	if len(result.SearchHints) > limit {
+		result.SearchHints = result.SearchHints[:limit]
 	}
 
 	result.TotalRecordCount = len(result.SearchHints)
@@ -143,20 +155,72 @@ func (h *Handler) itemSearchHint(it *store.Item, term string) dto.SearchHint {
 	return hint
 }
 
-// searchPersonFallback 读取「搜索词等于演员名时一并返回其作品」的兜底开关。
-// 默认开启：爆米花/Filmly 这类客户端搜索时不会请求人物，只能靠它把演员
-// 的作品带进普通搜索结果；面板「搜索」里可以随时关掉。
-func (h *Handler) searchPersonFallback() bool {
+// searchPersonMatchMode 读取演员兜底匹配强度：off / exact / prefix / contains。
+// 新键 search_person_match 优先；老库只有布尔 search_person_fallback 时兼容读取。
+func (h *Handler) searchPersonMatchMode() string {
+	if v, err := h.db.GetSetting("search_person_match"); err == nil {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "off", "exact", "prefix", "contains":
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
 	v, err := h.db.GetSetting("search_person_fallback")
+	if err != nil {
+		return "exact"
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "true", "1", "on", "yes":
+		return "exact"
+	default:
+		return "off"
+	}
+}
+
+// searchPersonFallback 保留给旧接口/测试：只要不是 off 就算开启。
+func (h *Handler) searchPersonFallback() bool {
+	return h.searchPersonMatchMode() != "off"
+}
+
+// searchMatchOrder 读取演员作品与片名的先后，默认片名优先。
+func (h *Handler) searchMatchOrder() string {
+	v, err := h.db.GetSetting("search_match_order")
+	if err == nil && strings.EqualFold(strings.TrimSpace(v), "person") {
+		return "person"
+	}
+	return "title"
+}
+
+// searchPersonActorOnly 读取兜底是否只认演员署名，默认是。
+func (h *Handler) searchPersonActorOnly() bool {
+	v, err := h.db.GetSetting("search_person_actor_only")
 	if err != nil {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "true", "1", "on", "yes":
-		return true
-	default:
+	case "false", "0", "off", "no":
 		return false
+	default:
+		return true
 	}
+}
+
+// searchPersonNames 按面板设置找演员名。exact 只取 1 个；
+// prefix/contains 最多取 20 个，避免搜一个常见字把半个库的演员作品带出来。
+func (h *Handler) searchPersonNames(term string) []string {
+	mode := h.searchPersonMatchMode()
+	if mode == "off" {
+		return nil
+	}
+	limit := 1
+	if mode != "exact" {
+		limit = 20
+	}
+	names, err := h.db.PersonNamesMatching(term, mode, h.searchPersonActorOnly(), limit)
+	if err != nil {
+		h.log.Error("search person names", "err", err)
+		return nil
+	}
+	return names
 }
 
 // mediaTypesOnly 去掉 Person，避免 /Search/Hints?IncludeItemTypes=Person

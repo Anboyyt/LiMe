@@ -3,6 +3,7 @@ package store
 import (
 	"strconv"
 	"testing"
+	"time"
 )
 
 func seedEpisode(t *testing.T, db *DB, id, seriesID, seasonID string, season, episode int) {
@@ -106,5 +107,112 @@ func TestNextUpLimit(t *testing.T) {
 	}
 	if total != 1 || len(items) != 0 {
 		t.Fatalf("second page: total=%d items=%v, want empty", total, items)
+	}
+}
+
+// EnableResumable=false 时，下一集看到一半就跳过整部剧，
+// 避免「接下来观看」和「继续观看」出现同一条目。
+func TestNextUpResumable(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
+
+	if err := db.SetPlayed("u1", "e1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPlaystate("u1", "e2", 6000, false); err != nil {
+		t.Fatal(err)
+	}
+
+	items, _, err := db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("resumable=false should skip series, got %v", items)
+	}
+
+	// 官方默认 true 仍返回看到一半的 e2。
+	items, _, err = db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "e2" {
+		t.Fatalf("resumable=true = %v, want [e2]", items)
+	}
+
+	// e2 看完后，resumable=false 应该给出 e3。
+	if err := db.SetPlayed("u1", "e2", true); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err = db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "e3" {
+		t.Fatalf("after e2 = %v, want [e3]", items)
+	}
+}
+
+// 全剧看完后默认不出现；EnableRewatching 按最近一次播放继续往后找。
+func TestNextUpRewatching(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
+	for _, id := range []string{"e1", "e2", "e3"} {
+		if err := db.SetPlayed("u1", id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	items, _, err := db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("fully watched without rewatching = %v, want empty", items)
+	}
+
+	// 模拟最近重看了 e1：按播放时间排在 e3 之后，下一集是 e2。
+	if _, err := db.Exec(`UPDATE playstates SET updated_at = ? WHERE user_id = 'u1' AND item_id = 'e1'`,
+		time.Now().Unix()+10); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err = db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeRewatching: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "e2" {
+		t.Fatalf("rewatching = %v, want [e2]", items)
+	}
+}
+
+// NextUpDateCutoff 只保留最后观看时间在窗口内的剧。
+func TestNextUpDateCutoff(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
+	if err := db.SetPlayed("u1", "e1", true); err != nil {
+		t.Fatal(err)
+	}
+
+	items, _, err := db.NextUpQuery(NextUpOptions{
+		UserID: "u1", Limit: 50, DateCutoff: time.Now().Unix() + 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("future cutoff = %v, want empty", items)
+	}
+
+	items, _, err = db.NextUpQuery(NextUpOptions{
+		UserID: "u1", Limit: 50, DateCutoff: time.Now().Unix() - 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "e2" {
+		t.Fatalf("past cutoff = %v, want [e2]", items)
 	}
 }

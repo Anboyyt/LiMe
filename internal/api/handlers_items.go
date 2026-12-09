@@ -761,12 +761,13 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 兜底：搜索词正好等于某个演员名时，把他的作品一并返回。
-	// 给没有人物 UI 的客户端（爆米花、Infuse）用；默认开启，面板可关。
-	if q.SearchTerm != "" && len(q.Persons) == 0 && h.searchPersonFallback() {
-		if p, err := h.db.PersonImageByName(strings.TrimSpace(q.SearchTerm)); err == nil && p != nil {
-			q.AlsoPerson = p.Name
-		}
+	// 兜底：搜索词命中演员名时，把他的作品一并返回。
+	// 给没有人物 UI 的客户端（爆米花、Infuse）用；匹配强度（关闭/完全相等/
+	// 前缀/包含）和只认演员署名都在面板可配。
+	q.MatchOrder = h.searchMatchOrder()
+	if q.SearchTerm != "" && len(q.Persons) == 0 {
+		q.ActorNames = h.searchPersonNames(strings.TrimSpace(q.SearchTerm))
+		q.ActorOnly = h.searchPersonActorOnly()
 	}
 
 	// 客户端点演员时通常传 PersonIds（32 位哈希 ID），这里还原成名字再查。
@@ -820,46 +821,111 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// SenPlayer 搜演员时把人物和媒体混在同一个 IncludeItemTypes 里
-	// （Movie,Series,Video,Person）。演员不在 items 表，单独查一批拼进
-	// 结果：人物在前、媒体在后，分页按合并后的顺序切。
+	// （Movie,Series,Video,Person）。演员不在 items 表，单独查一批和媒体
+	// 拼成同一个结果；谁在前由面板 search_match_order 决定（默认片名优先）。
 	reqStart := q.StartIndex
-	var personOut []*dto.BaseItemDto
-	personTotal := 0
 	if q.ParentID == "" && strings.TrimSpace(q.SearchTerm) != "" && containsFold(q.Types, "Person") {
+		term := strings.TrimSpace(q.SearchTerm)
 		q.Types = mediaTypesOnly(q.Types)
-		list, pt, perr := h.db.ListPersons(strings.TrimSpace(q.SearchTerm), q.StartIndex, q.Limit)
-		if perr != nil {
-			h.log.Error("query items persons", "err", perr)
-			writeError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		personTotal = pt
-		for i := range list {
-			personOut = append(personOut, h.personToDto(&list[i]))
-		}
-		if q.StartIndex < personTotal {
-			q.StartIndex = 0
-			q.Limit -= len(personOut)
-		} else {
-			q.StartIndex -= personTotal
-		}
-		if q.Limit <= 0 {
-			// 这一页已经被人物占满：总数仍要算上媒体，否则客户端只看到
-			// personTotal，翻到人物之后永远翻不到媒体结果。
-			mediaTotal := 0
-			mq := q
-			mq.StartIndex = 0
-			mq.Limit = 1
-			if _, n, qerr := h.db.QueryItems(mq); qerr == nil {
-				mediaTotal = n
+
+		mediaPage := func(start, limit int) ([]*dto.BaseItemDto, int, error) {
+			if len(q.Types) == 0 {
+				return nil, 0, nil
 			}
-			writeJSON(w, http.StatusOK, dto.QueryResult{
-				Items:            personOut,
-				TotalRecordCount: personTotal + mediaTotal,
-				StartIndex:       reqStart,
-			})
-			return
+			want := limit
+			if want <= 0 {
+				want = 1 // 这一页已经排满，只需要拿总数
+			}
+			mq := q
+			mq.StartIndex = start
+			mq.Limit = want
+			rows, total, err := h.db.QueryItems(mq)
+			if err != nil {
+				return nil, 0, err
+			}
+			if limit <= 0 {
+				return nil, total, nil
+			}
+			return h.itemsToDto(r, user, rows, parseItemFields(r)), total, nil
 		}
+		personPage := func(start, limit int) ([]*dto.BaseItemDto, int, error) {
+			if limit <= 0 {
+				limit = 1 // 只为了拿总数
+			}
+			list, total, err := h.db.ListPersonsInLibraries(term, start, limit, allowed, all)
+			if err != nil {
+				return nil, 0, err
+			}
+			out := make([]*dto.BaseItemDto, 0, len(list))
+			for i := range list {
+				out = append(out, h.personToDto(&list[i]))
+			}
+			return out, total, nil
+		}
+
+		titleFirst := !strings.EqualFold(h.searchMatchOrder(), "person")
+		var out []*dto.BaseItemDto
+		var mediaTotal, personTotal int
+		remaining := q.Limit
+
+		if titleFirst {
+			mediaItems, mt, err := mediaPage(q.StartIndex, q.Limit)
+			if err != nil {
+				h.log.Error("query items media", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			mediaTotal = mt
+			out = append(out, mediaItems...)
+			remaining -= len(mediaItems)
+
+			personStart := 0
+			if q.StartIndex >= mediaTotal {
+				personStart = q.StartIndex - mediaTotal
+			}
+			personItems, pt, err := personPage(personStart, remaining)
+			if err != nil {
+				h.log.Error("query items persons", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			personTotal = pt
+			if remaining > 0 {
+				out = append(out, personItems...)
+			}
+		} else {
+			personItems, pt, err := personPage(q.StartIndex, q.Limit)
+			if err != nil {
+				h.log.Error("query items persons", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			personTotal = pt
+			out = append(out, personItems...)
+			remaining -= len(personItems)
+
+			mediaStart := 0
+			if q.StartIndex >= personTotal {
+				mediaStart = q.StartIndex - personTotal
+			}
+			mediaItems, mt, err := mediaPage(mediaStart, remaining)
+			if err != nil {
+				h.log.Error("query items media", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			mediaTotal = mt
+			if remaining > 0 {
+				out = append(out, mediaItems...)
+			}
+		}
+
+		writeJSON(w, http.StatusOK, dto.QueryResult{
+			Items:            out,
+			TotalRecordCount: mediaTotal + personTotal,
+			StartIndex:       reqStart,
+		})
+		return
 	}
 
 	// 对齐 Jellyfin：没有 ParentId 时父级是用户根目录，非递归只返回它的
@@ -902,17 +968,11 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := h.itemsToDto(r, user, items, parseItemFields(r))
-	if len(personOut) > 0 {
-		out = append(personOut, out...)
-	}
-	// 人物页翻完之后 personOut 为空，但总数仍要含人物，否则客户端会以为
-	// 结果只有媒体、或者人物被漏算。
-	total += personTotal
 
 	writeJSON(w, http.StatusOK, dto.QueryResult{
 		Items:            out,
 		TotalRecordCount: total,
-		StartIndex:       reqStart,
+		StartIndex:       q.StartIndex,
 	})
 }
 
@@ -1705,8 +1765,14 @@ func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 }
 
 // nextUp 返回看过的剧集接下来该看的一集，对应 Jellyfin 的「接下来看」。
+// 支持 enableResumable / enableRewatching / nextUpDateCutoff / parentId
+// / enableTotalRecordCount，与官方客户端的去重逻辑对齐。
 func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.requireUser(w, r)
+	caller, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	user, ok := h.actingUser(w, r, caller)
 	if !ok {
 		return
 	}
@@ -1723,9 +1789,49 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 
 	v := r.URL.Query()
 	start := atoiDefault(v.Get("StartIndex"), 0)
-	items, total, err := h.db.NextUp(user.ID,
-		atoiDefault(v.Get("Limit"), 25), start, v.Get("SeriesId"),
-		libIDs, maxRatingOf(user))
+	limit := h.clampListLimit(atoiDefault(v.Get("Limit"), 25), 25)
+	parentID := strings.TrimSpace(v.Get("ParentId"))
+
+	// 父级不可见时直接返回空，不能靠 store 解析出一个越权媒体库。
+	if parentID != "" && !all {
+		accessible := true
+		if lib, err := h.db.GetLibrary(parentID); err == nil {
+			accessible = h.canAccessLibrary(user, lib.ID)
+		} else if it, err := h.db.GetItem(parentID); err == nil {
+			accessible = h.canAccessLibrary(user, it.LibraryID)
+		}
+		if !accessible {
+			writeJSON(w, http.StatusOK, dto.QueryResult{
+				Items:            []*dto.BaseItemDto{},
+				TotalRecordCount: 0,
+				StartIndex:       start,
+			})
+			return
+		}
+	}
+
+	// 官方默认 true；LiMe 面板默认 false，避免和继续观看重复。
+	includeResumable := queryBoolDefault(v.Get("EnableResumable"), h.nextUpIncludeResumable())
+	includeRewatching := queryBoolDefault(v.Get("EnableRewatching"), false)
+	cutoff := parseNextUpCutoff(v.Get("NextUpDateCutoff"))
+	if cutoff == 0 {
+		if days := h.nextUpLookbackDays(); days > 0 {
+			cutoff = time.Now().AddDate(0, 0, -days).Unix()
+		}
+	}
+
+	items, total, err := h.db.NextUpQuery(store.NextUpOptions{
+		UserID:            user.ID,
+		Limit:             limit,
+		Start:             start,
+		SeriesID:          v.Get("SeriesId"),
+		ParentID:          parentID,
+		LibraryIDs:        libIDs,
+		MaxRating:         maxRatingOf(user),
+		IncludeResumable:  includeResumable,
+		IncludeRewatching: includeRewatching,
+		DateCutoff:        cutoff,
+	})
 	if err != nil {
 		h.log.Error("next up", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -1736,11 +1842,36 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withDirectURLs(r.Context(), direct))
 	}
 
+	if !queryBoolDefault(v.Get("EnableTotalRecordCount"), true) {
+		total = 0
+	}
 	writeJSON(w, http.StatusOK, dto.QueryResult{
 		Items:            h.itemsToDto(r, user, items, parseItemFields(r)),
 		TotalRecordCount: total,
 		StartIndex:       start,
 	})
+}
+
+// parseNextUpCutoff 解析客户端的 NextUpDateCutoff（ISO 8601 或日期）。
+// 解析不了返回 0，由调用方回退到面板的回看时间窗。
+func parseNextUpCutoff(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05Z0700",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
 }
 
 func (h *Handler) parseItemQuery(r *http.Request, userID string) store.ItemQuery {

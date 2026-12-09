@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"lime/internal/dto"
 	"lime/internal/store"
@@ -45,6 +46,7 @@ func (h *Handler) homeScreenSections(w http.ResponseWriter, r *http.Request) {
 	sections := []homeScreenSectionInfo{
 		{Section: "RecentlyAddedMovies", DisplayText: "最近添加", ViewMode: "Landscape"},
 		{Section: "ContinueWatching", DisplayText: "继续观看", ViewMode: "Landscape"},
+		{Section: "NextUp", DisplayText: "接下来观看", ViewMode: "Landscape"},
 		{Section: "MyMedia", DisplayText: "媒体库", ViewMode: "Landscape"},
 	}
 
@@ -112,6 +114,31 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 			if it, ok := byID[id]; ok {
 				rows = append(rows, it)
 			}
+		}
+		items = h.itemsToDto(r, user, rows)
+
+	case "NextUp":
+		v := r.URL.Query()
+		includeResumable := queryBoolDefault(v.Get("EnableResumable"), h.nextUpIncludeResumable())
+		includeRewatching := queryBoolDefault(v.Get("EnableRewatching"), false)
+		cutoff := parseNextUpCutoff(v.Get("NextUpDateCutoff"))
+		if cutoff == 0 {
+			if days := h.nextUpLookbackDays(); days > 0 {
+				cutoff = time.Now().AddDate(0, 0, -days).Unix()
+			}
+		}
+		rows, _, err := h.db.NextUpQuery(store.NextUpOptions{
+			UserID:            user.ID,
+			Limit:             12,
+			LibraryIDs:        libIDs,
+			MaxRating:         maxRatingOf(user),
+			IncludeResumable:  includeResumable,
+			IncludeRewatching: includeRewatching,
+			DateCutoff:        cutoff,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
 		}
 		items = h.itemsToDto(r, user, rows)
 

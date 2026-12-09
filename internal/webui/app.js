@@ -2335,13 +2335,42 @@
       </div>
       <div class="panel" data-sys="basic"><h3>搜索</h3>
         <div class="row">
-          <label class="check-field">
-            <input type="checkbox" id="searchPersonFallback" ${settings.SearchPersonFallback ? 'checked' : ''}>
-            <span>搜索词等于演员名时一并返回其作品</span>
-          </label>
+          <span class="muted">演员作品兜底</span>
+          <select id="searchPersonMatch" style="max-width:180px">
+            ${[['off', '关闭'], ['exact', '完全相等'], ['prefix', '开头匹配'], ['contains', '包含']].map(([v, label]) =>
+              `<option value="${v}" ${(settings.SearchPersonMatch || 'exact') === v ? 'selected' : ''}>${label}</option>`).join('')}
+          </select>
+          <span class="muted">搜索结果顺序</span>
+          <select id="searchMatchOrder" style="max-width:180px">
+            <option value="title" ${settings.SearchMatchOrder === 'person' ? '' : 'selected'}>片名优先（推荐）</option>
+            <option value="person" ${settings.SearchMatchOrder === 'person' ? 'selected' : ''}>演员作品优先</option>
+          </select>
           <button class="primary" data-action="save-settings">保存搜索</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">给没有人物搜索入口的客户端（爆米花、Infuse）用：搜索词完全等于某个演员名时，把他的作品附在结果里。默认开启；觉得搜索演员名时作品重复（SenPlayer / Hills 这类本来就有演员卡），可以在这里关掉。</p>
+        <div class="row" style="margin-top:10px">
+          <label class="check-field">
+            <input type="checkbox" id="searchPersonActorOnly" ${settings.SearchPersonActorOnly === false ? '' : 'checked'}>
+            <span>兜底只匹配演员署名（不含导演/编剧）</span>
+          </label>
+        </div>
+        <p class="muted" style="margin:8px 0 0">给没有人物搜索入口的客户端（爆米花、Infuse）用：搜索词命中演员名时，把他的作品附在结果里。默认「完全相等 + 片名优先 + 只认演员」；前缀/包含会带出更多作品，可能明显变多。</p>
+      </div>
+      <div class="panel" data-sys="basic"><h3>接下来观看</h3>
+        <div class="row">
+          <span class="muted">回看时间窗</span>
+          <select id="nextupLookbackDays" style="max-width:180px">
+            ${[[365, '最近 365 天'], [90, '最近 90 天'], [30, '最近 30 天'], [0, '不限']].map(([v, label]) =>
+              `<option value="${v}" ${Number(settings.NextUpLookbackDays) === v ? 'selected' : ''}>${label}</option>`).join('')}
+          </select>
+          <button class="primary" data-action="save-settings">保存接下来观看</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label class="check-field">
+            <input type="checkbox" id="nextupIncludeResumable" ${settings.NextUpIncludeResumable ? 'checked' : ''}>
+            <span>包含看到一半的本集（会和「继续观看」重复）</span>
+          </label>
+        </div>
+        <p class="muted" style="margin:8px 0 0">默认不包含没看完的本集：「接下来观看」只显示上一集已看完、下一集还没开始的剧；看到一半的剧只留在「继续观看」。客户端显式传 EnableResumable 时以客户端为准。</p>
       </div>
       <div class="panel" data-sys="basic"><h3>剧集显示</h3>
         <div class="kv">
@@ -3049,8 +3078,16 @@
         }
         const realtimeEl = $('#realtimeMonitor');
         if (realtimeEl) body.RealtimeMonitor = realtimeEl.checked;
-        const personFallbackEl = $('#searchPersonFallback');
-        if (personFallbackEl) body.SearchPersonFallback = personFallbackEl.checked;
+        const personMatchEl = $('#searchPersonMatch');
+        if (personMatchEl) body.SearchPersonMatch = personMatchEl.value;
+        const matchOrderEl = $('#searchMatchOrder');
+        if (matchOrderEl) body.SearchMatchOrder = matchOrderEl.value;
+        const actorOnlyEl = $('#searchPersonActorOnly');
+        if (actorOnlyEl) body.SearchPersonActorOnly = actorOnlyEl.checked;
+        const nextUpIncludeEl = $('#nextupIncludeResumable');
+        if (nextUpIncludeEl) body.NextUpIncludeResumable = nextUpIncludeEl.checked;
+        const nextUpLookbackEl = $('#nextupLookbackDays');
+        if (nextUpLookbackEl) body.NextUpLookbackDays = parseInt(nextUpLookbackEl.value || '365', 10);
         const seriesViewEl = $('#seriesView');
         if (seriesViewEl) body.SeriesView = seriesViewEl.value;
         const resolveModeEl = $('#resolveMode');

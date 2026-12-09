@@ -168,6 +168,59 @@ func (d *DB) ListPersons(search string, start, limit int) ([]PersonImage, int, e
 	return d.ListPersonsInLibraries(search, start, limit, nil, true)
 }
 
+// PersonNamesMatching 按搜索兜底的匹配强度找演员名。
+// mode: exact（完全相等）/ prefix（开头）/ contains（包含）。
+// actorOnly 时只返回有演员署名的名字；limit<=0 时默认 10。
+func (d *DB) PersonNamesMatching(search, mode string, actorOnly bool, limit int) ([]string, error) {
+	s := strings.TrimSpace(search)
+	if s == "" {
+		return []string{}, nil
+	}
+	where := []string{"p.name <> ''"}
+	args := []any{}
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "prefix":
+		where = append(where, `p.name LIKE ? ESCAPE '\'`)
+		args = append(args, likePrefix(s))
+	case "contains":
+		where = append(where, `p.name LIKE ? ESCAPE '\'`)
+		args = append(args, likeContains(s))
+	default: // exact 以及未知值都按精确处理，避免退化成模糊匹配
+		where = append(where, "p.name = ? COLLATE NOCASE")
+		args = append(args, s)
+	}
+	if actorOnly {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM item_persons ip
+			WHERE ip.name_lower = LOWER(p.name) AND ip.is_actor = 1)`)
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := d.Query(`SELECT p.name FROM persons p WHERE `+strings.Join(where, " AND ")+
+		` ORDER BY p.name COLLATE NOCASE LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0, limit)
+	seen := make(map[string]bool, limit)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 // ListPersonsInLibraries 只返回出现在指定媒体库里的演员。
 // all=true 或 libraryIDs 为空时退回全部演员。第三方工具（mdc_ng）
 // 用管理员 Key + userId 查演员时，靠它把范围缩到该用户可见的库。
@@ -178,7 +231,8 @@ func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs 
 		SELECT 1 FROM item_persons ip
 		WHERE ip.name_lower = LOWER(p.name) AND ip.is_actor = 1)`
 	args := []any{}
-	if s := strings.TrimSpace(search); s != "" {
+	s := strings.TrimSpace(search)
+	if s != "" {
 		where += ` AND p.name LIKE ? ESCAPE '\'`
 		args = append(args, likeContains(s))
 	}
@@ -199,20 +253,29 @@ func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs 
 		return nil, 0, err
 	}
 
+	order := `p.name COLLATE NOCASE`
+	orderArgs := []any{}
+	if s != "" {
+		// 演员搜索先按匹配度：完全相等 > 开头 > 包含，再按名字。
+		order = `CASE WHEN p.name COLLATE NOCASE = ? THEN 0
+			WHEN p.name LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, ` + order
+		orderArgs = append(orderArgs, s, likePrefix(s))
+	}
 	sqlText := `SELECT p.id, p.name, p.image_url,
 		COALESCE((SELECT MIN(i.created_at) FROM item_persons ip
 			JOIN items i ON i.id = ip.item_id
 			WHERE ip.name_lower = LOWER(p.name) AND ip.is_actor = 1), 0)
-		FROM persons p WHERE ` + where + ` ORDER BY p.name COLLATE NOCASE`
+		FROM persons p WHERE ` + where + ` ORDER BY ` + order
+	pageArgs := append(append([]any{}, args...), orderArgs...)
 	if limit > 0 {
 		sqlText += ` LIMIT ? OFFSET ?`
-		args = append(args, limit, max0(start))
+		pageArgs = append(pageArgs, limit, max0(start))
 	} else if start > 0 {
 		sqlText += ` LIMIT -1 OFFSET ?`
-		args = append(args, start)
+		pageArgs = append(pageArgs, start)
 	}
 
-	rows, err := d.Query(sqlText, args...)
+	rows, err := d.Query(sqlText, pageArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -364,6 +427,11 @@ func flushPersons(tx *sql.Tx, people []PersonImage, now int64) error {
 func likeContains(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return "%" + r.Replace(s) + "%"
+}
+
+func likePrefix(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s) + "%"
 }
 
 func scanPersonImage(row interface {
