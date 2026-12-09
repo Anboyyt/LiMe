@@ -77,6 +77,10 @@ type Scanner struct {
 	// 扁平仓库（按年份平铺）必须按标题归并，否则整个目录塌缩成一个条目。
 	dirMu       sync.Mutex
 	dirTitleDir map[string]bool
+
+	// 同目录本地元数据/图片签名缓存：一次扫描里每个目录只 ReadDir 一次。
+	sigMu    sync.Mutex
+	sigCache map[string]string
 }
 
 // Status 是给运维面板看的扫描状态快照。
@@ -184,6 +188,8 @@ type fileRef struct {
 	RelPath string
 	Mtime   int64
 	Size    int64
+	// MetaSig 是同目录（剧集还含剧集根目录）NFO/海报的签名。
+	MetaSig string
 }
 
 type entry struct {
@@ -199,6 +205,10 @@ type entry struct {
 	Poster   string
 	Backdrop string
 	Show     *nfo.Metadata // 剧集根目录的 tvshow.nfo
+	// 剧集根目录的本地海报/背景图；单集目录里通常没有剧集图。
+	SeriesPoster   string
+	SeriesBackdrop string
+	MetaSig        string
 }
 
 // applier 既可以是 *store.DB，也可以是 *store.Batch。
@@ -476,6 +486,10 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 }
 
 func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool) (int, error) {
+	// 每次扫描重新算目录签名，避免目录内容已变、缓存还停在旧值。
+	s.sigMu.Lock()
+	s.sigCache = make(map[string]string)
+	s.sigMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -628,7 +642,9 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				}
 				ref.Mtime = info.ModTime().Unix()
 				ref.Size = info.Size()
-				if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size {
+				ref.MetaSig = s.metaSigForFile(path)
+				if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size &&
+					stub.MetaSig == ref.MetaSig {
 					atomic.AddInt64(&skipped, 1)
 					return nil
 				}
@@ -1061,8 +1077,12 @@ func parseEntry(f fileRef) (entry, error) {
 	dir := filepath.Dir(f.Path)
 	local := nfo.Load(dir, stem)
 	var show *nfo.Metadata
+	var seriesPoster, seriesBackdrop string
 	if meta.IsEpisode {
 		show = nfo.LoadSeries(dir)
+		root := seriesRootDir(dir)
+		seriesPoster = show.PosterFile(root, "tvshow")
+		seriesBackdrop = show.BackdropFile(root, "tvshow")
 	}
 	if local != nil {
 		if !meta.IsEpisode && local.Title != "" {
@@ -1080,16 +1100,19 @@ func parseEntry(f fileRef) (entry, error) {
 	backdrop := local.BackdropFile(dir, stem)
 
 	return entry{
-		Path:     f.Path,
-		RelPath:  f.RelPath,
-		Mtime:    f.Mtime,
-		Size:     f.Size,
-		Info:     info,
-		Meta:     meta,
-		Local:    local,
-		Poster:   poster,
-		Backdrop: backdrop,
-		Show:     show,
+		Path:           f.Path,
+		RelPath:        f.RelPath,
+		Mtime:          f.Mtime,
+		Size:           f.Size,
+		Info:           info,
+		Meta:           meta,
+		Local:          local,
+		Poster:         poster,
+		Backdrop:       backdrop,
+		Show:           show,
+		SeriesPoster:   seriesPoster,
+		SeriesBackdrop: seriesBackdrop,
+		MetaSig:        f.MetaSig,
 	}, nil
 }
 
@@ -1226,16 +1249,17 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 			TmdbID:         meta.TmdbID,
 			CreatedAt:      createdAt,
 		}
-		applySeriesLocalMeta(series, e.Show)
+		applySeriesLocalMeta(series, e.Show, e.SeriesPoster, e.SeriesBackdrop)
+		hasSeriesLocal := e.Show != nil || e.SeriesPoster != "" || e.SeriesBackdrop != ""
 		needSeries := cache == nil || !cache.series[seriesID] ||
-			(e.Show != nil && !cache.local[seriesID])
+			(hasSeriesLocal && !cache.local[seriesID])
 		if needSeries {
 			if err := w.UpsertItem(series); err != nil {
 				return "", err
 			}
 			if cache != nil {
 				cache.series[seriesID] = true
-				if e.Show != nil {
+				if hasSeriesLocal {
 					cache.local[seriesID] = true
 				}
 			}
@@ -1352,6 +1376,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		ProbeStatus: "none",
 		StrmMtime:   e.Mtime,
 		StrmSize:    e.Size,
+		MetaSig:     e.MetaSig,
 	}); err != nil {
 		return "", err
 	}
@@ -1406,7 +1431,14 @@ func applyLocalMeta(item *store.Item, e entry) {
 
 // applySeriesLocalMeta 把剧集根目录 tvshow.nfo 的元数据写到 Series 条目。
 // 单集自己的 NFO 只属于那一集；演员、简介、类型这些是剧级的。
-func applySeriesLocalMeta(item *store.Item, m *nfo.Metadata) {
+func applySeriesLocalMeta(item *store.Item, m *nfo.Metadata, poster, backdrop string) {
+	// 本地图片优先，即使没有 tvshow.nfo 也要挂上 folder.jpg/poster.jpg。
+	if poster != "" {
+		item.ImagePath = "local:" + filepath.ToSlash(poster)
+	}
+	if backdrop != "" {
+		item.BackdropPath = "local:" + filepath.ToSlash(backdrop)
+	}
 	if m == nil {
 		return
 	}
@@ -1726,6 +1758,7 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 			RelPath: filepath.ToSlash(rel),
 			Mtime:   info.ModTime().Unix(),
 			Size:    info.Size(),
+			MetaSig: localMetaSigForFile(src.StrmPath),
 		})
 		if err != nil {
 			continue
@@ -1948,6 +1981,7 @@ func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier
 		RelPath: filepath.ToSlash(rel),
 		Mtime:   info.ModTime().Unix(),
 		Size:    info.Size(),
+		MetaSig: localMetaSigForFile(path),
 	})
 	if err != nil {
 		return "", err

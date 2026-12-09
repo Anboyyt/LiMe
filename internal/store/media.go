@@ -25,6 +25,7 @@ type MediaSource struct {
 	ProbeStatus   string
 	StrmMtime     int64
 	StrmSize      int64
+	MetaSig       string
 	UpdatedAt     time.Time
 }
 
@@ -126,9 +127,9 @@ WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`,
 INSERT INTO media_sources (
   id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
   size, container, file_name, version_name, sort_rank,
-  duration_ticks, probe_status, strm_mtime, strm_size,
+  duration_ticks, probe_status, strm_mtime, strm_size, meta_sig,
   ingested_at, notified_at, updated_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   item_id = excluded.item_id,
   strm_path = excluded.strm_path,
@@ -148,11 +149,12 @@ ON CONFLICT(id) DO UPDATE SET
                       THEN media_sources.probe_status ELSE excluded.probe_status END,
   strm_mtime = excluded.strm_mtime,
   strm_size = excluded.strm_size,
+  meta_sig = excluded.meta_sig,
   -- ingested_at / notified_at 保留原值：重扫旧文件不能再次触发入库通知
   updated_at = excluded.updated_at`,
 		src.ID, src.ItemID, src.StrmPath, src.URL, src.Cloud, src.DriveID, src.CloudFileID, src.SHA1ETag,
 		src.Size, src.Container, src.FileName, src.VersionName, src.SortRank,
-		src.DurationTicks, src.ProbeStatus, src.StrmMtime, src.StrmSize,
+		src.DurationTicks, src.ProbeStatus, src.StrmMtime, src.StrmSize, src.MetaSig,
 		now, 0, now,
 	)
 	return err
@@ -437,15 +439,16 @@ func scanMediaStream(rows *sql.Rows) (*MediaStream, error) {
 
 // SourceStub 是快速扫描用的片源摘要：只保留判断文件是否变化所需的字段。
 type SourceStub struct {
-	MTime int64
-	Size  int64
+	MTime   int64
+	Size    int64
+	MetaSig string
 }
 
 // SourceSnapshot 返回某库已有片源的 strm_path -> mtime/size。
 // 快速扫描用它跳过未变化的 .strm，避免重新解析和写库。
 func (d *DB) SourceSnapshot(libraryID string) (map[string]SourceStub, error) {
 	rows, err := d.Query(`
-SELECT ms.strm_path, ms.strm_mtime, ms.strm_size
+SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.meta_sig, '')
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.library_id = ?`, libraryID)
@@ -458,7 +461,7 @@ WHERE i.library_id = ?`, libraryID)
 	for rows.Next() {
 		var path string
 		var stub SourceStub
-		if err := rows.Scan(&path, &stub.MTime, &stub.Size); err != nil {
+		if err := rows.Scan(&path, &stub.MTime, &stub.Size, &stub.MetaSig); err != nil {
 			return nil, err
 		}
 		out[path] = stub
@@ -485,7 +488,7 @@ func PathHash(s string) uint64 {
 // 100 万条时字符串 map 约 100–200MB，哈希 map 约 40–50MB。
 func (d *DB) SourceSnapshotHashed(libraryID string) (map[uint64]SourceStub, error) {
 	rows, err := d.Query(`
-SELECT ms.strm_path, ms.strm_mtime, ms.strm_size
+SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.meta_sig, '')
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.library_id = ?`, libraryID)
@@ -498,7 +501,7 @@ WHERE i.library_id = ?`, libraryID)
 	for rows.Next() {
 		var path string
 		var stub SourceStub
-		if err := rows.Scan(&path, &stub.MTime, &stub.Size); err != nil {
+		if err := rows.Scan(&path, &stub.MTime, &stub.Size, &stub.MetaSig); err != nil {
 			return nil, err
 		}
 		out[PathHash(path)] = stub

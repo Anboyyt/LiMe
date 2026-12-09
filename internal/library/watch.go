@@ -178,6 +178,8 @@ func (w *Watcher) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	pending := make(map[string]struct{})
+	// 目录 -> 是否需要递归：NFO/海报后到时，要把同目录的 .strm 重新解析。
+	metaDirs := make(map[string]bool)
 	removed := make(map[string]struct{})
 	// 扫描进行中时的事件不丢，攒到扫描结束后再处理。
 	deferred := make(map[string]struct{})
@@ -195,7 +197,7 @@ func (w *Watcher) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			w.handleEvent(fsw, ev, pending, removed)
+			w.handleEvent(fsw, ev, pending, metaDirs, removed)
 		case err, ok := <-fsw.Errors:
 			if !ok {
 				continue
@@ -234,6 +236,16 @@ func (w *Watcher) Run(ctx context.Context) {
 			}
 			w.addParentWatches(fsw, current)
 		case <-ticker.C:
+			// 元数据/图片事件先转成目录里的 .strm，再和普通事件一起走 debounce。
+			// 扫描进行中就先攒着，避免和全量扫描抢磁盘。
+			if !w.scanner.Status().Running && len(metaDirs) > 0 {
+				for dir, recursive := range metaDirs {
+					if st, err := os.Stat(dir); err == nil && st.IsDir() {
+						w.queueDir(dir, recursive, pending)
+					}
+				}
+				clear(metaDirs)
+			}
 			for p := range pending {
 				deferred[p] = struct{}{}
 			}
@@ -623,7 +635,7 @@ func (w *Watcher) warnWatchLimit(err error) {
 		"err", err, "hint", "raise fs.inotify.max_user_watches if this is ENOSPC")
 }
 
-func (w *Watcher) handleEvent(fsw *fsnotify.Watcher, ev fsnotify.Event, pending, removed map[string]struct{}) {
+func (w *Watcher) handleEvent(fsw *fsnotify.Watcher, ev fsnotify.Event, pending map[string]struct{}, metaDirs map[string]bool, removed map[string]struct{}) {
 	if ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
 		// 文件或目录被删/改名：稍后确认路径真的不在了再清理。
 		// Rename 同时可能对应新路径的 Create，新路径走下面的逻辑。
@@ -640,6 +652,22 @@ func (w *Watcher) handleEvent(fsw *fsnotify.Watcher, ev fsnotify.Event, pending,
 		}
 	}
 
+	// NFO/海报/背景图后到时，扫描时已经读过一次 STRM，不会再看第二次。
+	// 这里把所在目录标脏，ticker 时把同目录（或剧集目录树）的 .strm 重新解析。
+	if isLocalMetaFile(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Chmod|fsnotify.Rename) != 0 {
+		if w.inLibrary(ev.Name) {
+			dir := filepath.Dir(ev.Name)
+			recursive := strings.EqualFold(filepath.Base(ev.Name), "tvshow.nfo") ||
+				strings.EqualFold(filepath.Base(ev.Name), "season.nfo") ||
+				hasSubdir(dir)
+			if metaDirs[dir] {
+				recursive = true
+			}
+			metaDirs[dir] = recursive
+		}
+		return
+	}
+
 	if !isSTRM(ev.Name) {
 		return
 	}
@@ -648,6 +676,42 @@ func (w *Watcher) handleEvent(fsw *fsnotify.Watcher, ev fsnotify.Event, pending,
 	if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Chmod) != 0 {
 		pending[ev.Name] = struct{}{}
 	}
+}
+
+// queueDir 把一个目录里的 .strm 加进待解析队列；recursive 时连子目录一起。
+func (w *Watcher) queueDir(dir string, recursive bool, pending map[string]struct{}) {
+	if recursive {
+		w.queueTree(dir, pending)
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if isSTRM(p) {
+			pending[p] = struct{}{}
+		}
+	}
+}
+
+// hasSubdir 判断目录下是否还有子目录。
+// 有子目录时（剧集根目录、多版本目录、分类目录）海报/NFO 变化要递归刷新。
+func hasSubdir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Watcher) queueTree(root string, pending map[string]struct{}) {

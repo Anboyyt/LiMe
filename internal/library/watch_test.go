@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -328,5 +329,62 @@ func TestWatchStatusTracksMissedDirs(t *testing.T) {
 	}
 	if sameRoots([]string{"/a"}, map[string]struct{}{"/a": {}, "/b": {}}) {
 		t.Fatal("sameRoots should detect removed root")
+	}
+}
+
+// 实时监控：STRM 已入库、poster 后到时，也要重新解析并补上海报。
+func TestRealtimeWatcherPicksUpLatePoster(t *testing.T) {
+	root := t.TempDir()
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	sc := New(db, logger)
+	ingested := make(chan int, 2)
+	w := NewWatcher(db, sc, logger, 100*time.Millisecond, func(ids []string) {
+		select {
+		case ingested <- len(ids):
+		default:
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	time.Sleep(300 * time.Millisecond)
+
+	dir := filepath.Join(root, "电影", "测试片 (2026) {tmdb-1}")
+	strmPath := filepath.Join(dir, "测试片.2026.1080p.strm")
+	writeStrm(t, strmPath,
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
+	select {
+	case <-ingested:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not ingest new strm")
+	}
+	if got := itemColumn(t, db, "image_path", "Movie"); got != "" {
+		t.Fatalf("initial image_path = %q, want empty", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "poster.jpg"), []byte("jpg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got := itemColumn(t, db, "image_path", "Movie"); strings.Contains(got, "poster.jpg") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("poster was not picked up, image_path = %q", itemColumn(t, db, "image_path", "Movie"))
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
