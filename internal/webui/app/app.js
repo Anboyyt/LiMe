@@ -589,6 +589,11 @@
 
   async function route() {
     const seq = ++routeSeq;
+    // 有的 WebView 在 #view 重绘后会丢焦点，空格/删除键就落到页面上
+    // （空格滚一屏、Backspace 走历史），看起来像「一直往上滚动」。
+    // 路由前记下搜索框是否聚焦，渲染完再恢复，且不触发滚动。
+    const searchEl = $('#search');
+    const keepSearchFocus = document.activeElement === searchEl;
     teardownHeroMotion();
     restoreScrollY = scrollPos.get(location.hash || '#/') || 0;
     if (homeObserver) {
@@ -628,7 +633,16 @@
       // 有保存位置（浏览器后退）就恢复；新打开搜索/详情时明确回顶部。
       // 之前只处理 restoreScrollY > 0，新页面会沿用旧滚动位置，结果页
       // 变短时浏览器再向上夹紧，看起来像画面自己往上跑。
-      requestAnimationFrame(() => window.scrollTo({ top: restoreScrollY || 0 }));
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: restoreScrollY || 0 });
+        const active = document.activeElement;
+        // 搜索页渲染后如果焦点掉到 body，主动还给搜索框，否则空格/删除键
+        // 会落到页面上（空格滚一屏、Backspace 走历史）。
+        const lostFocus = !active || active === document.body || active === document.documentElement;
+        if (searchEl && (keepSearchFocus || (name === 'search' && lostFocus))) {
+          try { searchEl.focus({ preventScroll: true }); } catch (e) { searchEl.focus(); }
+        }
+      });
     }
   }
 
@@ -2079,6 +2093,15 @@
     const rate = parseFloat(e.target.value) || 1;
     $('#video').playbackRate = rate;
     store.set('lime.rate', String(rate));
+  });
+  // 停止老内核/部分 WebView 的「Backspace = 后退」：焦点不在输入框时
+  // 按删除键会直接换页，配合滚动恢复看起来像页面一直往上跑。
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Backspace') return;
+    const t = e.target || {};
+    const tag = (t.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return;
+    e.preventDefault();
   });
   window.addEventListener('keydown', (e) => {
     if ($('#player').classList.contains('hidden')) return;

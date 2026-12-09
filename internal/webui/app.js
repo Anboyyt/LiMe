@@ -530,6 +530,9 @@
   async function route() {
     routeSeq++;
     const restoreViewScroll = viewScroll.get(location.hash || '#/overview') || 0;
+    // 部分 WebView 重绘后会丢焦点，空格/删除键落到页面上会滚动或后退。
+    const searchEl = $('#search');
+    const keepSearchFocus = document.activeElement === searchEl;
     if (taskPollTimer) { clearInterval(taskPollTimer); taskPollTimer = null; }
     stopUserPolling();
     if (userDetail) closeUserDetail();
@@ -561,6 +564,11 @@
       requestAnimationFrame(() => {
         const v = $('#view');
         if (v) v.scrollTop = restoreViewScroll;
+        const active = document.activeElement;
+        const lostFocus = !active || active === document.body || active === document.documentElement;
+        if (searchEl && (keepSearchFocus || (name === 'search' && lostFocus))) {
+          try { searchEl.focus({ preventScroll: true }); } catch (e) { searchEl.focus(); }
+        }
       });
     } catch (e) {
       if (e && e.stale) return;
@@ -4344,6 +4352,14 @@
     }
   });
 
+  // 焦点不在输入框时，阻止老内核的 Backspace 后退行为。
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Backspace') return;
+    const t = e.target || {};
+    const tag = (t.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return;
+    e.preventDefault();
+  });
   window.addEventListener('hashchange', () => {
     const v = $('#view');
     const h = location.hash || '#/overview';
