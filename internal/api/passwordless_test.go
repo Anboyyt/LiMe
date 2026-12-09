@@ -51,7 +51,7 @@ func TestPasswordlessLoginOnlyIPv4LAN(t *testing.T) {
 		{"private 172.16", "172.16.0.9:1234", http.StatusOK},
 		{"loopback", "127.0.0.1:1234", http.StatusOK},
 		{"public", "8.8.8.8:1234", http.StatusUnauthorized},
-		{"ipv6 global", "[240e:b8f::1]:1234", http.StatusUnauthorized},
+		{"ipv6 global", "[2001:db8::1]:1234", http.StatusUnauthorized},
 		{"ipv6 ula", "[fd00::1]:1234", http.StatusUnauthorized},
 		{"ipv6 mapped public", "[::ffff:8.8.8.8]:1234", http.StatusUnauthorized},
 	}
@@ -103,7 +103,7 @@ func TestPasswordlessTokenRestrictedToLAN(t *testing.T) {
 	if rr := doAt(f.env.handler, http.MethodGet, "/Users/Me", nil, auth.AccessToken, "8.8.8.8:1234"); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("public token = %d, want 401", rr.Code)
 	}
-	if rr := doAt(f.env.handler, http.MethodGet, "/Users/Me", nil, auth.AccessToken, "[240e:b8f::1]:1234"); rr.Code != http.StatusUnauthorized {
+	if rr := doAt(f.env.handler, http.MethodGet, "/Users/Me", nil, auth.AccessToken, "[2001:db8::1]:1234"); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("IPv6 token = %d, want 401", rr.Code)
 	}
 }
