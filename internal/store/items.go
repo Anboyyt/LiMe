@@ -1232,8 +1232,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 		args = append(args, condArgs...)
 
 		rank = buildSearchRank(q.MatchOrder, term,
-			titleCond, titleArgs, pinyinCond, pinyinArgs,
-			actorCond, actorArgs, genreCond, genreArgs)
+			titleCond, titleArgs, actorCond, actorArgs, genreCond, genreArgs)
 	}
 	if len(q.Genres) > 0 {
 		// 走 item_genres 关联表，避免每行展开 genres JSON。
@@ -1334,13 +1333,15 @@ func (d *DB) genreSearchCond(term string) (string, []any) {
 
 // buildSearchRank 生成命中来源排序：
 //
-//	title 模式：片名完全相等 0 > 开头匹配 1 > 片名其他命中 2 > 演员作品 3 > 类型 4
+//	title 模式：片名完全相等 0 > 开头匹配 1 > 片名/拼音其他命中 2 > 演员作品 3 > 类型 4
 //	person 模式：演员作品 0 > 片名完全相等 1 > 开头匹配 2 > 片名其他命中 3 > 类型 4
 //
-// 同一部片既命中片名又命中演员时，按 CASE 的先后来，title 模式下片名优先。
+// 「片名/拼音其他命中」用 ELSE 兜底，不在 ORDER BY 里重复跑一次 FTS；
+// 只有搜索词恰好是类型名时才显式判断标题，否则纯类型结果会被标题包含挤到后面。
+// 代价是：演员名恰好也是某片名子串时，该片算演员档；用户要的是演员作品
+// 不要抢在片名前面，这个取舍偏向性能。
 func buildSearchRank(matchOrder, term string,
 	titleCond string, titleArgs []any,
-	pinyinCond string, pinyinArgs []any,
 	actorCond string, actorArgs []any,
 	genreCond string, genreArgs []any) *searchRank {
 	exactCond := `(items.name COLLATE NOCASE = ? OR items.original_title COLLATE NOCASE = ? OR items.sort_name COLLATE NOCASE = ?)`
@@ -1348,12 +1349,6 @@ func buildSearchRank(matchOrder, term string,
 	prefixCond := `(items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ?)`
 	prefix := term + "%"
 	prefixArgs := []any{prefix, prefix, prefix}
-
-	titleHitCond, titleHitArgs := titleCond, titleArgs
-	if pinyinCond != "" {
-		titleHitCond = "(" + titleCond + " OR " + pinyinCond + ")"
-		titleHitArgs = append(append([]any{}, titleArgs...), pinyinArgs...)
-	}
 
 	var parts []string
 	var rankArgs []any
@@ -1363,15 +1358,21 @@ func buildSearchRank(matchOrder, term string,
 	}
 
 	personFirst := strings.EqualFold(matchOrder, "person") && actorCond != ""
+	titleElse := 2
 	if personFirst {
+		titleElse = 3
 		add(actorCond, actorArgs, 0)
 		add(exactCond, exactArgs, 1)
 		add(prefixCond, prefixArgs, 2)
-		add(titleHitCond, titleHitArgs, 3)
+		if genreCond != "" {
+			add(titleCond, titleArgs, 3)
+		}
 	} else {
 		add(exactCond, exactArgs, 0)
 		add(prefixCond, prefixArgs, 1)
-		add(titleHitCond, titleHitArgs, 2)
+		if genreCond != "" {
+			add(titleCond, titleArgs, 2)
+		}
 		if actorCond != "" {
 			add(actorCond, actorArgs, 3)
 		}
@@ -1380,7 +1381,7 @@ func buildSearchRank(matchOrder, term string,
 		add(genreCond, genreArgs, 4)
 	}
 	return &searchRank{
-		expr: "CASE " + strings.Join(parts, " ") + " ELSE 5 END",
+		expr: fmt.Sprintf("CASE %s ELSE %d END", strings.Join(parts, " "), titleElse),
 		args: rankArgs,
 	}
 }
