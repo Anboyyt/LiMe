@@ -120,6 +120,21 @@ type MediaSourceDto struct {
 	MediaStreams               []MediaStreamDto `json:"MediaStreams"`
 	DefaultAudioStreamIndex    *int             `json:"DefaultAudioStreamIndex,omitempty"`
 	DefaultSubtitleStreamIndex *int             `json:"DefaultSubtitleStreamIndex,omitempty"`
+
+	// jellyfin-sdk-kotlin 的 MediaSourceInfo 把下面这些字段定义为**无默认值的
+	// 必填**，缺任何一个客户端都会整段反序列化失败（Flow 报 Deserialization
+	// failed，首页随机推荐行也会静默消失）。值按 Jellyfin 对远程 HTTP 源的行为填。
+	ReadAtNativeFramerate  bool   `json:"ReadAtNativeFramerate"`
+	IgnoreDts              bool   `json:"IgnoreDts"`
+	IgnoreIndex            bool   `json:"IgnoreIndex"`
+	GenPtsInput            bool   `json:"GenPtsInput"`
+	IsInfiniteStream       bool   `json:"IsInfiniteStream"`
+	RequiresOpening        bool   `json:"RequiresOpening"`
+	RequiresClosing        bool   `json:"RequiresClosing"`
+	RequiresLooping        bool   `json:"RequiresLooping"`
+	SupportsProbing        bool   `json:"SupportsProbing"`
+	TranscodingSubProtocol string `json:"TranscodingSubProtocol"`
+	HasSegments            bool   `json:"HasSegments"`
 }
 
 type MediaStreamDto struct {
@@ -147,11 +162,14 @@ type MediaStreamDto struct {
 	ChannelLayout          string   `json:"ChannelLayout,omitempty"`
 	IsDefault              bool     `json:"IsDefault"`
 	IsForced               bool     `json:"IsForced"`
+	IsHearingImpaired      bool     `json:"IsHearingImpaired"`
+	IsOriginal             bool     `json:"IsOriginal"`
 	IsExternal             bool     `json:"IsExternal"`
 	IsTextSubtitleStream   bool     `json:"IsTextSubtitleStream"`
 	SupportsExternalStream bool     `json:"SupportsExternalStream"`
-	DeliveryMethod         string   `json:"DeliveryMethod"`
-	DeliveryUrl            string   `json:"DeliveryUrl,omitempty"`
+	// 只能取 Encode/Embed/External/Hls/Drop，且不适用于普通音视频轨道。
+	DeliveryMethod string `json:"DeliveryMethod,omitempty"`
+	DeliveryUrl    string `json:"DeliveryUrl,omitempty"`
 	Language               string   `json:"Language,omitempty"`
 	Title                  string   `json:"Title,omitempty"`
 	DisplayTitle           string   `json:"DisplayTitle"`

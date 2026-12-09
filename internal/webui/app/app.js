@@ -263,7 +263,9 @@
       return `/Items/${encodeURIComponent(it.Id)}/Images/Logo?tag=${encodeURIComponent(tag)}`;
     }
     // 让服务端按用途缩放，手机不必下载原图。
-    const w = width || (kind === 'Primary' ? 600 : 1600);
+    // 海报卡片最宽 168px，DPR 2 也就 336px；600 会多解码一倍多的像素，
+    // 滚动时明显抢主线程。
+    const w = width || (kind === 'Primary' ? 400 : 1600);
     return `/Items/${encodeURIComponent(it.Id)}/Images/${kind}?tag=${encodeURIComponent(tag)}&maxWidth=${w}`;
   }
 
@@ -282,7 +284,7 @@
     const id = it.SeriesPrimaryImageItemId || it.SeriesId;
     if (!id) return '';
     return `/Items/${encodeURIComponent(id)}/Images/Primary?tag=` +
-      `${encodeURIComponent(it.SeriesPrimaryImageTag)}&maxWidth=600`;
+      `${encodeURIComponent(it.SeriesPrimaryImageTag)}&maxWidth=400`;
   }
 
   function posterHTML(it) {
@@ -352,8 +354,11 @@
     const ep = epLabel(it);
     if (ep) {
       bits.push(`<span>${ep}</span>`);
-    } else if (it.Type === 'Series' && it.UserData && it.UserData.UnplayedItemCount > 0) {
-      bits.push(`<span>${it.UserData.UnplayedItemCount} 集未看</span>`);
+    } else if (it.Type === 'Series') {
+      if (it.RecursiveItemCount > 0) bits.push(`<span>${it.RecursiveItemCount} 集</span>`);
+      if (it.UserData && it.UserData.UnplayedItemCount > 0) {
+        bits.push(`<span>${it.UserData.UnplayedItemCount} 集未看</span>`);
+      }
     }
     if (it.UserData && it.UserData.Played) bits.push('<span class="seen">已看</span>');
     return bits.join('<span class="dot">·</span>');
@@ -1160,24 +1165,33 @@
     let nextItem = null;
     let isContinue = false;
     if (it.Type === 'Series') {
-      const [seasons, nextUp] = await Promise.all([
+      const [seasons, nextUp, mode] = await Promise.all([
         api(`/Shows/${encodeURIComponent(id)}/Seasons`),
         api(`/Shows/NextUp?SeriesId=${encodeURIComponent(id)}&Limit=1`),
+        seriesViewMode(),
       ]);
-      childrenHTML = seasonsSection(seasons.Items || []);
+      const seasonItems = seasons.Items || [];
+      childrenHTML = mode === 'episodes'
+        ? await allEpisodesSection(it, seasonItems)
+        : seasonsSection(seasonItems);
       nextItem = (nextUp.Items || [])[0] || null;
       isContinue = !!nextItem;
       if (!nextItem) {
         // 没看过：回退到第一季第一集，提供「开始观看」。
-        const firstSeason = (seasons.Items || [])[0];
-        if (firstSeason) {
-          const eps = await api(`/Shows/${encodeURIComponent(id)}/Episodes?SeasonId=${encodeURIComponent(firstSeason.Id)}&Limit=500`);
-          nextItem = (eps.Items || [])[0] || null;
+        // 全部集数模式已经拉过整部剧，直接复用，不再多打一次接口。
+        if (mode === 'episodes') {
+          nextItem = (state.allEpisodes && state.allEpisodes.items[0]) || null;
+        } else {
+          const firstSeason = seasonItems[0];
+          if (firstSeason) {
+            const eps = await api(`/Shows/${encodeURIComponent(id)}/Episodes?SeasonId=${encodeURIComponent(firstSeason.Id)}&Limit=500`);
+            nextItem = (eps.Items || [])[0] || null;
+          }
         }
       }
     } else if (it.Type === 'Season') {
       const eps = await api(`/Shows/${encodeURIComponent(it.SeriesId)}/Episodes?SeasonId=${encodeURIComponent(it.Id)}&Limit=500`);
-      childrenHTML = episodeSection(eps.Items || []);
+      childrenHTML = episodeSection(eps.Items || [], seasonEpisodeSub(it));
     } else if (it.Type === 'Episode' && it.SeriesId) {
       // NextUp 直接给出「下一集未看」，比拉整部剧所有集再排序便宜得多，
       // 长剧也不会因为服务端默认分页截断而找不到下一集。
@@ -1271,6 +1285,7 @@
             <h1>${esc(it.Name)}</h1>
             ${original}
             <div class="meta">${meta}${progress ? `<span class="dot"></span>${progress}` : ''}${ud.IsFavorite ? '<span class="dot"></span><span class="badge">★ 收藏</span>' : ''}</div>
+            ${collectionStats(it)}
             ${genres ? `<div class="genre-row">${genres}</div>` : ''}
             <div class="detail-actions">
               ${playable ? `<button class="btn primary" id="playBtn">${ud.PlaybackPositionTicks ? '继续观看' : '开始观看'}</button>` : ''}
@@ -1345,9 +1360,7 @@
           ud.PlaybackPositionTicks || 0, src ? src.MediaStreams : [], sources, idx);
       };
     });
-    view.querySelectorAll('[data-episode]').forEach((el) => {
-      el.onclick = () => { location.hash = `#/item/${encodeURIComponent(el.dataset.episode)}`; };
-    });
+    bindEpisodeSection(view);
     window.scrollTo({ top: restoreScrollY || 0 });
   }
 
@@ -1449,6 +1462,57 @@
     }
   }
 
+  // 运维面板里配置的剧集默认视图；成功后缓存，改设置需要刷新页面。
+  let cachedSeriesView = '';
+  async function seriesViewMode() {
+    if (cachedSeriesView) return cachedSeriesView;
+    try {
+      const cfg = await api('/web/api/ui-config', { cache: 'no-store' });
+      cachedSeriesView = cfg && cfg.SeriesView === 'episodes' ? 'episodes' : 'seasons';
+    } catch (e) {
+      return 'seasons';
+    }
+    return cachedSeriesView;
+  }
+
+  // 「24 集 · 还剩 5 集未看」，Series / Season 的聚合角标共用。
+  function aggregateSub(it) {
+    if (!it) return '';
+    const total = it.Type === 'Season'
+      ? (it.RecursiveItemCount || it.ChildCount || 0)
+      : (it.ChildCount || 0);
+    const ud = it.UserData || {};
+    const unplayed = typeof ud.UnplayedItemCount === 'number' ? ud.UnplayedItemCount : null;
+    const bits = [];
+    if (total) bits.push(`${total} 集`);
+    if (unplayed === 0 && total) bits.push('已看完');
+    else if (unplayed > 0) bits.push(`还剩 ${unplayed} 集未看`);
+    return bits.join(' · ');
+  }
+
+  // 详情页标题下的总集数统计。
+  function collectionStats(it) {
+    if (it.Type !== 'Series' && it.Type !== 'Season') return '';
+    const seasons = it.Type === 'Series' ? (it.ChildCount || 0) : 0;
+    const total = it.Type === 'Series'
+      ? (it.RecursiveItemCount || 0)
+      : (it.RecursiveItemCount || it.ChildCount || 0);
+    if (!seasons && !total) return '';
+    const ud = it.UserData || {};
+    const unplayed = typeof ud.UnplayedItemCount === 'number' ? ud.UnplayedItemCount : null;
+    const bits = [];
+    if (seasons) bits.push(`共 ${seasons} 季`);
+    if (total) bits.push(`共 ${total} 集`);
+    if (unplayed === 0 && total) bits.push('已全部看完');
+    else if (unplayed > 0) bits.push(`还有 ${unplayed} 集未看`);
+    return `<div class="collection-stats">${bits.join('<span class="dot"></span>')}</div>`;
+  }
+
+  function seasonEpisodeSub(season) {
+    const sub = aggregateSub(season);
+    return sub || '';
+  }
+
   // 剧集详情里的季列表：按选集行的样式排，点进去看这一季的单集。
   function seasonsSection(items) {
     if (!items.length) return '';
@@ -1456,10 +1520,10 @@
       const no = s.IndexNumber != null
         ? (s.IndexNumber === 0 ? 'SP' : String(s.IndexNumber).padStart(2, '0'))
         : '';
-      const count = s.ChildCount > 0 ? `${s.ChildCount} 集` : '';
+      const count = aggregateSub(s);
       return `<div class="ep" data-episode="${esc(s.Id)}">
         <span class="ep-no">${no}</span>
-        <span class="ep-name">${esc(s.Name)}${count ? `<small>${count}</small>` : ''}</span>
+        <span class="ep-name">${esc(s.Name)}${count ? `<small>${esc(count)}</small>` : ''}</span>
         <span class="ep-state"></span>
         <span class="ep-time"></span>
       </div>`;
@@ -1470,27 +1534,109 @@
     </section>`;
   }
 
-  function episodeSection(items) {
+  function episodeRow(e) {
+    const ud = e.UserData || {};
+    const pct = Math.min(100, Math.max(0, ud.PlayedPercentage || 0));
+    const playing = !ud.Played && pct > 0;
+    const no = e.IndexNumber != null ? String(e.IndexNumber).padStart(2, '0') : '';
+    const state = ud.Played ? '已看' : (playing ? '播放中' : '');
+    const sub = playing ? `<small>看到 ${fmtMinutes(ud.PlaybackPositionTicks || 0)}</small>` : '';
+    const bar = playing ? `<span class="ep-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : '';
+    return `<div class="ep" data-episode="${esc(e.Id)}">
+      <span class="ep-no">${no}</span>
+      <span class="ep-name">${esc(e.Name)}${sub}${bar}</span>
+      <span class="ep-state${ud.Played ? ' done' : ''}">${state}</span>
+      <span class="ep-time">${e.RunTimeTicks ? fmtMinutes(e.RunTimeTicks) : ''}</span>
+    </div>`;
+  }
+
+  function episodeSection(items, sub) {
     if (!items.length) return '';
-    const rows = items.map((e) => {
-      const ud = e.UserData || {};
-      const pct = Math.min(100, Math.max(0, ud.PlayedPercentage || 0));
-      const playing = !ud.Played && pct > 0;
-      const no = e.IndexNumber != null ? String(e.IndexNumber).padStart(2, '0') : '';
-      const state = ud.Played ? '已看' : (playing ? '播放中' : '');
-      const sub = playing ? `<small>看到 ${fmtMinutes(ud.PlaybackPositionTicks || 0)}</small>` : '';
-      const bar = playing ? `<span class="ep-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : '';
-      return `<div class="ep" data-episode="${esc(e.Id)}">
-        <span class="ep-no">${no}</span>
-        <span class="ep-name">${esc(e.Name)}${sub}${bar}</span>
-        <span class="ep-state${ud.Played ? ' done' : ''}">${state}</span>
-        <span class="ep-time">${e.RunTimeTicks ? fmtMinutes(e.RunTimeTicks) : ''}</span>
+    const label = sub || `${items.length} 集`;
+    return `<section class="detail-section">
+      <h2>选集 <span class="section-sub">${esc(label)}</span></h2>
+      <div class="eps">${items.map(episodeRow).join('')}</div>
+    </section>`;
+  }
+
+  // ---------- 剧集详情：全部集数 ----------
+  const EPISODE_PAGE = 300;
+
+  async function allEpisodesSection(series, seasons) {
+    const data = await api(
+      `/Shows/${encodeURIComponent(series.Id)}/Episodes?Limit=${EPISODE_PAGE}&StartIndex=0`);
+    const items = data.Items || [];
+    state.allEpisodes = {
+      seriesId: series.Id,
+      items,
+      total: data.TotalRecordCount || series.RecursiveItemCount || items.length,
+      seasons: seasons || [],
+      loading: false,
+    };
+    return renderAllEpisodes(state.allEpisodes);
+  }
+
+  function renderAllEpisodes(b) {
+    if (!b || !b.items.length) return '';
+    const groups = new Map();
+    b.items.forEach((e) => {
+      const no = e.ParentIndexNumber == null ? -1 : e.ParentIndexNumber;
+      if (!groups.has(no)) groups.set(no, []);
+      groups.get(no).push(e);
+    });
+    const infoByNo = new Map((b.seasons || []).map((s) =>
+      [s.IndexNumber == null ? -1 : s.IndexNumber, s]));
+    const groupsHTML = Array.from(groups.keys()).sort((x, y) => x - y).map((no) => {
+      const info = infoByNo.get(no);
+      const sub = aggregateSub(info) || `${groups.get(no).length} 集`;
+      const label = no < 0 ? '其他' : (no === 0 ? '特别篇' : `第 ${no} 季`);
+      return `<div class="season-group">
+        <h3 class="season-head">${esc(label)}<span class="section-sub">${esc(sub)}</span></h3>
+        <div class="eps">${groups.get(no).map(episodeRow).join('')}</div>
       </div>`;
     }).join('');
-    return `<section class="detail-section">
-      <h2>选集 <span class="section-sub">${items.length} 集</span></h2>
-      <div class="eps">${rows}</div>
+    const more = b.items.length < b.total
+      ? `<div class="more-wrap"><button class="btn" id="epsMore">加载更多（已加载 ${b.items.length}/${b.total}）</button></div>`
+      : '';
+    return `<section class="detail-section" data-all-eps>
+      <h2>全部集数 <span class="section-sub">共 ${b.total} 集</span></h2>
+      ${groupsHTML}${more}
     </section>`;
+  }
+
+  function bindEpisodeSection(root) {
+    root.querySelectorAll('[data-episode]').forEach((el) => {
+      el.onclick = () => { location.hash = `#/item/${encodeURIComponent(el.dataset.episode)}`; };
+    });
+    const more = root.querySelector('#epsMore');
+    if (more) more.onclick = () => loadMoreAllEpisodes(root);
+  }
+
+  async function loadMoreAllEpisodes(sectionEl) {
+    const b = state.allEpisodes;
+    if (!b || b.loading) return;
+    b.loading = true;
+    const btn = sectionEl.querySelector('#epsMore');
+    if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+    let data;
+    try {
+      data = await api(`/Shows/${encodeURIComponent(b.seriesId)}/Episodes` +
+        `?Limit=${EPISODE_PAGE}&StartIndex=${b.items.length}`);
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = '加载失败，点此重试'; }
+      b.loading = false;
+      return;
+    }
+    b.items.push(...(data.Items || []));
+    if (data.TotalRecordCount) b.total = data.TotalRecordCount;
+    b.loading = false;
+    // 重渲染整段：新集可能属于后面的季，直接复用分组逻辑最稳。
+    const wrap = document.createElement('div');
+    wrap.innerHTML = renderAllEpisodes(b);
+    const fresh = wrap.firstElementChild;
+    if (!fresh) return;
+    sectionEl.replaceWith(fresh);
+    bindEpisodeSection(fresh);
   }
 
   // ---------- 操作 ----------

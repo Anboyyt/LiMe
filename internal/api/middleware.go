@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -173,6 +175,114 @@ func stripEmbyPrefix(next http.Handler) http.Handler {
 	})
 }
 
+// hex32RE 匹配 Jellyfin 使用的 32 位十六进制 ID。
+var hex32RE = regexp.MustCompile(`(?i)^[0-9a-f]{32}$`)
+
+// undashID 把带连字符的 ID 还原成 32 位十六进制。
+//
+// 注意不能只认标准 UUID（8-4-4-4-12）：实测 Flow 0.10.4 会把
+// 46d4ecc38e17db7364cd65f858dba61a 发成 46d4ecc3-8e17-db73-64cd65f858dba61a，
+// 也就是 8-4-4-16 三个连字符。统一用「去掉连字符后是 32 位十六进制」判断。
+func undashID(s string) string {
+	if !strings.Contains(s, "-") {
+		return s
+	}
+	t := strings.ReplaceAll(s, "-", "")
+	if hex32RE.MatchString(t) {
+		return strings.ToLower(t)
+	}
+	return s
+}
+
+// undashIDList 处理逗号分隔的 ID 列表（ItemIds=...）。
+func undashIDList(s string) string {
+	if !strings.Contains(s, ",") {
+		return undashID(s)
+	}
+	parts := strings.Split(s, ",")
+	for i, p := range parts {
+		parts[i] = undashID(p)
+	}
+	return strings.Join(parts, ",")
+}
+
+// dashedIDParams 是允许还原 UUID 形式的查询参数（小写比较）。
+// 这些 ID 在 LiMe 数据库里是 32 位十六进制；GenreIds 等不在此列。
+var dashedIDParams = map[string]bool{
+	"userid":        true,
+	"parentid":      true,
+	"itemid":        true,
+	"itemids":       true,
+	"ids":           true,
+	"seriesid":      true,
+	"seasonid":      true,
+	"mediasourceid": true,
+	"playlistid":    true,
+	"collectionid":  true,
+	"artistid":      true,
+	"albumid":       true,
+	"personid":      true,
+	"channelid":     true,
+}
+
+// normalizeDashedIDs 把带横线 UUID 形式还原成 Jellyfin 的 32 位十六进制 ID。
+//
+// Flow（jellyfin-sdk-kotlin）会把服务端返回的 32 位 ID 当 UUID 解析，再以
+// xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx 的形式发回来。官方 Jellyfin 的 Guid
+// 解析两种写法都接受，LiMe 的存储只认 32 位，不还原就会查不到用户/条目而 404。
+// 这里同时处理路径段和查询参数（userId、ParentId、MediaSourceId 等）。
+func normalizeDashedIDs(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		changed := false
+		path := r.URL.Path
+		if strings.Contains(path, "-") {
+			segs := strings.Split(path, "/")
+			for i, s := range segs {
+				if !strings.Contains(s, "-") {
+					continue
+				}
+				if u := undashID(s); u != s {
+					segs[i] = u
+					changed = true
+				}
+			}
+			path = strings.Join(segs, "/")
+		}
+		raw := r.URL.RawQuery
+		if strings.Contains(raw, "-") {
+			q := r.URL.Query()
+			qChanged := false
+			for k, vs := range q {
+				// 只还原条目/用户/片源这类数据库里存 32 位的 ID；
+				// GenreIds、Tags 的 ID 本身就是带横线的 UUID，不能动。
+				if !dashedIDParams[strings.ToLower(k)] {
+					continue
+				}
+				for i, v := range vs {
+					if u := undashIDList(v); u != v {
+						vs[i] = u
+						qChanged = true
+					}
+				}
+				q[k] = vs
+			}
+			if qChanged {
+				raw = q.Encode()
+				changed = true
+			}
+		}
+		if !changed {
+			next.ServeHTTP(w, r)
+			return
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = path
+		r2.URL.RawPath = ""
+		r2.URL.RawQuery = raw
+		next.ServeHTTP(w, r2)
+	})
+}
+
 // noCache 让内嵌静态文件每次都回源校验，避免升级后仍加载旧 JS/CSS。
 func noCache(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +336,7 @@ func withLogging(log *slog.Logger, verbose bool, next http.Handler) http.Handler
 			if sw.status >= http.StatusInternalServerError {
 				level = slog.LevelWarn
 			}
-			log.Log(r.Context(), level, "http", "event", "http.request",
+			attrs := []any{
 				"request_id", requestID,
 				"method", r.Method,
 				"path", path,
@@ -237,7 +347,17 @@ func withLogging(log *slog.Logger, verbose bool, next http.Handler) http.Handler
 				"slow", slow,
 				"ip", clientIP(r),
 				"ua", r.UserAgent(),
-			)
+			}
+			// 临时诊断：LIME_DUMP_HEADERS=1 时把原始 query、请求头和 4xx 响应体
+			// 一起写进日志，用于排查第三方客户端 404。
+			if os.Getenv("LIME_DUMP_HEADERS") == "1" {
+				attrs = append(attrs, "rawquery", r.URL.RawQuery, "headers", fmt.Sprint(r.Header))
+				if httpErr {
+					attrs = append(attrs, "body", string(sw.body))
+				}
+			}
+			all := append([]any{"event", "http.request"}, attrs...)
+			log.Log(r.Context(), level, "http", all...)
 			return
 		}
 		log.Debug("http", "event", "http.request",
@@ -332,6 +452,7 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int
+	body   []byte // 仅保留前 512 字节，供临时诊断 4xx 用
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -342,6 +463,9 @@ func (w *statusWriter) WriteHeader(code int) {
 func (w *statusWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += n
+	if len(w.body) < 512 {
+		w.body = append(w.body, p[:min(len(p), 512-len(w.body))]...)
+	}
 	return n, err
 }
 

@@ -89,15 +89,16 @@ func TestItemFieldsDefaultsToFull(t *testing.T) {
 	}
 }
 
-// 传了 Fields 就只返回点名的重字段，且 People 不能是 null。
+// People 这类重字段按 Fields 裁剪；Overview 是默认字段必须始终返回
+// （Flow 首页大图依赖它）。
 func TestItemFieldsFiltersHeavyFields(t *testing.T) {
 	env, tok := fieldsEnv(t)
 	items := getItems(t, env, tok, "Recursive=true&IncludeItemTypes=Movie&Fields=Name")
 	if len(items) != 1 {
 		t.Fatalf("got %d items", len(items))
 	}
-	if _, ok := items[0]["Overview"]; ok {
-		t.Errorf("Overview should be omitted, got %v", items[0]["Overview"])
+	if items[0]["Overview"] != "一段简介" {
+		t.Errorf("Overview must always be returned, got %v", items[0]["Overview"])
 	}
 	people, ok := items[0]["People"].([]any)
 	if !ok || len(people) != 0 {

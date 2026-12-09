@@ -174,6 +174,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"SameStreamEnvEntry":      h.cfg.InternalURL,
 			"SameStreamEnvHosts":      h.cfg.ProxyHosts,
 			"SearchPersonFallback":    h.searchPersonFallback(),
+			"SeriesView":              h.seriesViewValue(),
 			"ScanDailyAt":             scanDaily,
 			"ScrapeDailyAt":           scrapeDaily,
 			"RealtimeMonitor":         h.realtime != nil && h.realtime.Enabled(),
@@ -313,6 +314,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 
 			// 搜索兜底：搜索词等于演员名时一并返回其作品。
 			SearchPersonFallback *bool `json:"SearchPersonFallback"`
+
+			// 剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
+			SeriesView *string `json:"SeriesView"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -958,6 +962,14 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				v = "true"
 			}
 			if err := h.db.SetSetting("search_person_fallback", v); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+
+		if p.SeriesView != nil {
+			v := normalizeSeriesView(*p.SeriesView)
+			if err := h.db.SetSetting("series_view", v); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
 				return
 			}

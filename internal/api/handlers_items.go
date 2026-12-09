@@ -227,10 +227,9 @@ func (h *Handler) itemToDto(it *store.Item, ps *store.Playstate, fields ...itemF
 		DateCreated:       it.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 
-	// 简介和演员表是列表响应里最占字节的两块，客户端没点名就不填。
-	if f.has("Overview") {
-		d.Overview = it.Overview
-	}
+	// Overview 是 Jellyfin 的默认字段，客户端会无条件读取（Flow 首页大图靠它
+	// 判断/渲染精选条目），不能按 Fields 裁剪；只有 People 这类重字段才按需返回。
+	d.Overview = it.Overview
 	if f.has("People") {
 		d.People = parsePeople(it.People)
 	}
@@ -360,6 +359,8 @@ func (h *Handler) listMediaSources(r *http.Request, it *store.Item, srcs []*stor
 			RunTimeTicks:            it.RunTimeTicks,
 			MediaStreams:            ms,
 			DefaultAudioStreamIndex: defaultAudio,
+			SupportsProbing:         true,
+			TranscodingSubProtocol:  "http",
 		})
 	}
 	return out
@@ -584,7 +585,10 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		case store.TypeSeason:
 			applyAggregate(d.UserData, seasonProgress[it.ID])
 			if n, ok := seasonCounts[it.ID]; ok {
+				// 季的 ChildCount 是集数；有客户端统一读 RecursiveItemCount
+				// 判断季内集数，顺手补上，避免它把季当成空文件夹。
 				d.ChildCount = &n
+				d.RecursiveItemCount = &n
 			}
 		case store.TypeEpisode:
 			season := getParent(it.SeasonID)
@@ -1178,6 +1182,8 @@ func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaS
 		MediaStreams:               ms,
 		DefaultAudioStreamIndex:    defaultAudio,
 		DefaultSubtitleStreamIndex: defaultSubtitle,
+		SupportsProbing:            true,
+		TranscodingSubProtocol:     "http",
 	}
 }
 
@@ -1203,7 +1209,7 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 			BitRate:                st.BitRate,
 			BitDepth:               st.BitDepth,
 			Channels:               st.Channels,
-			VideoRange:             st.VideoRange,
+			VideoRange:             videoRange(st.VideoRange),
 			VideoRangeType:         videoRangeType(st.VideoRange),
 			Profile:                st.Profile,
 			AspectRatio:            st.AspectRatio,
@@ -1219,10 +1225,13 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 			IsExternal:             false,
 			IsTextSubtitleStream:   typ == "Subtitle",
 			SupportsExternalStream: typ == "Subtitle",
-			DeliveryMethod:         "File",
-			DisplayTitle:           streamDisplayTitle(st),
-			Language:               st.Language,
-			Title:                  st.Title,
+			// 内嵌字幕用 Embed；普通音视频轨道不填（Jellyfin 的
+			// SubtitleDeliveryMethod 没有 "File" 这个值，填错会让 Kotlin SDK
+			// 客户端反序列化失败）。
+			DeliveryMethod: embeddedSubtitleMethod(typ),
+			DisplayTitle:   streamDisplayTitle(st),
+			Language:       st.Language,
+			Title:          st.Title,
 		}
 		if typ == "Video" {
 			// 视频轨道常常没有单独码率，用文件大小/时长估算兜底。
@@ -1985,15 +1994,46 @@ func streamDisplayTitle(st *store.MediaStream) string {
 
 // videoRangeType 对齐 Jellyfin 的枚举值。
 func videoRangeType(v string) string {
-	switch strings.ToUpper(v) {
+	switch strings.ToUpper(strings.TrimSpace(v)) {
 	case "DOVI":
 		return "DOVI"
-	case "HDR10", "HDR10+", "HLG", "SDR":
-		return strings.ToUpper(v)
+	case "HDR10":
+		return "HDR10"
+	case "HDR10+", "HDR10PLUS":
+		return "HDR10Plus" // 枚举里叫 HDR10Plus，没有 "HDR10+"
+	case "HLG":
+		return "HLG"
+	case "SDR":
+		return "SDR"
 	case "HDR":
 		return "HDR10"
+	case "":
+		return ""
 	}
-	return v
+	// 未知值不能原样透传，否则 Kotlin SDK 的枚举反序列化会直接失败。
+	return ""
+}
+
+// videoRange 只允许 Unknown / SDR / HDR 三个枚举值。
+func videoRange(v string) string {
+	switch strings.ToUpper(strings.TrimSpace(v)) {
+	case "SDR":
+		return "SDR"
+	case "HDR", "HDR10", "HDR10+", "HLG", "DOVI":
+		return "HDR"
+	case "":
+		return ""
+	}
+	return ""
+}
+
+// embeddedSubtitleMethod 返回媒体轨道的 DeliveryMethod：
+// 内嵌字幕是 Embed，外挂字幕由调用方单独填 External，其余轨道留空。
+func embeddedSubtitleMethod(typ string) string {
+	if typ == "Subtitle" {
+		return "Embed"
+	}
+	return ""
 }
 
 func languageLabel(code string) string {

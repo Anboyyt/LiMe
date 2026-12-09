@@ -506,11 +506,11 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 
 .item-card {
   position: relative;
-  background: var(--glass-bg);
+  /* 列表页一屏几十张卡，每张一个 backdrop-filter 等于几十次背景模糊，
+     滚动必掉帧；这里用不透明面板色，毛玻璃只留给侧栏/顶栏。 */
+  background: var(--panel);
   border: 1px solid var(--glass-border);
   border-radius: 10px;
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
   padding: 12px;
   cursor: pointer;
   transition: border-color .15s, transform .15s;

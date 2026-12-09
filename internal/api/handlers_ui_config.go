@@ -1,0 +1,37 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+)
+
+// seriesViewValue 返回剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
+// 未配置或值非法时按 seasons 处理，保持旧行为。
+func (h *Handler) seriesViewValue() string {
+	v, err := h.db.GetSetting("series_view")
+	if err != nil {
+		return "seasons"
+	}
+	return normalizeSeriesView(v)
+}
+
+func normalizeSeriesView(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "episodes") {
+		return "episodes"
+	}
+	return "seasons"
+}
+
+// webUIConfig 是给自带 WebUI 读的只读展示配置。
+// /web/api/settings 只有管理员能访问，普通账号的媒体界面需要一个公开读取入口；
+// 只包含不影响安全性的展示偏好。
+func (h *Handler) webUIConfig(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireUser(w, r); !ok {
+		return
+	}
+	// 设置页保存后刷新就要立即生效，不能吃 60 秒浏览器缓存。
+	w.Header().Set("Cache-Control", "private, no-cache")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"SeriesView": h.seriesViewValue(),
+	})
+}

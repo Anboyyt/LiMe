@@ -38,6 +38,11 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("GET /health/deep", h.deepHealth)
 
+	// Home Screen Sections 插件兼容（Flow 等客户端用于首页沉浸式推荐）
+	mux.HandleFunc("GET /HomeScreen/Meta", h.homeScreenMeta)
+	mux.HandleFunc("GET /HomeScreen/Sections", h.homeScreenSections)
+	mux.HandleFunc("GET /HomeScreen/Section/{sectionType}", h.homeScreenSection)
+
 	// 运维面板：内嵌静态页 + 几个只读接口。
 	// 入口 HTML 仍然 no-cache；带 ?v= 的 JS/CSS 可以长缓存，靠版本号换新。
 	mux.Handle("GET /web/", versionedCache(http.StripPrefix("/web/", http.FileServerFS(webui.OpsFS))))
@@ -87,6 +92,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/update-check", h.webUpdateCheck)
 	mux.HandleFunc("GET /web/api/settings", h.webSettings)
 	mux.HandleFunc("PUT /web/api/settings", h.webSettings)
+	// 非管理员 WebUI 读取只读展示配置（目前只有剧集默认视图）。
+	mux.HandleFunc("GET /web/api/ui-config", h.webUIConfig)
 	mux.HandleFunc("POST /web/api/backup", h.webBackup)
 	mux.HandleFunc("GET /web/api/play-target", h.webPlayTarget)
 	mux.HandleFunc("POST /web/api/play-target", h.webPlayTarget)
@@ -301,6 +308,11 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /Sessions/Playing/Ping", h.sessionPing)
 	mux.HandleFunc("GET /Sessions", h.listSessions)
 
-	return withGzip(withCORS(withLogging(h.log, h.cfg.HTTPLog,
-		withRecovery(h.log, h.withAccessControl(withQueryAliases(stripEmbyPrefix(mux)))))))
+	api := stripEmbyPrefix(normalizeDashedIDs(mux))
+	api = withQueryAliases(api)
+	api = h.withAccessControl(api)
+	api = withRecovery(h.log, api)
+	api = withLogging(h.log, h.cfg.HTTPLog, api)
+	api = withCORS(api)
+	return withGzip(api)
 }

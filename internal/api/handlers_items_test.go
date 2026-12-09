@@ -77,9 +77,11 @@ func TestBuildUserData(t *testing.T) {
 }
 
 func TestVideoRangeType(t *testing.T) {
+	// 值必须和 jellyfin-sdk-kotlin 的 VideoRangeType 枚举一致：
+	// HDR10+ 在枚举里叫 HDR10Plus，未知值要丢掉而不是原样透传。
 	cases := map[string]string{
-		"DoVi": "DOVI", "HDR10": "HDR10", "HDR10+": "HDR10+",
-		"HLG": "HLG", "SDR": "SDR", "HDR": "HDR10",
+		"DoVi": "DOVI", "HDR10": "HDR10", "HDR10+": "HDR10Plus",
+		"HLG": "HLG", "SDR": "SDR", "HDR": "HDR10", "weird": "",
 	}
 	for in, want := range cases {
 		if got := videoRangeType(in); got != want {

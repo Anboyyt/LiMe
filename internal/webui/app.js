@@ -1282,12 +1282,14 @@
         : `<div class="poster placeholder">${esc((it.Name || '?').slice(0, 1))}</div>`;
 
     const canPlay = it.Type === 'Movie' || it.Type === 'Episode';
+    const seriesTotal = it.Type === 'Series' && it.RecursiveItemCount > 0
+      ? ` · 共 ${it.RecursiveItemCount} 集` : '';
     return `<div class="item-card" data-action="open-item" data-id="${esc(it.Id)}">
       ${canPlay ? `<button class="card-play" title="用本地播放器播放"
         data-action="play-local" data-item="${esc(it.Id)}">▶</button>` : ''}
       ${poster}
       <div class="name">${esc(it.Name)}</div>
-      <div class="meta">${it.ProductionYear ? it.ProductionYear + ' · ' : ''}${TYPE_LABEL[it.Type] || it.Type}${ep}</div>
+      <div class="meta">${it.ProductionYear ? it.ProductionYear + ' · ' : ''}${TYPE_LABEL[it.Type] || it.Type}${ep}${seriesTotal}</div>
       <div class="badges">${badges.join('')}</div>
       ${pct ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}
     </div>`;
@@ -2256,6 +2258,19 @@
         </div>
         <p class="muted" style="margin:8px 0 0">给没有人物搜索入口的客户端（爆米花、Infuse）用：搜索词完全等于某个演员名时，把他的作品附在结果里。默认开启；觉得搜索演员名时作品重复（SenPlayer / Hills 这类本来就有演员卡），可以在这里关掉。</p>
       </div>
+      <div class="panel" data-sys="basic"><h3>剧集显示</h3>
+        <div class="kv">
+          <div><b>剧集详情默认视图</b><span>${settings.SeriesView === 'episodes' ? '显示全部集数' : '按季显示'}</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <select id="seriesView" style="max-width:240px">
+            <option value="seasons" ${settings.SeriesView === 'episodes' ? '' : 'selected'}>按季显示（先列季，点进去看集）</option>
+            <option value="episodes" ${settings.SeriesView === 'episodes' ? 'selected' : ''}>显示全部集数（按季分组）</option>
+          </select>
+          <button class="primary" data-action="save-settings">保存显示</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">只影响 LiMe 自带 WebUI 的剧集详情页，保存后刷新页面生效。Jellyfin 客户端（SenPlayer / VidHub / Infuse / Flow）的界面由客户端自己渲染，服务端只提供总集数和未看集数字段。</p>
+      </div>
       <div class="panel" data-sys="basic"><h3>定时任务</h3>
         <div class="kv">
           <div><b>每日增量扫描</b><span>${settings.ScanDailyAt ? esc(settings.ScanDailyAt) : '未启用'}</span></div>
@@ -2951,6 +2966,8 @@
         if (realtimeEl) body.RealtimeMonitor = realtimeEl.checked;
         const personFallbackEl = $('#searchPersonFallback');
         if (personFallbackEl) body.SearchPersonFallback = personFallbackEl.checked;
+        const seriesViewEl = $('#seriesView');
+        if (seriesViewEl) body.SeriesView = seriesViewEl.value;
         const resolveModeEl = $('#resolveMode');
         if (resolveModeEl) {
           body.ResolveMode = resolveModeEl.value;
