@@ -112,6 +112,19 @@
     return `${m} 分`;
   }
 
+  // 任务耗时：一分钟内用秒，长任务按分/时/天降级，零头为 0 时省略。
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    if (sec < 60) return `${sec} 秒`;
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (d) return h ? `${d} 天 ${h} 小时` : `${d} 天`;
+    if (h) return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+    return s ? `${m} 分 ${s} 秒` : `${m} 分`;
+  }
+
   // 定时任务下次运行：显示「今天/明天 HH:MM（约 x 小时后）」。
   function fmtNextRun(ts) {
     if (!ts) return '';
@@ -2167,7 +2180,7 @@
       return `<tr>
         <td>${esc(TASK_LABEL[t.Kind] || t.Kind)}</td>
         <td class="muted">${fmtUnix(t.StartedAt)}</td>
-        <td>${dur} 秒</td>
+        <td>${fmtDuration(dur)}</td>
         <td>${esc(TASK_STATUS[t.Status] || t.Status)}</td>
         <td class="muted" style="max-width:520px;word-break:break-all">${esc(t.Detail || '')}</td>
       </tr>`;
