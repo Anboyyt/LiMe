@@ -1263,7 +1263,7 @@
     if (it.Type === 'Series') {
       const [seasons, nextUp, mode] = await Promise.all([
         api(`/Shows/${encodeURIComponent(id)}/Seasons`),
-        api(`/Shows/NextUp?SeriesId=${encodeURIComponent(id)}&Limit=1`),
+        api(`/Shows/NextUp?SeriesId=${encodeURIComponent(id)}&Limit=1&EnableResumable=true`),
         seriesViewMode(),
       ]);
       const seasonItems = seasons.Items || [];
@@ -1291,7 +1291,7 @@
     } else if (it.Type === 'Episode' && it.SeriesId) {
       // NextUp 直接给出「下一集未看」，比拉整部剧所有集再排序便宜得多，
       // 长剧也不会因为服务端默认分页截断而找不到下一集。
-      const nextUp = await api(`/Shows/NextUp?SeriesId=${encodeURIComponent(it.SeriesId)}&Limit=3`)
+      const nextUp = await api(`/Shows/NextUp?SeriesId=${encodeURIComponent(it.SeriesId)}&Limit=3&EnableResumable=true`)
         .catch(() => ({ Items: [] }));
       nextItem = (nextUp.Items || []).find((e) => e.Id !== it.Id) || null;
     }

@@ -87,7 +87,9 @@ WHERE p.user_id = ?
 		}
 	}
 	query += " GROUP BY i.series_id"
-	if opts.DateCutoff > 0 {
+	// 指定 SeriesId/ParentId=剧集 时不过滤日期：详情页要能显示老剧的下一集。
+	// Jellyfin 的 NextUpDateCutoff 只用于挑选剧集列表，不作用于单剧查询。
+	if opts.DateCutoff > 0 && seriesID == "" {
 		query += " HAVING MAX(p.updated_at) >= ?"
 		args = append(args, opts.DateCutoff)
 	}

@@ -216,3 +216,23 @@ func TestNextUpDateCutoff(t *testing.T) {
 		t.Fatalf("past cutoff = %v, want [e2]", items)
 	}
 }
+
+// 指定 SeriesId 时不应受 NextUpDateCutoff 影响，详情页才能继续显示老剧的下一集。
+func TestNextUpSeriesIgnoresCutoff(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
+	if err := db.SetPlayed("u1", "e1", true); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := db.NextUpQuery(NextUpOptions{
+		UserID: "u1", Limit: 50, SeriesID: "s1",
+		DateCutoff: time.Now().Unix() + 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "e2" {
+		t.Fatalf("series-scoped cutoff = %v, want [e2]", items)
+	}
+}
