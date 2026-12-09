@@ -949,6 +949,20 @@
   const KIND_LABEL = { movies: '电影', tvshows: '剧集', mixed: '混合', auto: '自动识别' };
   const COVER_STYLE_LABEL = { collage: '斜角海报墙', minimal: '简约模糊', latest: '库内最新背景图' };
 
+  // 点「编辑」后表单在页面顶部、按钮在底部表格，重新渲染后视线还留在原处。
+  // 这里把表单滚进视野并闪一下边框，再聚焦名称输入框。
+  function focusLibForm() {
+    const panel = $('#libEditForm');
+    if (!panel) return;
+    const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    panel.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    panel.classList.remove('flash');
+    void panel.offsetWidth; // 重启动画
+    panel.classList.add('flash');
+    const name = $('#libName');
+    if (name) name.focus({ preventScroll: true });
+  }
+
   // 浏览目录会重渲染表单，先把名称/类型收回 state，避免输入丢失。
   function collectLibDraft() {
     const name = $('#libName');
@@ -1008,7 +1022,7 @@
       </tr>`).join('') || `<tr><td colspan="${admin ? 5 : 4}" class="muted">还没有媒体库</td></tr>`;
 
     const form = admin ? `
-      <div class="panel">
+      <div class="panel" id="libEditForm">
         <h3>${edit ? '编辑媒体库：' + esc(edit.Name) : '添加媒体库'}</h3>
         <div class="row">
           <input id="libName" placeholder="媒体库名称，如 电影" style="max-width:180px" value="${esc(nameVal)}">
@@ -3566,6 +3580,7 @@
         state.libDraft = null;
         state.libPaths = (lib.Paths && lib.Paths.length ? lib.Paths : [lib.Path]).filter(Boolean).slice();
         await renderLibraries();
+        focusLibForm();
         break;
       }
       case 'cancel-lib':

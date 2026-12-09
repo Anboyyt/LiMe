@@ -1047,6 +1047,13 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 #view > * { animation: rise .22s ease both; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
+/* 从媒体库列表点「编辑」时闪一下表单边框，配合自动滚动，提示已定位 */
+#view > .panel.flash { animation: lib-flash 1.2s ease; }
+@keyframes lib-flash {
+  0% { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-panel); }
+  100% { border-color: var(--glass-border); box-shadow: var(--shadow-panel); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
