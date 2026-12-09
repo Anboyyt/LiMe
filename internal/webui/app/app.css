@@ -876,20 +876,19 @@ input:focus {
 }
 .poster-progress i { display: block; height: 100%; background: var(--accent); }
 .card-title {
-  margin: 11px 0 0;
+  margin: 8px 0 0;
   font-family: var(--serif);
   font-size: 15.5px;
   font-weight: 500;
-  line-height: 1.45;
-  height: 2.9em;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  line-height: 1.4;
+  /* 只占一行，超长省略；两行会把下面的年份/集数推得太低。 */
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 .card-meta {
-  margin-top: 4px;
-  height: 17px;
+  margin-top: 2px;
+  height: 15px;
   white-space: nowrap;
   overflow: hidden;
   display: flex;
@@ -904,7 +903,12 @@ input:focus {
 .card-meta .seen { color: var(--ok); }
 
 /* ---------- 首页「放映室」 ---------- */
-.libs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+/* 封面尺寸跟随可用宽度：宽屏多列、窄屏少列，避免固定三列时封面过大。 */
+.libs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 20px;
+}
 .lib { display: block; min-width: 0; }
 .lib-media {
   position: relative;
@@ -1414,7 +1418,6 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .topbar nav { gap: 18px; }
   .search { width: 170px; }
   .pgrid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .libs { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 860px) {
   .topbar nav { display: none; }
