@@ -587,7 +587,7 @@ func (d *DB) SourcesMissingRuntime(limit int) ([]*MediaSource, error) {
 	q := `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.meta_sig, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE (i.run_time_ticks IS NULL OR i.run_time_ticks = 0)
@@ -651,7 +651,7 @@ func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*Medi
 	q := `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.meta_sig, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE ` + where + `
@@ -800,7 +800,7 @@ func (d *DB) MediaSourcesForItemTree(itemID string) ([]*MediaSource, error) {
 	rows, err := d.Query(`
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.meta_sig, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.id = ? OR i.series_id = ? OR i.parent_id = ?
