@@ -258,7 +258,7 @@ func (d *DB) MediaSourcesByItem(itemID string) ([]*MediaSource, error) {
 	rows, err := d.Query(`
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
-       duration_ticks, probe_status, strm_mtime, strm_size, updated_at
+       duration_ticks, probe_status, strm_mtime, strm_size, meta_sig, updated_at
 FROM media_sources WHERE item_id = ? ORDER BY sort_rank, size DESC, id`, itemID)
 	if err != nil {
 		return nil, err
@@ -274,7 +274,7 @@ FROM media_sources WHERE item_id = ? ORDER BY sort_rank, size DESC, id`, itemID)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -299,7 +299,7 @@ func (d *DB) MediaSourcesByItems(itemIDs []string) (map[string][]*MediaSource, e
 	rows, err := d.Query(`
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
-       duration_ticks, probe_status, strm_mtime, strm_size, updated_at
+       duration_ticks, probe_status, strm_mtime, strm_size, meta_sig, updated_at
 FROM media_sources WHERE item_id IN (`+placeholders(len(itemIDs))+`)
 ORDER BY item_id, sort_rank, size DESC, id`, args...)
 	if err != nil {
@@ -315,7 +315,7 @@ ORDER BY item_id, sort_rank, size DESC, id`, args...)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -333,11 +333,11 @@ func (d *DB) GetMediaSource(id string) (*MediaSource, error) {
 	err := d.QueryRow(`
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
-       duration_ticks, probe_status, strm_mtime, strm_size, updated_at
+       duration_ticks, probe_status, strm_mtime, strm_size, meta_sig, updated_at
 FROM media_sources WHERE id = ?`, id).Scan(
 		&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 		&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-		&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+		&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -612,7 +612,7 @@ LIMIT ?`
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -674,7 +674,7 @@ LIMIT ?`
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -819,7 +819,7 @@ ORDER BY ms.sort_rank, ms.size DESC, ms.id`, itemID, itemID, itemID)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
