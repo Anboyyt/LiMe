@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.18.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.18.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -979,10 +979,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.18.0**。
+当前版本 **v1.18.1**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.18.1 | 修复 WebUI 搜索时页面向上跳动：路由切换没有保存位置时明确回到顶部，搜索筛选变化回到结果顶部，运维面板 `#view` 增加滚动位置的保存/恢复。内存优化：海报按设备 DPR 输出 `srcset`（200/300/400），视口外海报用 `IntersectionObserver` 卸载、回到附近再恢复；列表首屏 60→40，卡片加 `content-visibility`。本机演示库实测搜索页图片解码内存 41.5MB→4.3MB（DPR 1），JS 堆无增长。 |
 | v1.18.0 | Flow / Kotlin SDK 兼容补全：新增 `/HomeScreen/Meta`、`/HomeScreen/Sections`、`/HomeScreen/Section/{type}` 首页模块接口；中间件把客户端发来的 UUID 形式 ID 还原成 32 位十六进制（含路径与 userId/ParentId 等参数）；`MediaSourceInfo` / `MediaStreamInfo` 补齐 SDK 必填字段并修正枚举（`HDR10Plus`、字幕 `Embed`），避免 Flow 反序列化失败；`Overview` 恢复为默认字段。剧集统计：运维面板新增「剧集显示」全局开关（按季 / 全部集数），WebUI 详情显示「共 X 季 · Y 集 · Z 集未看」，全部集数按季分组、分页加载；剧集/季卡片显示总集数与未看数；Season 补 `RecursiveItemCount` 供客户端读取。WebUI 掉帧优化：顶栏和移动端底栏移除滚动区毛玻璃，Hero 雾层去掉无限动画，海报请求 600→400，运维面板列表卡片改纯色。 |
 | v1.10.4 | 兼容 jellyfin-sdk-kotlin 1.9 客户端（Flow 等）的登录：`AuthenticateByName` 响应补全 SDK 必填字段——`SessionInfo` 增加 `LastPlaybackCheckIn`、`SupportsMediaControl`、`HasCustomDeviceName`；`User.Configuration` 由空对象改为完整 `UserConfiguration`（含 `PlayDefaultAudioTrack`、`SubtitleMode`、`GroupedFolders` 等 15 个字段）；`User.Policy` 补 `SyncPlayAccess`。修复客户端「Deserialization failed」。新增回归测试守住这些字段。 |
 | v1.10.3 | 伪装 Jellyfin 版本提升到 12.0.0：Flow 等基于 SDK 1.9+ 的客户端把最低服务端版本定在 12.0.0，报 10.10.x 会直接拒绝连接。 |

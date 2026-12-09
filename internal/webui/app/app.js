@@ -269,6 +269,21 @@
     return `/Items/${encodeURIComponent(it.Id)}/Images/${kind}?tag=${encodeURIComponent(tag)}&maxWidth=${w}`;
   }
 
+  // 海报按设备 DPR 取图：电视盒子/低端浏览器 DPR=1 时只要 200px，
+  // 不再为 168px 的卡片解码 400px 位图。
+  const POSTER_WIDTHS = [200, 300, 400];
+
+  function imageSrcset(it, kind = 'Primary', widths) {
+    let tag = '';
+    if (kind === 'Primary') tag = it.ImageTags && it.ImageTags.Primary;
+    else if (kind === 'Logo') tag = it.ImageTags && it.ImageTags.Logo;
+    else tag = (it.BackdropImageTags || [])[0];
+    if (!tag || kind === 'Logo') return '';
+    return (widths || POSTER_WIDTHS).map((w) =>
+      `/Items/${encodeURIComponent(it.Id)}/Images/${kind}?tag=${encodeURIComponent(tag)}` +
+      `&maxWidth=${w} ${w}w`).join(', ');
+  }
+
   // 媒体库封面是 16:9（自定义封面常是 2MB+ 的 GIF），
   // still=1 让服务端只取首帧压成小 JPEG，首页十几张图不会拖慢。
   function libraryCoverUrl(lib) {
@@ -287,8 +302,18 @@
       `${encodeURIComponent(it.SeriesPrimaryImageTag)}&maxWidth=400`;
   }
 
+  function seriesPosterSrcset(it) {
+    if (it.Type !== 'Episode' || !it.SeriesPrimaryImageTag) return '';
+    const id = it.SeriesPrimaryImageItemId || it.SeriesId;
+    if (!id) return '';
+    return POSTER_WIDTHS.map((w) =>
+      `/Items/${encodeURIComponent(id)}/Images/Primary?tag=` +
+      `${encodeURIComponent(it.SeriesPrimaryImageTag)}&maxWidth=${w} ${w}w`).join(', ');
+  }
+
   function posterHTML(it) {
     const url = seriesPosterUrl(it) || imageUrl(it);
+    const srcset = seriesPosterSrcset(it) || imageSrcset(it);
     const playable = it.Type === 'Movie' || it.Type === 'Episode';
     const hint = playable ? '<div class="play-hint"><span>▶</span></div>' : '';
     // 进度条压在海报底部，比卡片下方单独一条更直观（Emby/Plex 的常见做法）。
@@ -298,7 +323,8 @@
       : '';
     if (url) {
       const fallback = esc((it.Name || '?').slice(0, 1));
-      return `<div class="poster" data-fallback="${fallback}"><img class="poster-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
+      return `<div class="poster" data-fallback="${fallback}"><img class="poster-img" loading="lazy" decoding="async" src="${esc(url)}"${srcset
+        ? ` srcset="${esc(srcset)}" sizes="(max-width: 720px) 108px, 168px"` : ''} alt=""
         onload="this.classList.add('loaded')"
         onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">${hint}${progress}</div>`;
     }
@@ -325,6 +351,8 @@
     const pos = ud.PlaybackPositionTicks || 0;
     const run = it.RunTimeTicks || 0;
     const bg = imageUrl(it, 'Backdrop', 800) || seriesPosterUrl(it) || imageUrl(it);
+    const bgSet = imageSrcset(it, 'Backdrop', [480, 800, 1200]) ||
+      seriesPosterSrcset(it) || imageSrcset(it);
     const fallback = esc((it.Name || '?').slice(0, 1));
     const badge = epLabel(it) || TYPE[it.Type] || '';
     const title = it.Type === 'Episode' ? (it.SeriesName || it.Name) : it.Name;
@@ -334,7 +362,9 @@
       ? `第 ${it.IndexNumber || '?'} 集 ${it.Name} · `
       : '';
     const media = bg
-      ? `<img loading="lazy" decoding="async" src="${esc(bg)}" alt="" onerror="this.style.display='none'">`
+      ? `<img class="lcard-img" loading="lazy" decoding="async" src="${esc(bg)}"${bgSet
+        ? ` srcset="${esc(bgSet)}" sizes="(max-width: 720px) 86vw, 380px"` : ''} alt=""
+        onerror="this.style.display='none'">`
       : `<div class="lcard-fallback">${fallback}</div>`;
     return `<a class="card lcard" href="#/item/${encodeURIComponent(it.Id)}">
       <div class="lcard-media">
@@ -345,6 +375,53 @@
       <div class="lcard-title">${esc(title)}</div>
       <div class="lcard-sub">${esc(epName + seen + left)}</div>
     </a>`;
+  }
+
+  // 视口外图片卸载：长列表翻到后面时，释放前面已看不到的海报位图。
+  // 卡片有 aspect-ratio 占位，不会造成布局跳动；图片 HTTP 缓存 7 天，回来恢复很快。
+  const lazyImgs = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        const img = en.target;
+        if (en.isIntersecting) {
+          if (!img.dataset.src) return;
+          img.setAttribute('src', img.dataset.src);
+          if (img.dataset.srcset) img.setAttribute('srcset', img.dataset.srcset);
+          delete img.dataset.src;
+          delete img.dataset.srcset;
+        } else if (!img.dataset.src) {
+          const src = img.getAttribute('src');
+          if (!src) return;
+          img.dataset.src = src;
+          const set = img.getAttribute('srcset');
+          if (set) img.dataset.srcset = set;
+          img.removeAttribute('src');
+          img.removeAttribute('srcset');
+        }
+      });
+    }, { rootMargin: '200% 0px' })
+    : null;
+
+  if (lazyImgs) {
+    new MutationObserver((muts) => {
+      muts.forEach((m) => {
+        m.addedNodes.forEach((n) => {
+          if (!n || n.nodeType !== 1) return;
+          if (n.matches && n.matches('img.poster-img, img.lcard-img')) lazyImgs.observe(n);
+          if (n.querySelectorAll) {
+            n.querySelectorAll('img.poster-img, img.lcard-img').forEach((img) => lazyImgs.observe(img));
+          }
+        });
+        // 旧页面整块替换时要 unobserve，避免 observer 拽住已经离开 DOM 的图片。
+        m.removedNodes.forEach((n) => {
+          if (!n || n.nodeType !== 1) return;
+          if (n.matches && n.matches('img.poster-img, img.lcard-img')) lazyImgs.unobserve(n);
+          if (n.querySelectorAll) {
+            n.querySelectorAll('img.poster-img, img.lcard-img').forEach((img) => lazyImgs.unobserve(img));
+          }
+        });
+      });
+    }).observe(view, { childList: true, subtree: true });
   }
 
   // 卡片第二行：年份单独一行；剧集补集号、未看集数和已看状态。
@@ -548,10 +625,10 @@
       if (btn) btn.onclick = () => route();
     } finally {
       clearTimeout(routeTimer);
-      // 图片懒加载会让布局略晚一点稳定，下一帧再对齐一次滚动位置。
-      if (restoreScrollY > 0) {
-        requestAnimationFrame(() => window.scrollTo({ top: restoreScrollY }));
-      }
+      // 有保存位置（浏览器后退）就恢复；新打开搜索/详情时明确回顶部。
+      // 之前只处理 restoreScrollY > 0，新页面会沿用旧滚动位置，结果页
+      // 变短时浏览器再向上夹紧，看起来像画面自己往上跑。
+      requestAnimationFrame(() => window.scrollTo({ top: restoreScrollY || 0 }));
     }
   }
 
@@ -804,7 +881,7 @@
       IncludeItemTypes: type,
       SortBy: sort,
       SortOrder: order,
-      Limit: '60',
+      Limit: '40',
       StartIndex: '0',
     }));
 
@@ -879,7 +956,7 @@
         IncludeItemTypes: list.type,
         SortBy: list.sort,
         SortOrder: list.order || sortOrder(list.sort),
-        Limit: '60',
+        Limit: '40',
         StartIndex: String(before),
       }));
       const newItems = data.Items || [];
@@ -919,7 +996,7 @@
       IncludeItemTypes: f.type,
       SortBy: sortBy,
       SortOrder: sortOrder,
-      Limit: '60',
+      Limit: '40',
     });
     if (f.genre) params.set('Genres', f.genre);
     if (f.year) params.set('Years', f.year);
@@ -957,16 +1034,21 @@
       <div style="text-align:center;margin-top:24px" id="searchMore"></div>
     </div>`;
 
-    $('#fType').onchange = (e) => { f.type = e.target.value; renderSearch(term, ++routeSeq); };
-    $('#fGenre').onchange = (e) => { f.genre = e.target.value; renderSearch(term, ++routeSeq); };
-    $('#fYear').onchange = (e) => { f.year = e.target.value.trim(); renderSearch(term, ++routeSeq); };
-    $('#fSort').onchange = (e) => { f.sort = e.target.value; renderSearch(term, ++routeSeq); };
+    // 筛选条件变化时重新搜索：先把视口回顶部，避免沿用旧结果/旧页面的滚动位置。
+    const rerender = () => {
+      window.scrollTo(0, 0);
+      renderSearch(term, ++routeSeq);
+    };
+    $('#fType').onchange = (e) => { f.type = e.target.value; rerender(); };
+    $('#fGenre').onchange = (e) => { f.genre = e.target.value; rerender(); };
+    $('#fYear').onchange = (e) => { f.year = e.target.value.trim(); rerender(); };
+    $('#fSort').onchange = (e) => { f.sort = e.target.value; rerender(); };
     $('#fReset').onclick = () => {
       f.type = 'Movie,Series,Episode';
       f.genre = '';
       f.year = '';
       f.sort = 'recent';
-      renderSearch(term, ++routeSeq);
+      rerender();
     };
     paintSearchMore();
   }
@@ -996,7 +1078,7 @@
         IncludeItemTypes: f.type || 'Movie,Series,Episode',
         SortBy: sortBy,
         SortOrder: sortOrder,
-        Limit: '60',
+        Limit: '40',
         StartIndex: String(s.items.length),
       });
       if (f.genre) params.set('Genres', f.genre);
@@ -1022,7 +1104,7 @@
       IncludeItemTypes: 'Movie,Series,Episode',
       SortBy: 'DateCreated',
       SortOrder: 'Descending',
-      Limit: '60',
+      Limit: '40',
     }));
     if (seq !== undefined && seq !== routeSeq) return;
     const items = data.Items || [];
@@ -1067,7 +1149,7 @@
         IncludeItemTypes: 'Movie,Series,Episode',
         SortBy: 'DateCreated',
         SortOrder: 'Descending',
-        Limit: '60',
+        Limit: '40',
         StartIndex: String(f.items.length),
       }));
       const newItems = data.Items || [];
@@ -1086,7 +1168,7 @@
     const params = new URLSearchParams({
       Recursive: 'true',
       IncludeItemTypes: 'Movie,Series',
-      Limit: '60',
+      Limit: '40',
       StartIndex: '0',
       SortBy: 'DateCreated',
       SortOrder: 'Descending',
@@ -1129,7 +1211,7 @@
       const params = new URLSearchParams({
         Recursive: 'true',
         IncludeItemTypes: 'Movie,Series',
-        Limit: '60',
+        Limit: '40',
         StartIndex: String(b.items.length),
         SortBy: 'DateCreated',
         SortOrder: 'Descending',

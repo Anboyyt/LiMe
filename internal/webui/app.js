@@ -18,6 +18,10 @@
     try { return JSON.parse(store.get('lime.user') || 'null'); } catch (e) { return null; }
   }
 
+  // #view 是滚动容器：记录离开页面时的位置，返回时恢复；新页面从顶部开始。
+  const viewScroll = new Map();
+  let lastViewHash = location.hash || '#/overview';
+
   const state = {
     token: store.get('lime.token') || '',
     user: readStoredUser(),
@@ -38,6 +42,50 @@
     keyUsers: [],
     newKey: null,
   };
+
+  // 视口外海报卸载：长列表滚动时释放看不到的位图，回来再从 7 天 HTTP 缓存恢复。
+  const opsLazyImgs = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        const img = en.target;
+        if (en.isIntersecting) {
+          if (!img.dataset.src) return;
+          img.setAttribute('src', img.dataset.src);
+          if (img.dataset.srcset) img.setAttribute('srcset', img.dataset.srcset);
+          delete img.dataset.src;
+          delete img.dataset.srcset;
+        } else if (!img.dataset.src) {
+          const src = img.getAttribute('src');
+          if (!src) return;
+          img.dataset.src = src;
+          const set = img.getAttribute('srcset');
+          if (set) img.dataset.srcset = set;
+          img.removeAttribute('src');
+          img.removeAttribute('srcset');
+        }
+      });
+    }, { rootMargin: '200% 0px' })
+    : null;
+
+  if (opsLazyImgs) {
+    const root = $('#view');
+    if (root) {
+      new MutationObserver((muts) => {
+        muts.forEach((m) => {
+          m.addedNodes.forEach((n) => {
+            if (!n || n.nodeType !== 1) return;
+            if (n.matches && n.matches('img.poster')) opsLazyImgs.observe(n);
+            if (n.querySelectorAll) n.querySelectorAll('img.poster').forEach((img) => opsLazyImgs.observe(img));
+          });
+          m.removedNodes.forEach((n) => {
+            if (!n || n.nodeType !== 1) return;
+            if (n.matches && n.matches('img.poster')) opsLazyImgs.unobserve(n);
+            if (n.querySelectorAll) n.querySelectorAll('img.poster').forEach((img) => opsLazyImgs.unobserve(img));
+          });
+        });
+      }).observe(root, { childList: true, subtree: true });
+    }
+  }
 
   // ---------- 主题 ----------
   // 图标用内联 SVG，避免部分安卓机型缺少 ☀/☾ 字形显示成方块。
@@ -481,6 +529,7 @@
   // ---------- 路由 ----------
   async function route() {
     routeSeq++;
+    const restoreViewScroll = viewScroll.get(location.hash || '#/overview') || 0;
     if (taskPollTimer) { clearInterval(taskPollTimer); taskPollTimer = null; }
     stopUserPolling();
     if (userDetail) closeUserDetail();
@@ -508,6 +557,11 @@
         default: await renderOverview();
       }
       if (!name || name === 'overview') startTaskPolling();
+      // 有记录（后退）就恢复；新页面明确回到顶部，避免沿用旧滚动位置。
+      requestAnimationFrame(() => {
+        const v = $('#view');
+        if (v) v.scrollTop = restoreViewScroll;
+      });
     } catch (e) {
       if (e && e.stale) return;
       $('#view').innerHTML = `<div class="empty">加载失败：${esc(e.message)}<br><br>
@@ -1219,6 +1273,10 @@
   async function fetchPage(reset) {
     const list = state.list;
     if (!list) return;
+    if (reset) {
+      const v = $('#view');
+      if (v) v.scrollTop = 0;
+    }
     const p = new URLSearchParams();
     if (list.mode === 'library') {
       p.set('ParentId', list.libId);
@@ -1232,7 +1290,7 @@
     p.set('SortBy', list.mode === 'search' ? 'SortName' : 'SortName');
     p.set('SortOrder', 'Ascending');
     if (list.scrapeState) p.set('ScrapeState', list.scrapeState);
-    p.set('Limit', '60');
+    p.set('Limit', '40');
     p.set('StartIndex', String(reset ? 0 : list.items.length));
 
     const data = await api('/Items?' + p.toString());
@@ -1274,10 +1332,15 @@
 
     const showPoster = it.Type === 'Movie' || it.Type === 'Series' || it.Type === 'Season';
     const tag = it.ImageTags && it.ImageTags.Primary;
+    const srcset = tag
+      ? [200, 300, 400].map((w) =>
+        `/Items/${esc(it.Id)}/Images/Primary?tag=${esc(tag)}&maxWidth=${w} ${w}w`).join(', ')
+      : '';
     const poster = !showPoster ? ''
       : tag
         ? `<img class="poster" loading="lazy" alt=""
              src="/Items/${esc(it.Id)}/Images/Primary?tag=${esc(tag)}&maxWidth=400"
+             srcset="${srcset}" sizes="(max-width: 640px) 108px, 168px"
              decoding="async" onerror="this.style.display='none'">`
         : `<div class="poster placeholder">${esc((it.Name || '?').slice(0, 1))}</div>`;
 
@@ -4281,7 +4344,13 @@
     }
   });
 
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => {
+    const v = $('#view');
+    const h = location.hash || '#/overview';
+    if (v && lastViewHash !== h) viewScroll.set(lastViewHash, v.scrollTop);
+    lastViewHash = h;
+    route();
+  });
 
   $('#loginForm').addEventListener('submit', doLogin);
   $('#alertBtn').addEventListener('click', (e) => {

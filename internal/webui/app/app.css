@@ -802,6 +802,9 @@ input:focus {
   gap: 34px 22px;
 }
 .pgrid .card { flex: none; }
+/* 视口外的卡片跳过样式/布局计算；图片卸载由 JS 的 IntersectionObserver 处理。 */
+.pgrid .card,
+.grid .card { content-visibility: auto; contain-intrinsic-size: auto 280px; }
 .card {
   flex: 0 0 var(--card-w);
   min-width: 0;

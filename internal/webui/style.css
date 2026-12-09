@@ -515,6 +515,9 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   cursor: pointer;
   transition: border-color .15s, transform .15s;
   min-height: 92px;
+  /* 长列表里视口外的卡片跳过渲染，减少布局/样式内存。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
 }
 .item-card:hover { border-color: var(--accent); transform: translateY(-1px); }
 .item-card .card-play {
