@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"lime/internal/store"
@@ -86,6 +88,72 @@ func TestWebTasksActive(t *testing.T) {
 	if out.Tasks[b].Detail != "已关闭定时备份" {
 		t.Errorf("backup detail = %q", out.Tasks[b].Detail)
 	}
+}
+
+// 扫描任务要把新进度字段透传给面板：Walked/Queued/WalkDone/Mode，
+// Total 是本轮候选数而不是整库片源数。
+func TestWebTasksActiveScanProgressFields(t *testing.T) {
+	env := newTestEnv(t)
+	root := t.TempDir()
+	p := filepath.Join(root, "电影", "a.strm")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("http://host/strm/1?drive_id=6&file_id=a&size=1&file_name=a.mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := env.db.UpsertLibrary("progress", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := env.api.scanner.ScanLibrary(lib.ID); err != nil || n != 1 {
+		t.Fatalf("scan = %d, %v", n, err)
+	}
+
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("progressadmin", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/web/api/tasks/active", nil)
+	req.Header.Set("X-Emby-Token", tok)
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Tasks []struct {
+			Key       string
+			Mode      string
+			Walked    int
+			Queued    int
+			Processed int
+			Total     int
+			WalkDone  bool
+		}
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	for _, task := range out.Tasks {
+		if task.Key != "scan" {
+			continue
+		}
+		if task.Mode != "full" || !task.WalkDone {
+			t.Fatalf("scan mode/walkdone = %q/%v", task.Mode, task.WalkDone)
+		}
+		if task.Walked != 1 || task.Queued != 1 || task.Total != 1 || task.Processed != 1 {
+			t.Fatalf("scan progress = %+v, want 1/1/1/1", task)
+		}
+		return
+	}
+	t.Fatal("scan task missing")
 }
 
 // TestWebTaskActionBackupToggle 校验任务行按钮的接口：关闭定时备份会记住

@@ -730,17 +730,69 @@
     running: '运行中', paused: '已暂停', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
   };
   const TASK_PHASE_LABEL = {
-    walk: '遍历目录', apply: '写库', commit: '提交事务', index: '建索引', prune: '清理',
+    walk: '遍历目录', apply: '写库', commit: '提交事务', index: '建索引',
+    prune: '清理', cleanup: '清理空壳', optimize: '优化数据库',
   };
+  const TASK_POST_PHASE = { index: true, prune: true, cleanup: true, optimize: true };
+
   function taskDot(st) {
     return st === 'running' ? 'running'
       : st === 'error' ? 'fail'
         : st === 'partial' ? 'partial'
           : st === 'paused' ? '' : st === 'off' ? '' : 'done';
   }
+  function fmtCount(n) {
+    n = n || 0;
+    if (n >= 100000000) return (n / 100000000).toFixed(1) + '亿';
+    if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+    return String(n);
+  }
+  function pctLabel(cur, total) {
+    if (!total || total <= 0) return '0';
+    const p = (cur * 100) / total;
+    return p > 0 && p < 10 ? p.toFixed(1) : String(Math.round(p));
+  }
+  function determinateBar(cur, total, label) {
+    // 宽度用小数，29 万条里前几百条的进度也能看到一条细线；
+    // 文案的百分比同样保留小数（<10% 时），不再四舍五入成 0。
+    const pct = Math.min(100, total > 0 ? (cur * 100) / total : 0);
+    return `<div class="task-bar"><div class="play-bar"><i style="width:${pct.toFixed(2)}%"></i></div>
+      <span class="muted">${label || `${fmtCount(cur)}/${fmtCount(total)}（${pctLabel(cur, total)}%）`}</span></div>`;
+  }
+  function indeterminateBar(label) {
+    return `<div class="task-bar"><div class="play-bar indeterminate"><i></i></div>
+      <span class="muted">${label}</span></div>`;
+  }
+
+  // 扫描的进度按阶段分三种：
+  //   1. 收尾阶段（建索引/清理/优化）有独立计数就画独立进度；
+  //   2. 遍历结束、写库总数已知才画真实百分比；
+  //   3. 遍历中分母未知，只画不确定条 + 已遍历数，绝不拿旧库片源数硬算。
+  function scanProgressHTML(t) {
+    // Processed 已经包含失败数（后端 Current = 成功 + 失败），不能再加一次。
+    const done = t.Processed || 0;
+    const failed = t.Failed ? ` · 失败 ${fmtCount(t.Failed)}` : '';
+    const phaseLabel = TASK_PHASE_LABEL[t.Phase] || t.Phase || '';
+    if (t.Phase && TASK_POST_PHASE[t.Phase]) {
+      if (t.PhaseTotal > 0) {
+        return determinateBar(t.PhaseCurrent || 0, t.PhaseTotal,
+          `${phaseLabel} ${fmtCount(t.PhaseCurrent || 0)}/${fmtCount(t.PhaseTotal)}（${pctLabel(t.PhaseCurrent || 0, t.PhaseTotal)}%）`);
+      }
+      return indeterminateBar(`${phaseLabel || '收尾'}中${failed}`);
+    }
+    if (t.WalkDone && t.Total > 0) {
+      const prefix = t.Mode === 'fast' ? '本次变更' : '';
+      return determinateBar(done, t.Total,
+        `${prefix}${prefix ? ' ' : ''}${fmtCount(done)}/${fmtCount(t.Total)}（${pctLabel(done, t.Total)}%）${failed}`);
+    }
+    const walked = t.Walked || 0;
+    const parts = [walked > 0 ? `已遍历 ${fmtCount(walked)} 个文件` : '准备中'];
+    if (done > 0) parts.push(`已处理 ${fmtCount(done)} 条`);
+    return indeterminateBar(parts.join(' · ') + failed);
+  }
+
   function renderTaskRows(taskAct) {
     return ((taskAct && taskAct.Tasks) || []).map((t) => {
-      const pct = t.Total > 0 ? Math.min(100, Math.round((t.Processed * 100) / t.Total)) : 0;
       const meta = [];
       if (t.Detail) meta.push(esc(t.Detail));
       if (t.Phase) meta.push(`阶段 ${esc(TASK_PHASE_LABEL[t.Phase] || t.Phase)}`);
@@ -753,16 +805,24 @@
       const actions = (t.Actions || []).map((a) =>
         `<button class="task-btn${a.Key === 'stop' || a.Key === 'disable' ? ' danger' : ''}"
            data-action="task-ctrl" data-key="${esc(t.Key)}" data-ctrl="${esc(a.Key)}">${esc(a.Label)}</button>`).join('');
+      let bar = '';
+      if (t.State === 'running') {
+        if (t.Key === 'scan') {
+          bar = scanProgressHTML(t);
+        } else if (t.Total > 0) {
+          bar = determinateBar(t.Processed || 0, t.Total,
+            `${fmtCount(t.Processed || 0)}/${fmtCount(t.Total)}（${pctLabel(t.Processed || 0, t.Total)}%）`);
+        } else {
+          bar = indeterminateBar('处理中');
+        }
+      }
       return `<div class="task-row">
         <span class="dot ${taskDot(t.State)}"></span>
         <div class="task-main">
           <div class="task-title">${esc(t.Title)}
             <span class="task-state state-${esc(t.State)}">${esc(TASK_STATE_LABEL[t.State] || t.State)}</span></div>
           <div class="task-meta muted">${meta.join(' · ') || '—'}</div>
-          ${t.State === 'running' && t.Total > 0
-            ? `<div class="task-bar"><div class="play-bar"><i style="width:${pct}%"></i></div>
-                 <span class="muted">${t.Processed || 0}/${t.Total}（${pct}%）</span></div>`
-            : ''}
+          ${bar}
         </div>
         ${actions ? `<div class="task-actions">${actions}</div>` : ''}
       </div>`;
@@ -814,9 +874,19 @@
     const playing = (sessions || []).filter((x) => x.NowPlayingItem);
     let scanLine;
     if (scan.Running) {
-      const pct = scan.Total ? Math.min(100, Math.round(((scan.Current || 0) * 100) / scan.Total)) : 0;
       const lib = scan.Library ? `《${esc(scan.Library)}》` : '';
-      scanLine = `<span class="dot running"></span> 扫描中${lib} ${scan.Current || 0}/${scan.Total || '?'}（${pct}%）`;
+      const phase = scan.Phase ? ` · 阶段 ${esc(TASK_PHASE_LABEL[scan.Phase] || scan.Phase)}` : '';
+      let prog;
+      if (TASK_POST_PHASE[scan.Phase]) {
+        prog = scan.PhaseTotal > 0
+          ? `${fmtCount(scan.PhaseCurrent || 0)}/${fmtCount(scan.PhaseTotal)}（${pctLabel(scan.PhaseCurrent || 0, scan.PhaseTotal)}%）`
+          : '收尾中';
+      } else if (scan.WalkDone && scan.Total > 0) {
+        prog = `${fmtCount(scan.Current || 0)}/${fmtCount(scan.Total)}（${pctLabel(scan.Current || 0, scan.Total)}%）`;
+      } else {
+        prog = `已遍历 ${fmtCount(scan.Walked || 0)} 个文件`;
+      }
+      scanLine = `<span class="dot running"></span> 扫描中${lib} ${prog}${phase}`;
     } else if (scan.LastError) {
       scanLine = `<span class="dot fail"></span> 上次扫描有错误：${esc(scan.LastError)}`;
     } else {

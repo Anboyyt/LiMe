@@ -66,12 +66,24 @@ type Scanner struct {
 	lastCount    int
 	lastError    string
 
-	curLibrary       string
-	scanCurrent      int
-	scanTotal        int
-	scanPhase        string
-	scanLastPath     string
-	scanLastProgress time.Time
+	curLibrary   string
+	scanCurrent  int // 已处理的结果数（成功写入；失败另计）
+	scanTotal    int // 本轮候选文件数，遍历完成后才有值
+	scanPhase    string
+	scanPhaseCur int
+	scanPhaseTot int
+	scanLastPath string
+	scanMode     string
+	walkDone     bool
+
+	// 遍历是单 goroutine，写库是另一个循环，用原子计数避免每文件抢 mu。
+	walked atomic.Int64 // 遍历到的候选文件数
+	queued atomic.Int64 // 实际投递给解析 worker 的文件数
+	failed atomic.Int64 // 解析/写库失败数（供 Status 实时读取）
+
+	// 最后一次有进展的时间（UnixNano）。遍历和写库都会刷新，
+	// 面板的「无进度」和心跳告警都以它为准。
+	lastActivity atomic.Int64
 
 	// 判断目录是否「一部片一个目录」，决定电影能否按目录归并。
 	// 扁平仓库（按年份平铺）必须按标题归并，否则整个目录塌缩成一个条目。
@@ -81,9 +93,25 @@ type Scanner struct {
 	// 同目录本地元数据/图片签名缓存：一次扫描里每个目录只 ReadDir 一次。
 	sigMu    sync.Mutex
 	sigCache map[string]string
+
+	// 一次扫描内的剧集元数据缓存。一季几百集时，tvshow.nfo 和剧集海报
+	// 会被每集重复 stat/解析；缓存后每个剧集根目录只做一次。
+	// 只按剧集根目录缓存（几千条），不按文件缓存，避免 29 万条路径常驻。
+	metaMu    sync.Mutex
+	seriesNFO map[string]*nfo.Metadata
+	seriesArt map[string]seriesArtCache
+}
+
+type seriesArtCache struct {
+	poster   string
+	backdrop string
 }
 
 // Status 是给运维面板看的扫描状态快照。
+//
+// Current/Total 只表示「写库阶段」：Total 要等目录遍历完成才知道本轮到底
+// 有多少文件，遍历期间为 0，前端据此显示不确定进度条。Walked 则是遍历
+// 过程中实时增长的文件数，用来证明任务还在动，不要拿它冒充百分比。
 type Status struct {
 	Running      bool   `json:"Running"`
 	Canceled     bool   `json:"Canceled"`
@@ -92,9 +120,16 @@ type Status struct {
 	LastCount    int    `json:"LastCount"`
 	LastError    string `json:"LastError"`
 	Library      string `json:"Library"`
+	Mode         string `json:"Mode,omitempty"`
 	Current      int    `json:"Current"`
 	Total        int    `json:"Total"`
+	Failed       int    `json:"Failed"`
+	Walked       int    `json:"Walked"`
+	Queued       int    `json:"Queued"`
+	WalkDone     bool   `json:"WalkDone"`
 	Phase        string `json:"Phase,omitempty"`
+	PhaseCurrent int    `json:"PhaseCurrent,omitempty"`
+	PhaseTotal   int    `json:"PhaseTotal,omitempty"`
 	IdleSeconds  int    `json:"IdleSeconds,omitempty"`
 }
 
@@ -106,12 +141,9 @@ func (s *Scanner) setLastError(msg string) {
 
 func (s *Scanner) Status() Status {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	idle := 0
-	if s.running && !s.scanLastProgress.IsZero() {
-		idle = int(time.Since(s.scanLastProgress).Seconds())
-	}
-	return Status{
+	running := s.running
+	failed := int(s.failed.Load())
+	st := Status{
 		Running:      s.running,
 		Canceled:     s.canceled,
 		LastStarted:  s.lastStarted,
@@ -119,11 +151,50 @@ func (s *Scanner) Status() Status {
 		LastCount:    s.lastCount,
 		LastError:    s.lastError,
 		Library:      s.curLibrary,
-		Current:      s.scanCurrent,
+		Mode:         s.scanMode,
+		Current:      s.scanCurrent + failed,
 		Total:        s.scanTotal,
+		Failed:       failed,
+		Walked:       int(s.walked.Load()),
+		Queued:       int(s.queued.Load()),
+		WalkDone:     s.walkDone,
 		Phase:        s.scanPhase,
-		IdleSeconds:  idle,
+		PhaseCurrent: s.scanPhaseCur,
+		PhaseTotal:   s.scanPhaseTot,
 	}
+	s.mu.Unlock()
+
+	// 遍历阶段每秒都会刷新 lastActivity，不能只看写库循环。
+	if running {
+		if last := s.lastActivity.Load(); last > 0 {
+			st.IdleSeconds = int(time.Since(time.Unix(0, last)).Seconds())
+		}
+	}
+	return st
+}
+
+// touch 记录一次实际进展。热路径只做一次原子写，不抢 mu。
+func (s *Scanner) touch() {
+	s.lastActivity.Store(time.Now().UnixNano())
+}
+
+// resetProgress 在每轮扫描开始时清空计数，避免上一轮的数字串进来。
+func (s *Scanner) resetProgress(libName, mode string) {
+	s.walked.Store(0)
+	s.queued.Store(0)
+	s.failed.Store(0)
+	s.mu.Lock()
+	s.curLibrary = libName
+	s.scanCurrent = 0
+	s.scanTotal = 0
+	s.scanPhase = "walk"
+	s.scanPhaseCur = 0
+	s.scanPhaseTot = 0
+	s.scanLastPath = ""
+	s.scanMode = mode
+	s.walkDone = false
+	s.mu.Unlock()
+	s.touch()
 }
 
 // Cancel 请求停止当前扫描。没有扫描在跑时返回 false。
@@ -272,6 +343,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.lastCount = total
 		errMsg := s.lastError
 		s.mu.Unlock()
+		s.clearScanPhase()
 		s.saveScanStatus()
 		status := "ok"
 		detail := fmt.Sprintf("全量扫描 %d 条", total)
@@ -319,7 +391,9 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		total += n
 	}
 	if ctx.Err() == nil {
+		s.setScanPhase("optimize")
 		_ = s.db.Optimize()
+		s.clearScanPhase()
 	}
 	return total, ctx.Err()
 }
@@ -360,6 +434,7 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		s.lastCount = total
 		errMsg := s.lastError
 		s.mu.Unlock()
+		s.clearScanPhase()
 		s.saveScanStatus()
 		status := "ok"
 		detail := fmt.Sprintf("%s %d 条", label, total)
@@ -393,7 +468,9 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		return 0, err
 	}
 	total = n
+	s.setScanPhase("optimize")
 	_ = s.db.Optimize()
+	s.clearScanPhase()
 	s.log.Info("library scanned", "event", "scan.library_done", "library", lib.Name, "strm", n, "fast", fast)
 	return n, nil
 }
@@ -486,10 +563,11 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 }
 
 func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool) (int, error) {
-	// 每次扫描重新算目录签名，避免目录内容已变、缓存还停在旧值。
+	// 每次扫描重新算目录签名和 NFO 缓存，避免目录内容已变、缓存还停在旧值。
 	s.sigMu.Lock()
 	s.sigCache = make(map[string]string)
 	s.sigMu.Unlock()
+	s.resetMetaCaches()
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -499,6 +577,14 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	s.dirMu.Lock()
 	s.dirTitleDir = nil
 	s.dirMu.Unlock()
+
+	mode := "full"
+	if fast {
+		mode = "fast"
+	}
+	// 先清空上一轮的数字，再去做快照；大库的 SourceSnapshotHashed
+	// 也可能跑几秒，期间面板不应该还显示上一轮的进度。
+	s.resetProgress(lib.Name, mode)
 
 	// 快速模式先取已有片源的 mtime/size，遍历时据此跳过未变化文件。
 	var known map[uint64]store.SourceStub
@@ -513,15 +599,18 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	jobs := make(chan fileRef)
 	results := make(chan entry, 256)
 
-	// 解析 worker
+	// 解析 worker。解析失败的文件不会进入 results，单独计数，
+	// 进度条才能走到 100%，不会停在 99%。
 	var wg sync.WaitGroup
 	for i := 0; i < s.workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for f := range jobs {
-				e, err := parseEntry(f)
+				e, err := s.parseEntry(f)
 				if err != nil {
+					s.failed.Add(1)
+					s.touch()
 					s.log.Debug("skip strm", "path", f.Path, "err", err)
 					continue
 				}
@@ -539,45 +628,32 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		roots = []string{lib.Path}
 	}
 
-	// 进度分母直接用库内已有片源数，避免为了显示百分比再遍历一遍
-	// 整个库（大库 29 万文件，等于多一次全量 I/O）。
-	total := len(known)
+	// 这个数字只用于 pruneSafe 判断「库里原有片源 vs 这次看到的文件」，
+	// 不再拿来当进度分母：快速扫描只处理变更文件，拿全库片源当分母
+	// 会让 500/263006 永远显示 0%。
+	dbSources := len(known)
 	if !fast {
 		if n, err := s.db.CountSources(lib.ID); err == nil {
-			total = n
+			dbSources = n
 		}
 	}
-	s.mu.Lock()
-	s.curLibrary = lib.Name
-	s.scanCurrent = 0
-	s.scanTotal = total
-	s.scanPhase = "walk"
-	s.scanLastPath = ""
-	s.scanLastProgress = time.Now()
-	s.mu.Unlock()
 
-	mode := "full"
-	if fast {
-		mode = "fast"
-	}
 	s.log.Info("scan started", "event", "scan.start",
 		"library", lib.Name, "mode", mode, "roots", strings.Join(roots, ","),
-		"total", total, "workers", s.workers)
-	stopHeartbeat := s.startScanHeartbeat(ctx, lib.Name, total)
+		"db_sources", dbSources, "workers", s.workers)
+	stopHeartbeat := s.startScanHeartbeat(ctx, lib.Name)
 	defer stopHeartbeat()
 	scanStart := time.Now()
 	count := 0
 	defer func() {
+		st := s.Status()
 		s.log.Info("scan finished", "event", "scan.finish",
-			"library", lib.Name, "mode", mode, "current", count, "total", total,
+			"library", lib.Name, "mode", mode, "current", count,
+			"walked", st.Walked, "queued", st.Queued, "failed", st.Failed,
 			"dur", time.Since(scanStart).Round(time.Millisecond).String(),
 			"canceled", ctx.Err() != nil)
 		// 空闲任务不要再显示上一轮的「阶段 清理」。
-		s.mu.Lock()
-		s.scanPhase = ""
-		s.scanLastPath = ""
-		s.scanLastProgress = time.Time{}
-		s.mu.Unlock()
+		s.clearScanPhase()
 	}()
 
 	var skipped int64
@@ -590,6 +666,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	rootFound := make(map[string]int, len(roots))
 	go func() {
 		defer close(jobs)
+		visited := int64(0)
 		for _, root := range roots {
 			if st, statErr := os.Stat(root); statErr != nil || !st.IsDir() {
 				walkMu.Lock()
@@ -603,6 +680,12 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			err := walkLibraryTree(root, func(path string, isDir bool, info fs.FileInfo) error {
 				if err := ctx.Err(); err != nil {
 					return err
+				}
+				// 目录里可能有很多图片/NFO，不是候选文件也要刷新活动时间，
+				// 否则遍历阶段会被误判为「无进度」。
+				visited++
+				if visited%512 == 0 {
+					s.touch()
 				}
 				if isDir {
 					name := filepath.Base(path)
@@ -624,6 +707,9 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 					return nil
 				}
 				found++
+				if n := s.walked.Add(1); n%128 == 0 {
+					s.touch()
+				}
 				rel, relErr := filepath.Rel(root, path)
 				if relErr != nil {
 					rel = filepath.Base(path)
@@ -650,6 +736,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				}
 				select {
 				case jobs <- ref:
+					s.queued.Add(1)
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -667,6 +754,18 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			walkMu.Lock()
 			rootFound[root] = found
 			walkMu.Unlock()
+		}
+		// 遍历结束，本轮要处理的文件数才确定。之后不再有新的 job，
+		// 写库阶段的百分比可以放心用它当分母。
+		if ctx.Err() == nil {
+			s.mu.Lock()
+			s.scanTotal = int(s.queued.Load())
+			s.walkDone = true
+			s.mu.Unlock()
+			s.touch()
+			s.log.Info("scan walk done", "event", "scan.walk_done",
+				"library", lib.Name, "walked", s.walked.Load(),
+				"queued", s.queued.Load(), "skipped", atomic.LoadInt64(&skipped))
 		}
 	}()
 
@@ -712,6 +811,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 
 	s.setScanPhase("apply")
 	lastPath := ""
+	lastNote := time.Now()
 	for e := range results {
 		lastPath = e.Path
 		// 已请求停止：继续排空 results 让 worker 退出，但不再写库。
@@ -734,6 +834,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			changedID, applyErr = s.apply(s.db, lib, e, cache) // 事务不可用时逐条写，保证不丢数据
 		}
 		if applyErr != nil {
+			s.failed.Add(1)
 			s.log.Warn("apply item", "path", e.Path, "err", applyErr)
 			continue
 		}
@@ -764,14 +865,19 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		}
 		count++
 
-		if count%100 == 0 {
+		// 500ms 节流已经足够面板 5 秒轮询看到平滑进度；不再按 100 条
+		// 跳着更新，小库和最后不足 100 条也能显示。
+		if time.Since(lastNote) >= 500*time.Millisecond {
 			s.noteScanProgress(count, lastPath)
+			lastNote = time.Now()
 		}
 		if count%20000 == 0 {
 			s.log.Info("scan progress", "event", "scan.progress",
-				"library", lib.Name, "done", count, "total", total, "phase", "apply")
+				"library", lib.Name, "done", count, "queued", s.queued.Load(), "phase", "apply")
 		}
 	}
+	// 收尾时补一次最终值，0 条也算（清空/删除后的扫描）。
+	s.noteScanProgress(count, lastPath)
 
 	commit()
 
@@ -803,7 +909,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		// 快速模式也清理「遍历没看到 + 文件确实不存在」的片源：
 		// 容器停机期间删掉的内容不会产生 fsnotify 事件，不兜底就会一直留在库里。
 		s.setScanPhase("prune")
-		if s.pruneSafe(lib, total, rootErrors, rootFound) {
+		if s.pruneSafe(lib, dbSources, rootErrors, rootFound) {
 			s.pruneUnseenSources(lib, known)
 			// 删除后没有其它 STRM 变化（count=0）时也要清空壳；否则本地元数据
 			// 目录删掉最后一个 STRM 后会一直留着有海报、没片源的卡片。
@@ -817,7 +923,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			// 全量扫描一个媒体文件都没扫到，但根目录可读且不是空目录时，
 			// 仍然要清理已经消失的片源和空壳（本地元数据库删空就属于这种）。
 			s.setScanPhase("prune")
-			if s.pruneSafe(lib, total, rootErrors, rootFound) {
+			if s.pruneSafe(lib, dbSources, rootErrors, rootFound) {
 				// 这一轮没有任何 upsert，不能再用 updated_at 判断 stale；
 				// 直接对库内全部片源核对文件是否还存在。
 				if known, err := s.db.SourceSnapshotHashed(lib.ID); err != nil {
@@ -851,7 +957,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 权限变化）时条目没被 upsert，会被误删并级联删掉播放进度。
 	// 改成确认片源文件确实不存在后再删。
 	s.setScanPhase("prune")
-	if s.pruneSafe(lib, total, rootErrors, rootFound) {
+	if s.pruneSafe(lib, dbSources, rootErrors, rootFound) {
 		s.pruneStaleItems(lib, started)
 		s.cleanupOrphanItems(lib)
 		s.pruneOutsidePaths(lib)
@@ -965,6 +1071,7 @@ func samePathSet(a, b []string) bool {
 // 目录的 STRM 引用；两边条目 ID 不同时，后写入的会顶掉先写入的片源，
 // 另一张卡片就只剩海报和详情页。这里兜底清理，避免一直显示死卡片。
 func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
+	s.setScanPhase("cleanup")
 	// 先把被删条目的 tombstone 迁到重新入库的条目（同云盘文件/番号/TMDB）。
 	if n, err := s.db.ResolveTombstones(); err != nil {
 		s.log.Warn("resolve source tombstones", "err", err)
@@ -991,10 +1098,16 @@ func (s *Scanner) pruneUnseenSources(lib *store.Library, unseen map[uint64]store
 	if len(unseen) == 0 {
 		return
 	}
+	total := len(unseen)
+	checked := 0
 	removed := 0
 	err := s.db.ForEachSourcePath(lib.ID, func(path string) error {
 		if _, ok := unseen[store.PathHash(path)]; !ok {
 			return nil
+		}
+		checked++
+		if checked%200 == 0 {
+			s.setPhaseProgress(checked, total)
 		}
 		if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
 			return nil
@@ -1002,6 +1115,7 @@ func (s *Scanner) pruneUnseenSources(lib *store.Library, unseen map[uint64]store
 		removed += s.removeSourceByPath(path)
 		return nil
 	})
+	s.setPhaseProgress(total, total)
 	if err != nil {
 		s.log.Warn("prune unseen sources", "library", lib.Name, "err", err)
 	}
@@ -1018,8 +1132,14 @@ func (s *Scanner) pruneStaleItems(lib *store.Library, since int64) {
 		s.log.Warn("list stale items", "err", err)
 		return
 	}
+	total := len(items)
+	checked := 0
 	deleted := 0
 	for id, paths := range items {
+		checked++
+		if checked%200 == 0 {
+			s.setPhaseProgress(checked, total)
+		}
 		alive := false
 		for _, p := range paths {
 			if _, err := os.Stat(p); err == nil || !os.IsNotExist(err) {
@@ -1036,12 +1156,13 @@ func (s *Scanner) pruneStaleItems(lib *store.Library, since int64) {
 		}
 		deleted++
 	}
+	s.setPhaseProgress(total, total)
 	if deleted > 0 {
 		s.log.Info("removed stale items", "library", lib.Name, "count", deleted)
 	}
 }
 
-func parseEntry(f fileRef) (entry, error) {
+func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 	var info *strm.Info
 	if isLocalVideo(f.Path) {
 		// 本地视频没有 STRM 内容：URL 存绝对路径，Cloud=local 让播放/探测
@@ -1105,10 +1226,8 @@ func parseEntry(f fileRef) (entry, error) {
 	var show *nfo.Metadata
 	var seriesPoster, seriesBackdrop string
 	if meta.IsEpisode {
-		show = nfo.LoadSeries(dir)
-		root := seriesRootDir(dir)
-		seriesPoster = show.PosterFile(root, "tvshow")
-		seriesBackdrop = show.BackdropFile(root, "tvshow")
+		show = s.loadSeriesNFO(dir)
+		seriesPoster, seriesBackdrop = s.loadSeriesArt(seriesRootDir(dir), show)
 	}
 	if local != nil {
 		if !meta.IsEpisode && local.Title != "" {
@@ -1762,6 +1881,7 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 		return 0, err
 	}
 
+	s.resetMetaCaches()
 	count := 0
 	for _, src := range sources {
 		info, err := os.Stat(src.StrmPath)
@@ -1779,7 +1899,7 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 		if relErr != nil {
 			rel = filepath.Base(src.StrmPath)
 		}
-		e, err := parseEntry(fileRef{
+		e, err := s.parseEntry(fileRef{
 			Path:    src.StrmPath,
 			RelPath: filepath.ToSlash(rel),
 			Mtime:   info.ModTime().Unix(),
@@ -1812,6 +1932,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	s.resetMetaCaches()
 
 	count := 0
 	ids := make([]string, 0, len(paths))
@@ -2007,7 +2128,7 @@ func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier
 	if relErr != nil {
 		rel = filepath.Base(path)
 	}
-	e, err := parseEntry(fileRef{
+	e, err := s.parseEntry(fileRef{
 		Path:    path,
 		RelPath: filepath.ToSlash(rel),
 		Mtime:   info.ModTime().Unix(),

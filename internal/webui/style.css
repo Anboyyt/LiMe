@@ -1503,6 +1503,17 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   overflow: hidden;
 }
 .play-bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.play-bar.indeterminate i {
+  width: 38%;
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
+@keyframes indeterminate {
+  0% { transform: translateX(-105%); }
+  100% { transform: translateX(275%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .play-bar.indeterminate i { animation: none; width: 100%; opacity: .45; }
+}
 .play-time { font-size: 11px; margin-top: 4px; }
 
 /* 后台任务 */
