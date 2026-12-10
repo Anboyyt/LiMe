@@ -195,7 +195,18 @@ func main() {
 	} else if n > 0 {
 		logger.Info("played states backfilled", "count", n)
 	}
-	// 清理历史上留下的「没有片源但条目还在」的空壳。
+	// 先把删除条目的播放记录/本地元数据迁到已重新入库的条目，
+	// 再清理历史上留下的「没有片源但条目还在」的空壳。
+	if n, err := db.ResolveTombstones(); err != nil {
+		logger.Warn("resolve source tombstones", "err", err)
+	} else if n > 0 {
+		logger.Info("source tombstones resolved", "count", n)
+	}
+	if n, err := db.PruneTombstones(time.Now().AddDate(-1, 0, 0).Unix()); err != nil {
+		logger.Warn("prune source tombstones", "err", err)
+	} else if n > 0 {
+		logger.Info("source tombstones pruned", "count", n)
+	}
 	if n, err := db.PurgeOrphanItems(); err != nil {
 		logger.Warn("purge orphan items", "err", err)
 	} else if n > 0 {

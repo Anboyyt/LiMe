@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"lime/internal/store"
@@ -171,5 +172,191 @@ func TestFullScanKeepsItemWhenParseFails(t *testing.T) {
 	srcs, _ := db.MediaSourcesByItem(itemID)
 	if len(srcs) != 1 {
 		t.Fatalf("sources = %d, want 1", len(srcs))
+	}
+}
+
+func countLibraryItems(t *testing.T, db *store.DB, libID string) int {
+	t.Helper()
+	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+// 本地元数据目录里只剩 NFO/海报、最后一个 STRM 被删掉时，
+// 快速扫描和全量扫描都要把条目清掉。
+func TestScanRemovesLastStrmWithLocalMeta(t *testing.T) {
+	for _, fast := range []bool{true, false} {
+		t.Run(map[bool]string{true: "fast", false: "full"}[fast], func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "电影", "本地片 (2020)")
+			strm := filepath.Join(dir, "本地片.strm")
+			writeStrm(t, strm, "http://host/strm/123/drive?drive_id=6&file_id=1&size=1000&file_name=a.mp4")
+			if err := os.WriteFile(filepath.Join(dir, "poster.jpg"), []byte("jpg"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "本地片.nfo"),
+				[]byte(`<?xml version="1.0"?><movie><title>本地片</title></movie>`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := db.Migrate(); err != nil {
+				t.Fatal(err)
+			}
+			lib, err := db.UpsertLibrary("test", root, "movies")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
+			if _, err := sc.ScanAll(); err != nil {
+				t.Fatal(err)
+			}
+			if got := countLibraryItems(t, db, lib.ID); got != 1 {
+				t.Fatalf("initial items = %d, want 1", got)
+			}
+
+			if err := os.Remove(strm); err != nil {
+				t.Fatal(err)
+			}
+			if fast {
+				if _, err := sc.ScanAllFast(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := sc.ScanAll(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := countLibraryItems(t, db, lib.ID); got != 0 {
+				t.Fatalf("%s scan items = %d, want 0", map[bool]string{true: "fast", false: "full"}[fast], got)
+			}
+		})
+	}
+}
+
+// 根目录真的空了（像媒体盘没挂上）时仍要保守，不能清理。
+func TestScanKeepsSourcesWhenRootEmpty(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "电影", "片 (2020)")
+	writeStrm(t, filepath.Join(dir, "a.strm"),
+		"http://host/strm/123/drive?drive_id=6&file_id=1&size=1000&file_name=a.mp4")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	if got := countLibraryItems(t, db, lib.ID); got != 1 {
+		t.Fatalf("empty root cleaned items = %d, want 1 (mount safety)", got)
+	}
+}
+
+// 删除后同云盘文件在另一个目录重新入库：旧条目消失，播放进度/收藏/本地海报迁到新条目。
+func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, "电影", "旧片 (2020)")
+	oldStrm := filepath.Join(oldDir, "old.strm")
+	url := "http://host/strm/123/drive?drive_id=6&file_id=42&size=1000&file_name=a.mp4"
+	writeStrm(t, oldStrm, url)
+	if err := os.WriteFile(filepath.Join(oldDir, "poster.jpg"), []byte("jpg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	var oldID string
+	if err := db.QueryRow(`SELECT id FROM items WHERE type = 'Movie' LIMIT 1`).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := store.HashPassword("pw")
+	user, err := db.CreateUser("u1", hash, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPlaystate(user.ID, oldID, 6000, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetFavorite(user.ID, oldID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(oldStrm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := db.TombstoneCount(); n != 1 {
+		t.Fatalf("tombstones = %d, want 1", n)
+	}
+
+	newDir := filepath.Join(root, "电影", "新片名 (2021)")
+	writeStrm(t, filepath.Join(newDir, "new.strm"), url)
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := db.TombstoneCount(); n != 0 {
+		t.Fatalf("tombstones after re-add = %d, want 0", n)
+	}
+	if got := countLibraryItems(t, db, lib.ID); got != 1 {
+		t.Fatalf("items after re-add = %d, want 1", got)
+	}
+	var newID, imagePath string
+	if err := db.QueryRow(`SELECT id, image_path FROM items WHERE type = 'Movie' LIMIT 1`).Scan(&newID, &imagePath); err != nil {
+		t.Fatal(err)
+	}
+	if newID == oldID {
+		t.Fatal("new item should have a different id")
+	}
+	if !strings.Contains(imagePath, "poster.jpg") {
+		t.Fatalf("image_path = %q, want migrated local poster", imagePath)
+	}
+	states, err := db.Playstates(user.ID, []string{newID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ok := states[newID]
+	if !ok || st.PositionTicks != 6000 || !st.IsFavorite {
+		t.Fatalf("migrated playstate = %+v", states)
 	}
 }

@@ -805,15 +805,29 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		s.setScanPhase("prune")
 		if s.pruneSafe(lib, total, rootErrors, rootFound) {
 			s.pruneUnseenSources(lib, known)
-			if count > 0 {
-				s.cleanupOrphanItems(lib)
-			}
+			// 删除后没有其它 STRM 变化（count=0）时也要清空壳；否则本地元数据
+			// 目录删掉最后一个 STRM 后会一直留着有海报、没片源的卡片。
+			s.cleanupOrphanItems(lib)
 		}
 	}
 
 	if count == 0 {
 		if !fast {
 			s.log.Warn("no strm found", "library", lib.Name, "path", lib.Path)
+			// 全量扫描一个媒体文件都没扫到，但根目录可读且不是空目录时，
+			// 仍然要清理已经消失的片源和空壳（本地元数据库删空就属于这种）。
+			s.setScanPhase("prune")
+			if s.pruneSafe(lib, total, rootErrors, rootFound) {
+				// 这一轮没有任何 upsert，不能再用 updated_at 判断 stale；
+				// 直接对库内全部片源核对文件是否还存在。
+				if known, err := s.db.SourceSnapshotHashed(lib.ID); err != nil {
+					s.log.Warn("snapshot sources for prune", "library", lib.Name, "err", err)
+				} else {
+					s.pruneUnseenSources(lib, known)
+				}
+				s.cleanupOrphanItems(lib)
+				s.pruneOutsidePaths(lib)
+			}
 		}
 		return 0, nil
 	}
@@ -851,32 +865,37 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 // 大库最怕的不是漏删，而是误删：Docker 在媒体盘没挂上时会静默创建一个
 // 空目录，遍历「成功」但一个文件都没有；此时若照常 prune，就会把库里
 // 全部片源删掉，playstates / 收藏再跟着外键级联删除，且当晚备份会把
-// 空库覆盖到快照里。这里要求每个根目录都真实存在、遍历无错误、且至少
-// 扫到一个文件，才允许 prune；多路径库里某个根一个文件都没扫到、但
-// 库里仍有该根下的片源时，同样视为异常并跳过。
+// 空库覆盖到快照里。因此要求每个根目录真实存在且可读；根目录完全空、
+// 数据库却还有该根下的片源时视为挂载异常并跳过。本地元数据库删光 STRM
+// 后目录里通常还有 NFO/海报，不算空目录，允许正常清理。
 func (s *Scanner) pruneSafe(lib *store.Library, total, rootErrors int, rootFound map[string]int) bool {
 	if rootErrors > 0 {
 		s.log.Error("prune skipped: some library roots failed to walk",
 			"event", "scan.prune_skipped", "library", lib.Name, "root_errors", rootErrors)
 		return false
 	}
-	discovered := 0
-	for _, n := range rootFound {
-		discovered += n
-	}
-	if total > 0 && discovered == 0 {
-		s.log.Error("prune skipped: no files found but database still has sources; check volume mount",
-			"event", "scan.prune_skipped", "library", lib.Name, "db_sources", total)
-		return false
-	}
 	for root, n := range rootFound {
-		if n > 0 {
-			continue
-		}
-		if srcs, err := s.db.SourcePathsUnder(root); err == nil && len(srcs) > 0 {
-			s.log.Error("prune skipped: library root is empty but database still has sources under it",
-				"event", "scan.prune_skipped", "library", lib.Name, "root", root, "db_sources", len(srcs))
+		st, err := os.Stat(root)
+		if err != nil || !st.IsDir() {
+			s.log.Error("prune skipped: library root unavailable",
+				"event", "scan.prune_skipped", "library", lib.Name, "root", root, "err", err)
 			return false
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			s.log.Error("prune skipped: library root unreadable",
+				"event", "scan.prune_skipped", "library", lib.Name, "root", root, "err", err)
+			return false
+		}
+		// 根目录完全空、数据库却有片源：大概率是媒体盘没挂上（Docker 会静默
+		// 建空目录）。本地元数据库删光 STRM 后目录里通常还有 NFO/海报，不算空，
+		// 应该允许清理；只有真正的空目录才跳过。
+		if len(entries) == 0 && n == 0 {
+			if srcs, err := s.db.SourcePathsUnder(root); err == nil && len(srcs) > 0 {
+				s.log.Error("prune skipped: library root is empty but database still has sources under it",
+					"event", "scan.prune_skipped", "library", lib.Name, "root", root, "db_sources", len(srcs))
+				return false
+			}
 		}
 	}
 	return true
@@ -946,12 +965,19 @@ func samePathSet(a, b []string) bool {
 // 目录的 STRM 引用；两边条目 ID 不同时，后写入的会顶掉先写入的片源，
 // 另一张卡片就只剩海报和详情页。这里兜底清理，避免一直显示死卡片。
 func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
+	// 先把被删条目的 tombstone 迁到重新入库的条目（同云盘文件/番号/TMDB）。
+	if n, err := s.db.ResolveTombstones(); err != nil {
+		s.log.Warn("resolve source tombstones", "err", err)
+	} else if n > 0 {
+		s.log.Info("source tombstones resolved", "count", n)
+	}
 	if n, err := s.db.ReassignOrphanPlaystates(); err != nil {
 		s.log.Warn("reassign orphan playstates", "err", err)
 	} else if n > 0 {
 		s.log.Info("orphan playstates reassigned", "count", n)
 	}
-	if n, err := s.db.PurgeOrphanItemsInLibrary(lib.ID); err != nil {
+	// 扫描已经确认根目录可读，允许整库片源为 0 时也清理空壳。
+	if n, err := s.db.PurgeOrphanItemsInLibrary(lib.ID, true); err != nil {
 		s.log.Warn("purge orphan items", "library", lib.Name, "err", err)
 	} else if n > 0 {
 		s.log.Info("orphan items removed", "library", lib.Name, "count", n)
@@ -1912,27 +1938,32 @@ func (s *Scanner) RemoveMissing(paths []string) (int, error) {
 }
 
 func (s *Scanner) removeSourceByPath(p string) int {
-	itemID, err := s.db.DeleteSourceByPath(p)
+	ds, err := s.db.DeleteSourceByPath(p)
 	if err != nil {
 		s.log.Warn("remove stale source", "path", p, "err", err)
 		return 0
 	}
-	if itemID == "" {
+	if ds == nil || ds.ItemID == "" {
 		return 0
 	}
-	if n, err := s.db.CountSourcesForItem(itemID); err != nil || n > 0 {
+	if n, err := s.db.CountSourcesForItem(ds.ItemID); err != nil || n > 0 {
 		return 1
 	}
-	it, err := s.db.GetItem(itemID)
+	it, err := s.db.GetItem(ds.ItemID)
 	if err != nil {
 		return 1
 	}
-	if err := s.db.DeleteItem(itemID); err != nil {
-		s.log.Warn("delete empty item", "item", itemID, "err", err)
+	// 先快照播放记录/收藏和本地元数据，再删条目；否则外键级联会把进度一起删掉。
+	// 同云盘文件重新入库时由 ResolveTombstones 迁到新条目。
+	if err := s.db.RecordSourceTombstone(ds); err != nil {
+		s.log.Warn("record source tombstone", "item", ds.ItemID, "path", p, "err", err)
+	}
+	if err := s.db.DeleteItem(ds.ItemID); err != nil {
+		s.log.Warn("delete empty item", "item", ds.ItemID, "err", err)
 		return 1
 	}
 	s.pruneEmptyParents(it)
-	s.log.Info("removed stale source", "path", p, "item", itemID)
+	s.log.Info("removed stale source", "path", p, "item", ds.ItemID)
 	return 1
 }
 

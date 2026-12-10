@@ -275,21 +275,37 @@ WHERE library_id = ?
 	return res, nil
 }
 
-// DeleteSourceByPath 删除指定 .strm 对应的片源，返回所属条目 ID。
-// 路径不存在时返回空 ID 和 nil。
-func (d *DB) DeleteSourceByPath(path string) (string, error) {
-	var itemID string
-	err := d.QueryRow(`SELECT item_id FROM media_sources WHERE strm_path = ? LIMIT 1`, path).Scan(&itemID)
+// DeleteSourceByPath 删除指定 .strm 对应的片源，返回删除前的条目/片源快照。
+// 路径不存在时返回 nil, nil。
+func (d *DB) DeleteSourceByPath(path string) (*DeletedSource, error) {
+	ds := &DeletedSource{}
+	err := d.QueryRow(`
+SELECT ms.item_id, ms.strm_path, ms.drive_id, COALESCE(ms.cloud_file_id, ''), COALESCE(ms.sha1_etag, ''),
+       i.library_id, i.type, COALESCE(i.series_id, ''), COALESCE(i.season_id, ''),
+       i.index_number, i.parent_index_number, i.name, COALESCE(i.original_title, ''),
+       COALESCE(i.tmdb_id, ''), COALESCE(i.image_path, ''), COALESCE(i.backdrop_path, ''),
+       COALESCE(i.overview, ''), COALESCE(i.official_rating, ''), COALESCE(i.people, ''),
+       COALESCE(i.genres, ''), i.community_rating, i.production_year
+FROM media_sources ms
+JOIN items i ON i.id = ms.item_id
+WHERE ms.strm_path = ? LIMIT 1`, path).Scan(
+		&ds.ItemID, &ds.StrmPath, &ds.DriveID, &ds.CloudFileID, &ds.SHA1ETag,
+		&ds.LibraryID, &ds.ItemType, &ds.SeriesID, &ds.SeasonID,
+		&ds.IndexNumber, &ds.ParentIndexNumber, &ds.Name, &ds.OriginalTitle,
+		&ds.TmdbID, &ds.ImagePath, &ds.BackdropPath,
+		&ds.Overview, &ds.OfficialRating, &ds.People,
+		&ds.Genres, &ds.CommunityRating, &ds.ProductionYear,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if _, err := d.Exec(`DELETE FROM media_sources WHERE strm_path = ?`, path); err != nil {
-		return "", err
+		return nil, err
 	}
-	return itemID, nil
+	return ds, nil
 }
 
 // CountSourcesForItem 返回条目还剩几个片源。
@@ -364,16 +380,19 @@ GROUP BY i.id, ms.strm_path`, libraryID, before)
 // 只动本库，且只动电影；季/集的空壳交给启动时的 PurgeOrphanItems 兜底，
 // 避免增量扫描期间误删还没处理完的单集。
 // 本库片源表为空时跳过，避免挂载异常时把整库清空。
-func (d *DB) PurgeOrphanItemsInLibrary(libraryID string) (int, error) {
-	var sources int
-	if err := d.QueryRow(`
+func (d *DB) PurgeOrphanItemsInLibrary(libraryID string, allowEmpty ...bool) (int, error) {
+	allow := len(allowEmpty) > 0 && allowEmpty[0]
+	if !allow {
+		var sources int
+		if err := d.QueryRow(`
 SELECT COUNT(*) FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.library_id = ?`, libraryID).Scan(&sources); err != nil {
-		return 0, err
-	}
-	if sources == 0 {
-		return 0, nil
+			return 0, err
+		}
+		if sources == 0 {
+			return 0, nil
+		}
 	}
 
 	res, err := d.Exec(`

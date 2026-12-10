@@ -746,6 +746,12 @@ func (w *Watcher) refresh(paths []string) (int, bool) {
 	if n <= 0 {
 		return 0, true
 	}
+	// 新片源入库后，尝试把之前删除条目的播放记录/收藏迁过来。
+	if r, err := w.db.ResolveTombstones(); err != nil {
+		w.log.Warn("resolve source tombstones", "err", err)
+	} else if r > 0 {
+		w.log.Info("source tombstones resolved", "count", r)
+	}
 	w.log.Info("realtime ingest", "event", "watch.ingest", "paths", len(paths), "changed", n)
 	if w.onIngest != nil && len(ids) > 0 {
 		w.onIngest(ids)
