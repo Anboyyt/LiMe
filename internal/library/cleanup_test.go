@@ -360,3 +360,65 @@ func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
 		t.Fatalf("migrated playstate = %+v", states)
 	}
 }
+
+// 重新入库的条目 ID 与原条目相同时，也要把播放记录迁回来。
+func TestDeletedItemTombstoneSameID(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "电影", "同片 (2020)")
+	strm := filepath.Join(dir, "a.strm")
+	url := "http://host/strm/123/drive?drive_id=6&file_id=7&size=1000&file_name=a.mp4"
+	writeStrm(t, strm, url)
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	var oldID string
+	if err := db.QueryRow(`SELECT id FROM items WHERE type = 'Movie' LIMIT 1`).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := store.HashPassword("pw")
+	user, err := db.CreateUser("u1", hash, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPlaystate(user.ID, oldID, 5000, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(strm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	writeStrm(t, strm, url)
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := db.TombstoneCount(); n != 0 {
+		t.Fatalf("tombstones = %d, want 0", n)
+	}
+	if got := countLibraryItems(t, db, lib.ID); got != 1 {
+		t.Fatalf("items = %d, want 1", got)
+	}
+	states, err := db.Playstates(user.ID, []string{oldID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := states[oldID]; !ok || st.PositionTicks != 5000 {
+		t.Fatalf("same-id playstate = %+v", states)
+	}
+}

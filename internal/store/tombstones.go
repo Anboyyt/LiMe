@@ -129,6 +129,21 @@ FROM source_tombstones ORDER BY id`)
 
 func (d *DB) tombstoneTarget(t tombstoneRow) (string, error) {
 	var target string
+	// 重新入库的条目 ID 常常与原条目相同（番号/TMDB 决定）。旧条目如果
+	// 已经重新带上片源，直接迁回同一个 ID。
+	{
+		var one int
+		err := d.QueryRow(`
+SELECT 1 FROM items i
+WHERE i.id = ? AND EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = i.id)
+LIMIT 1`, t.oldItemID).Scan(&one)
+		if err == nil {
+			return t.oldItemID, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
 	try := func(query string, args ...any) error {
 		err := d.QueryRow(query, args...).Scan(&target)
 		if errors.Is(err, sql.ErrNoRows) {
