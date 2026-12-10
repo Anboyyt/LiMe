@@ -275,6 +275,12 @@ func (w *Watcher) Run(ctx context.Context) {
 					w.log.Warn("realtime remove failed", "err", err)
 				} else if n > 0 {
 					w.log.Info("realtime removed", "paths", len(deferredRemoved), "sources", n)
+					// 如果替换条目已经入库，立刻把播放记录/收藏迁过去。
+					if r, err := w.db.ResolveTombstones(); err != nil {
+						w.log.Warn("resolve source tombstones", "err", err)
+					} else if r > 0 {
+						w.log.Info("source tombstones resolved", "count", r)
+					}
 				}
 				clear(deferredRemoved)
 			}
