@@ -237,7 +237,7 @@ func (d *DB) segmentScopeWhere(mode string, since int64, args *[]any) string {
 const segmentSourceSelect = `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id` + segmentWatchJoin
 
@@ -333,7 +333,7 @@ func (d *DB) querySegmentSources(q string, args ...any) ([]*MediaSource, error) 
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &upd,
 		); err != nil {
 			return nil, err
 		}

@@ -25,8 +25,11 @@ type MediaSource struct {
 	ProbeStatus   string
 	StrmMtime     int64
 	StrmSize      int64
-	MetaSig       string
-	UpdatedAt     time.Time
+	// StrmCTime 是 .strm 的 inode change time（UnixNano）。
+	// mtime 可以被同步工具保留，ctime 不能；用它兜住「同路径同大小替换」。
+	StrmCTime int64
+	MetaSig   string
+	UpdatedAt time.Time
 }
 
 type MediaStream struct {
@@ -127,9 +130,9 @@ WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`,
 INSERT INTO media_sources (
   id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
   size, container, file_name, version_name, sort_rank,
-  duration_ticks, probe_status, strm_mtime, strm_size, meta_sig,
+  duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig,
   ingested_at, notified_at, updated_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   item_id = excluded.item_id,
   strm_path = excluded.strm_path,
@@ -149,12 +152,13 @@ ON CONFLICT(id) DO UPDATE SET
                       THEN media_sources.probe_status ELSE excluded.probe_status END,
   strm_mtime = excluded.strm_mtime,
   strm_size = excluded.strm_size,
+  strm_ctime = excluded.strm_ctime,
   meta_sig = excluded.meta_sig,
   -- ingested_at / notified_at 保留原值：重扫旧文件不能再次触发入库通知
   updated_at = excluded.updated_at`,
 		src.ID, src.ItemID, src.StrmPath, src.URL, src.Cloud, src.DriveID, src.CloudFileID, src.SHA1ETag,
 		src.Size, src.Container, src.FileName, src.VersionName, src.SortRank,
-		src.DurationTicks, src.ProbeStatus, src.StrmMtime, src.StrmSize, src.MetaSig,
+		src.DurationTicks, src.ProbeStatus, src.StrmMtime, src.StrmSize, src.StrmCTime, src.MetaSig,
 		now, 0, now,
 	)
 	return err
@@ -258,7 +262,7 @@ func (d *DB) MediaSourcesByItem(itemID string) ([]*MediaSource, error) {
 	rows, err := d.Query(`
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
-       duration_ticks, probe_status, strm_mtime, strm_size, meta_sig, updated_at
+       duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig, updated_at
 FROM media_sources WHERE item_id = ? ORDER BY sort_rank, size DESC, id`, itemID)
 	if err != nil {
 		return nil, err
@@ -274,7 +278,7 @@ FROM media_sources WHERE item_id = ? ORDER BY sort_rank, size DESC, id`, itemID)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -299,7 +303,7 @@ func (d *DB) MediaSourcesByItems(itemIDs []string) (map[string][]*MediaSource, e
 	rows, err := d.Query(`
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
-       duration_ticks, probe_status, strm_mtime, strm_size, meta_sig, updated_at
+       duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig, updated_at
 FROM media_sources WHERE item_id IN (`+placeholders(len(itemIDs))+`)
 ORDER BY item_id, sort_rank, size DESC, id`, args...)
 	if err != nil {
@@ -315,7 +319,7 @@ ORDER BY item_id, sort_rank, size DESC, id`, args...)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -333,11 +337,11 @@ func (d *DB) GetMediaSource(id string) (*MediaSource, error) {
 	err := d.QueryRow(`
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
-       duration_ticks, probe_status, strm_mtime, strm_size, meta_sig, updated_at
+       duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig, updated_at
 FROM media_sources WHERE id = ?`, id).Scan(
 		&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 		&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-		&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
+		&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -441,6 +445,7 @@ func scanMediaStream(rows *sql.Rows) (*MediaStream, error) {
 type SourceStub struct {
 	MTime   int64
 	Size    int64
+	CTime   int64
 	MetaSig string
 }
 
@@ -448,7 +453,7 @@ type SourceStub struct {
 // 快速扫描用它跳过未变化的 .strm，避免重新解析和写库。
 func (d *DB) SourceSnapshot(libraryID string) (map[string]SourceStub, error) {
 	rows, err := d.Query(`
-SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.meta_sig, '')
+SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.strm_ctime, 0), COALESCE(ms.meta_sig, '')
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.library_id = ?`, libraryID)
@@ -461,7 +466,7 @@ WHERE i.library_id = ?`, libraryID)
 	for rows.Next() {
 		var path string
 		var stub SourceStub
-		if err := rows.Scan(&path, &stub.MTime, &stub.Size, &stub.MetaSig); err != nil {
+		if err := rows.Scan(&path, &stub.MTime, &stub.Size, &stub.CTime, &stub.MetaSig); err != nil {
 			return nil, err
 		}
 		out[path] = stub
@@ -488,7 +493,7 @@ func PathHash(s string) uint64 {
 // 100 万条时字符串 map 约 100–200MB，哈希 map 约 40–50MB。
 func (d *DB) SourceSnapshotHashed(libraryID string) (map[uint64]SourceStub, error) {
 	rows, err := d.Query(`
-SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.meta_sig, '')
+SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.strm_ctime, 0), COALESCE(ms.meta_sig, '')
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.library_id = ?`, libraryID)
@@ -501,12 +506,60 @@ WHERE i.library_id = ?`, libraryID)
 	for rows.Next() {
 		var path string
 		var stub SourceStub
-		if err := rows.Scan(&path, &stub.MTime, &stub.Size, &stub.MetaSig); err != nil {
+		if err := rows.Scan(&path, &stub.MTime, &stub.Size, &stub.CTime, &stub.MetaSig); err != nil {
 			return nil, err
 		}
 		out[PathHash(path)] = stub
 	}
 	return out, rows.Err()
+}
+
+// SourceCTime 是一次 ctime 回填项。
+type SourceCTime struct {
+	Path  string
+	CTime int64
+}
+
+// BackfillSourceCTimes 把旧库里 strm_ctime = 0 的片源补上当前 ctime。
+// 只更新仍为 0 的行，正常扫描写过的片源不会被覆盖。
+// 分块提交，避免 29 万条旧片源一次性持有写锁。
+func (d *DB) BackfillSourceCTimes(pairs []SourceCTime) (int64, error) {
+	const chunk = 2000
+	var total int64
+	for start := 0; start < len(pairs); start += chunk {
+		end := start + chunk
+		if end > len(pairs) {
+			end = len(pairs)
+		}
+		tx, err := d.Begin()
+		if err != nil {
+			return total, err
+		}
+		stmt, err := tx.Prepare(`UPDATE media_sources SET strm_ctime = ? WHERE strm_path = ? AND strm_ctime = 0`)
+		if err != nil {
+			_ = tx.Rollback()
+			return total, err
+		}
+		for _, p := range pairs[start:end] {
+			res, err := stmt.Exec(p.CTime, p.Path)
+			if err != nil {
+				_ = stmt.Close()
+				_ = tx.Rollback()
+				return total, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				total += n
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			_ = tx.Rollback()
+			return total, err
+		}
+		if err := tx.Commit(); err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // ForEachSourcePath 流式遍历某个库的片源路径，避免一次性加载全部路径。
@@ -587,7 +640,7 @@ func (d *DB) SourcesMissingRuntime(limit int) ([]*MediaSource, error) {
 	q := `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.meta_sig, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE (i.run_time_ticks IS NULL OR i.run_time_ticks = 0)
@@ -612,7 +665,7 @@ LIMIT ?`
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -651,7 +704,7 @@ func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*Medi
 	q := `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.meta_sig, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE ` + where + `
@@ -674,7 +727,7 @@ LIMIT ?`
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}
@@ -800,7 +853,7 @@ func (d *DB) MediaSourcesForItemTree(itemID string) ([]*MediaSource, error) {
 	rows, err := d.Query(`
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.meta_sig, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.id = ? OR i.series_id = ? OR i.parent_id = ?
@@ -819,7 +872,7 @@ ORDER BY ms.sort_rank, ms.size DESC, ms.id`, itemID, itemID, itemID)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.MetaSig, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 		); err != nil {
 			return nil, err
 		}

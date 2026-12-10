@@ -21,6 +21,7 @@ import (
 	"lime/internal/activity"
 	"lime/internal/config"
 	"lime/internal/dto"
+	"lime/internal/library"
 	"lime/internal/probe"
 	"lime/internal/store"
 	"lime/internal/strm"
@@ -680,13 +681,15 @@ func (h *Handler) refreshSourceFromSTRM(src *store.MediaSource) {
 	}
 	oldURL := src.URL
 	mtime, size := st.ModTime().Unix(), st.Size()
+	ctime := library.FileCTime(st)
 	changed := oldURL != info.RawURL ||
 		(info.Cloud != "" && info.Cloud != src.Cloud) ||
 		(info.FileID != "" && info.FileID != src.CloudFileID) ||
 		(info.SHA1ETag != "" && info.SHA1ETag != src.SHA1ETag) ||
 		(info.Size > 0 && info.Size != src.Size) ||
 		(info.FileName != "" && info.FileName != src.FileName) ||
-		mtime != src.StrmMtime || size != src.StrmSize
+		mtime != src.StrmMtime || size != src.StrmSize ||
+		(src.StrmCTime != 0 && ctime != src.StrmCTime)
 	if !changed {
 		return
 	}
@@ -712,6 +715,7 @@ func (h *Handler) refreshSourceFromSTRM(src *store.MediaSource) {
 	}
 	src.StrmMtime = mtime
 	src.StrmSize = size
+	src.StrmCTime = ctime
 
 	if err := h.db.UpsertMediaSource(src); err != nil {
 		h.log.Warn("refresh strm source failed", "item", src.ItemID, "source", src.ID, "err", err)

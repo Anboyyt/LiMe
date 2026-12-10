@@ -80,6 +80,9 @@ type Item struct {
 	ScrapedAt       int64
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	// ScanDir 是本次解析所在的目录（剧集为剧集根目录），只在 UpsertItem 里用：
+	// 本地海报被删时据此清掉指向该目录的失效 local: 路径，不影响其它版本目录。
+	ScanDir string
 }
 
 // execer 让同一段 SQL 既能在 *sql.DB 上执行，也能在事务里执行。
@@ -143,9 +146,21 @@ ON CONFLICT(id) DO UPDATE SET
                           THEN excluded.community_rating ELSE items.community_rating END,
   premiere_date = CASE WHEN excluded.premiere_date <> ''
                        THEN excluded.premiere_date ELSE items.premiere_date END,
-  image_path = CASE WHEN excluded.image_path <> '' THEN excluded.image_path ELSE items.image_path END,
-  backdrop_path = CASE WHEN excluded.backdrop_path <> ''
-                       THEN excluded.backdrop_path ELSE items.backdrop_path END,
+  -- 本地海报/背景图被删后，重解析拿不到新路径；旧值如果指向本次扫描的目录、
+  -- 文件却已经不在了，必须清空，否则客户端会一直请求不存在的文件。
+  -- 其它版本目录/剧集根目录的本地图不动，避免多版本互相覆盖。
+  image_path = CASE
+                 WHEN excluded.image_path <> '' THEN excluded.image_path
+                 WHEN items.image_path LIKE 'local:%'
+                      AND ? <> '' AND substr(items.image_path, 7) LIKE ? || '/%'
+                   THEN ''
+                 ELSE items.image_path END,
+  backdrop_path = CASE
+                    WHEN excluded.backdrop_path <> '' THEN excluded.backdrop_path
+                    WHEN items.backdrop_path LIKE 'local:%'
+                         AND ? <> '' AND substr(items.backdrop_path, 7) LIKE ? || '/%'
+                      THEN ''
+                    ELSE items.backdrop_path END,
   genres = CASE WHEN excluded.genres <> '' THEN excluded.genres ELSE items.genres END,
   people = CASE WHEN excluded.people <> '' THEN excluded.people ELSE items.people END,
   scraped_at = MAX(excluded.scraped_at, items.scraped_at),
@@ -155,6 +170,7 @@ ON CONFLICT(id) DO UPDATE SET
 		it.ProductionYear, it.IndexNumber, it.ParentIndexNumber, it.SeriesID, it.SeasonID, it.TmdbID,
 		it.SeriesStatus, it.RunTimeTicks, it.OfficialRating, it.CommunityRating, it.PremiereDate, it.ImagePath,
 		it.BackdropPath, it.LogoPath, it.Genres, it.People, it.ScrapedAt, it.CreatedAt.Unix(), now,
+		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
 	)
 	return err
 }

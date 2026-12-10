@@ -14,7 +14,7 @@ func (d *DB) SourcesForSeriesWarm(seriesID string, limit int) ([]*MediaSource, e
 	rows, err := d.Query(`
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.updated_at
 FROM media_sources ms
 JOIN items e ON e.id = ms.item_id
 WHERE ms.probe_status = 'none' AND ms.url <> ''
@@ -35,7 +35,7 @@ LIMIT ?`, seriesID, limit)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
-			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &upd,
+			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &upd,
 		); err != nil {
 			return nil, err
 		}

@@ -659,8 +659,9 @@ func (w *Watcher) handleEvent(fsw *fsnotify.Watcher, ev fsnotify.Event, pending 
 	}
 
 	// NFO/海报/背景图后到时，扫描时已经读过一次 STRM，不会再看第二次。
+	// 删除也要处理：重解析后拿不到本地图片，需要把条目上失效的 local: 路径清掉。
 	// 这里把所在目录标脏，ticker 时把同目录（或剧集目录树）的 .strm 重新解析。
-	if isLocalMetaFile(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Chmod|fsnotify.Rename) != 0 {
+	if isLocalMetaFile(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Chmod|fsnotify.Rename|fsnotify.Remove) != 0 {
 		if w.inLibrary(ev.Name) {
 			dir := filepath.Dir(ev.Name)
 			recursive := strings.EqualFold(filepath.Base(ev.Name), "tvshow.nfo") ||

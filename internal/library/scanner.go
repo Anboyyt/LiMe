@@ -259,6 +259,9 @@ type fileRef struct {
 	RelPath string
 	Mtime   int64
 	Size    int64
+	// CTime 是 inode change time（UnixNano）。mtime 可能被同步工具保留，
+	// ctime 不能；同路径同大小替换靠它触发重解析。
+	CTime int64
 	// MetaSig 是同目录（剧集还含剧集根目录）NFO/海报的签名。
 	MetaSig string
 }
@@ -268,6 +271,7 @@ type entry struct {
 	RelPath string
 	Mtime   int64
 	Size    int64
+	CTime   int64
 	Info    *strm.Info
 	Meta    strm.Metadata
 
@@ -664,6 +668,20 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	var walkMu sync.Mutex
 	rootErrors := 0
 	rootFound := make(map[string]int, len(roots))
+
+	// 老库升级后 strm_ctime 还是 0。遍历时顺手收集，等写库阶段结束再分块回填，
+	// 避免为了补一列把 29 万条片源全部重新解析。
+	var ctimeMu sync.Mutex
+	var ctimeFixes []store.SourceCTime
+	addCTimeFix := func(path string, ctime int64) {
+		if ctime == 0 {
+			return
+		}
+		ctimeMu.Lock()
+		ctimeFixes = append(ctimeFixes, store.SourceCTime{Path: path, CTime: ctime})
+		ctimeMu.Unlock()
+	}
+
 	go func() {
 		defer close(jobs)
 		visited := int64(0)
@@ -728,11 +746,22 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				}
 				ref.Mtime = info.ModTime().Unix()
 				ref.Size = info.Size()
+				ref.CTime = FileCTime(info)
 				ref.MetaSig = s.metaSigForFile(path)
 				if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size &&
 					stub.MetaSig == ref.MetaSig {
-					atomic.AddInt64(&skipped, 1)
-					return nil
+					switch {
+					case stub.CTime == 0:
+						// 老库还没回填 ctime；先按未变化跳过，等写库结束后补一列。
+						addCTimeFix(path, ref.CTime)
+						atomic.AddInt64(&skipped, 1)
+						return nil
+					case stub.CTime == ref.CTime:
+						atomic.AddInt64(&skipped, 1)
+						return nil
+					}
+					// ctime 变了：文件被覆盖/原子替换但 mtime 和大小没动，
+					// 不能跳过，按变更重新解析。
 				}
 				select {
 				case jobs <- ref:
@@ -883,6 +912,21 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 
 	if err := ctx.Err(); err != nil {
 		return count, err
+	}
+
+	if fast {
+		ctimeMu.Lock()
+		fixes := ctimeFixes
+		ctimeFixes = nil
+		ctimeMu.Unlock()
+		if len(fixes) > 0 {
+			if n, err := s.db.BackfillSourceCTimes(fixes); err != nil {
+				s.log.Warn("backfill source ctime", "library", lib.Name, "pairs", len(fixes), "err", err)
+			} else {
+				s.log.Info("source ctime backfilled", "event", "scan.ctime_backfill",
+					"library", lib.Name, "pairs", len(fixes), "updated", n)
+			}
+		}
 	}
 
 	// 本地 NFO 的演员只会写进 items.people，扫描后展开到 persons 表，
@@ -1249,6 +1293,7 @@ func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 		RelPath:        f.RelPath,
 		Mtime:          f.Mtime,
 		Size:           f.Size,
+		CTime:          f.CTime,
 		Info:           info,
 		Meta:           meta,
 		Local:          local,
@@ -1394,6 +1439,8 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 			TmdbID:         meta.TmdbID,
 			CreatedAt:      createdAt,
 		}
+		// 剧集图片在剧集根目录；只清根目录下失效的 local: 图片。
+		series.ScanDir = filepath.ToSlash(seriesRootDir(filepath.Dir(e.Path)))
 		applySeriesLocalMeta(series, e.Show, e.SeriesPoster, e.SeriesBackdrop)
 		hasSeriesLocal := e.Show != nil || e.SeriesPoster != "" || e.SeriesBackdrop != ""
 		needSeries := cache == nil || !cache.series[seriesID] ||
@@ -1493,6 +1540,8 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		}
 	}
 
+	// 本地图片只跟随本次扫描目录，避免多版本条目互相清空对方的封面。
+	item.ScanDir = filepath.ToSlash(filepath.Dir(e.Path))
 	applyLocalMeta(item, e)
 
 	if err := w.UpsertItem(item); err != nil {
@@ -1521,6 +1570,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		ProbeStatus: "none",
 		StrmMtime:   e.Mtime,
 		StrmSize:    e.Size,
+		StrmCTime:   e.CTime,
 		MetaSig:     e.MetaSig,
 	}); err != nil {
 		return "", err
@@ -1904,6 +1954,7 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 			RelPath: filepath.ToSlash(rel),
 			Mtime:   info.ModTime().Unix(),
 			Size:    info.Size(),
+			CTime:   FileCTime(info),
 			MetaSig: localMetaSigForFile(src.StrmPath),
 		})
 		if err != nil {
@@ -2133,6 +2184,7 @@ func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier
 		RelPath: filepath.ToSlash(rel),
 		Mtime:   info.ModTime().Unix(),
 		Size:    info.Size(),
+		CTime:   FileCTime(info),
 		MetaSig: localMetaSigForFile(path),
 	})
 	if err != nil {
