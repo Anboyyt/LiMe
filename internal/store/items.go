@@ -152,13 +152,13 @@ ON CONFLICT(id) DO UPDATE SET
   image_path = CASE
                  WHEN excluded.image_path <> '' THEN excluded.image_path
                  WHEN items.image_path LIKE 'local:%'
-                      AND ? <> '' AND substr(items.image_path, 7) LIKE ? || '/%'
+                      AND ? <> '' AND instr(substr(items.image_path, 7), ? || '/') = 1
                    THEN ''
                  ELSE items.image_path END,
   backdrop_path = CASE
                     WHEN excluded.backdrop_path <> '' THEN excluded.backdrop_path
                     WHEN items.backdrop_path LIKE 'local:%'
-                         AND ? <> '' AND substr(items.backdrop_path, 7) LIKE ? || '/%'
+                         AND ? <> '' AND instr(substr(items.backdrop_path, 7), ? || '/') = 1
                       THEN ''
                     ELSE items.backdrop_path END,
   genres = CASE WHEN excluded.genres <> '' THEN excluded.genres ELSE items.genres END,
