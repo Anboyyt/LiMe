@@ -18,6 +18,10 @@ import (
 
 const segmentPendingCacheTTL = 5 * time.Minute
 
+// maskedSecret 是面板为已配置的密钥回显的占位值。
+// 用户原样保存时不能把它当成新密钥写库，否则真 token 会被星号覆盖。
+const maskedSecret = "********"
+
 // nextUpIncludeResumable 默认关闭：没看完的本集只留在「继续观看」，
 // 「接下来观看」只显示上一集已看完、下一集还没开始的剧，避免两条栏目重复。
 func (h *Handler) nextUpIncludeResumable() bool {
@@ -767,8 +771,8 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 
 		tgChanged := false
 		if p.TGBotToken != nil {
-			// 留空表示不修改，避免面板回显掩码时把真 token 覆盖掉。
-			if v := strings.TrimSpace(*p.TGBotToken); v != "" {
+			// 留空或回显的星号占位表示不修改，避免把真 token 覆盖掉。
+			if v := strings.TrimSpace(*p.TGBotToken); v != "" && v != maskedSecret {
 				if err := h.db.SetSetting("tg_bot_token", v); err != nil {
 					writeError(w, http.StatusInternalServerError, "save setting failed")
 					return
@@ -841,11 +845,14 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			webhookChanged = true
 		}
 		if p.WebhookSecret != nil {
-			if err := h.db.SetSetting("webhook_secret", strings.TrimSpace(*p.WebhookSecret)); err != nil {
-				writeError(w, http.StatusInternalServerError, "save setting failed")
-				return
+			// 空值表示清空；回显的星号占位表示不修改。
+			if v := strings.TrimSpace(*p.WebhookSecret); v != maskedSecret {
+				if err := h.db.SetSetting("webhook_secret", v); err != nil {
+					writeError(w, http.StatusInternalServerError, "save setting failed")
+					return
+				}
+				webhookChanged = true
 			}
-			webhookChanged = true
 		}
 		if p.WebhookEvents != nil {
 			raw := strings.ToLower(strings.TrimSpace(*p.WebhookEvents))
@@ -892,7 +899,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			ingestTGChanged = true
 		}
 		if p.IngestTGBotToken != nil {
-			if v := strings.TrimSpace(*p.IngestTGBotToken); v != "" {
+			if v := strings.TrimSpace(*p.IngestTGBotToken); v != "" && v != maskedSecret {
 				if err := h.db.SetSetting("ingest_tg_bot_token", v); err != nil {
 					writeError(w, http.StatusInternalServerError, "save setting failed")
 					return

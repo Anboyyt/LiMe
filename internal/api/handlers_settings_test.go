@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"lime/internal/store"
@@ -187,6 +188,71 @@ func TestWebSettingsIngestTelegram(t *testing.T) {
 	// 非法延迟必须拒绝。
 	if rr = put(`{"IngestTGDelay":"1s"}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid delay = %d, want 400", rr.Code)
+	}
+}
+
+// 面板回显的星号占位不能被当成新密钥写库，否则保存一次就把真 token 覆盖了。
+func TestWebSettingsMaskedSecretsIgnored(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("admin-mask", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, val := range map[string]string{
+		"tg_bot_token":        "123:play",
+		"ingest_tg_bot_token": "456:ingest",
+		"webhook_secret":      "hook-secret",
+	} {
+		if err := env.db.SetSetting(key, val); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	body := `{"TGBotToken":"********","IngestTGBotToken":"********","WebhookSecret":"********"}`
+	req := httptest.NewRequest(http.MethodPut, "/web/api/settings", bytes.NewBufferString(body))
+	req.Header.Set("X-Emby-Token", tok)
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("PUT = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	for key, want := range map[string]string{
+		"tg_bot_token":        "123:play",
+		"ingest_tg_bot_token": "456:ingest",
+		"webhook_secret":      "hook-secret",
+	} {
+		if got, _ := env.db.GetSetting(key); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
+
+	// 面板需要知道「已配置」并拿到掩码提示，输入框才能显示星号。
+	req = httptest.NewRequest(http.MethodGet, "/web/api/settings", nil)
+	req.Header.Set("X-Emby-Token", tok)
+	rr = httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET = %d: %s", rr.Code, rr.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"TGBotTokenSet", "IngestTGBotTokenSet", "WebhookSecretSet"} {
+		if v, _ := out[field].(bool); !v {
+			t.Fatalf("%s = %v, want true", field, out[field])
+		}
+	}
+	for _, field := range []string{"TGBotTokenHint", "IngestTGBotTokenHint"} {
+		if v, _ := out[field].(string); v == "" || !strings.Contains(v, "****") {
+			t.Fatalf("%s = %q", field, v)
+		}
 	}
 }
 

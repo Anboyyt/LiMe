@@ -2,6 +2,8 @@
   'use strict';
 
   const $ = (sel, root = document) => root.querySelector(sel);
+  // 已配置的密钥在输入框里回显这个占位值；保存时原样带回会被前后端一起跳过。
+  const SECRET_MASK = '********';
   let routeSeq = 0;
   let taskPollTimer = null;
   const boot = $('#boot');
@@ -2869,7 +2871,8 @@
           <div><b>推送事件</b><span>${tgEventsLabel(settings.TGEvents)}</span></div>
         </div>
         <div class="row" style="margin-top:12px">
-          <input id="tgToken" type="password" placeholder="Bot Token（留空不改）" autocomplete="off" style="max-width:340px">
+          <input id="tgToken" type="password" placeholder="Bot Token（留空不改）" autocomplete="new-password"
+            value="${settings.TGBotTokenSet ? SECRET_MASK : ''}" style="max-width:340px">
           <input id="tgChatId" placeholder="Chat ID，群组为负数" style="max-width:220px"
             value="${esc(settings.TGChatID || '')}">
           <input id="tgProxy" placeholder="代理，如 http://192.0.2.10:7890" style="max-width:300px"
@@ -2897,6 +2900,9 @@
             ? (settings.IngestTGReady ? '已启用' : '已启用，但 Bot 配置不完整')
             : '已关闭'}</span></div>
           <div><b>Bot 来源</b><span>${settings.IngestTGMode === 'custom' ? '独立 Bot' : '复用播放通知 Bot'}</span></div>
+          <div><b>Bot Token</b><span>${settings.IngestTGMode === 'custom'
+            ? (settings.IngestTGBotTokenSet ? esc(settings.IngestTGBotTokenHint) : '未配置')
+            : (settings.TGBotTokenSet ? '复用 ' + esc(settings.TGBotTokenHint) : '复用播放通知 Bot（未配置）')}</span></div>
           <div><b>Chat ID</b><span>${esc(settings.IngestTGChatID || '未配置')}</span></div>
           <div><b>待通知</b><span>${settings.IngestTGPending || 0} 条</span></div>
           <div><b>合并延迟</b><span>${esc(settings.IngestTGDelay || '3m')}</span></div>
@@ -2916,7 +2922,8 @@
           </label>
         </div>
         <div class="row" id="ingestCustomRow" style="margin-top:12px;display:${settings.IngestTGMode === 'custom' ? 'flex' : 'none'}">
-          <input id="ingestTGToken" type="password" placeholder="独立 Bot Token（留空不改）" autocomplete="off" style="max-width:340px">
+          <input id="ingestTGToken" type="password" placeholder="独立 Bot Token（留空不改）" autocomplete="new-password"
+            value="${settings.IngestTGBotTokenSet ? SECRET_MASK : ''}" style="max-width:340px">
           <input id="ingestTGChatId" placeholder="Chat ID，群组为负数" style="max-width:220px"
             value="${esc(settings.IngestTGChatID || '')}">
           <input id="ingestTGProxy" placeholder="代理，如 http://192.0.2.10:7890" style="max-width:300px"
@@ -2945,7 +2952,7 @@
       </div>
       <details class="panel">
         <summary style="cursor:pointer"><h3 style="display:inline">Webhook（出站）</h3>
-          <span class="muted" style="margin-left:8px">${settings.WebhookEnabled ? (settings.WebhookURL ? '已启用' : '已启用，地址为空') : '未启用'}${settings.WebhookURL ? ' · ' + esc(settings.WebhookURL) : ''}</span>
+          <span class="muted" style="margin-left:8px">${settings.WebhookEnabled ? (settings.WebhookURL ? '已启用' : '已启用，地址为空') : '未启用'}${settings.WebhookURL ? ' · ' + esc(settings.WebhookURL) : ''}${settings.WebhookSecretSet ? ' · 已设置签名密钥' : ''}</span>
         </summary>
         <p class="muted" style="margin:10px 0 0">事件格式兼容 Emby：<code>Event</code> / <code>Item</code> / <code>User</code> / <code>Server</code>。异步发送，失败重试 3 次。</p>
         ${settings.WebhookLastAt ? `<p class="muted" style="margin:6px 0 0">最近投递：${settings.WebhookLastOK ? '成功' : '失败'}${settings.WebhookLastStatus ? ' · HTTP ' + settings.WebhookLastStatus : ''} · ${esc(settings.WebhookLastAt)}${settings.WebhookLastError ? ' · ' + esc(String(settings.WebhookLastError).slice(0, 160)) : ''}</p>` : ''}
@@ -2970,7 +2977,8 @@
         <div class="row" style="margin-top:10px">
           <details style="width:100%">
             <summary class="muted" style="cursor:pointer">高级：HMAC 签名密钥（可选）</summary>
-            <input id="webhookSecret" type="password" placeholder="留空不改；配置后带 X-LiMe-Signature" autocomplete="off"
+            <input id="webhookSecret" type="password" placeholder="留空不改；配置后带 X-LiMe-Signature" autocomplete="new-password"
+              value="${settings.WebhookSecretSet ? SECRET_MASK : ''}"
               style="max-width:380px;margin-top:8px">
           </details>
         </div>
@@ -3240,7 +3248,7 @@
           body.TGChatID = ($('#tgChatId').value || '').trim();
           body.TGProxy = ($('#tgProxy').value || '').trim();
           const tgToken = ($('#tgToken').value || '').trim();
-          if (tgToken) body.TGBotToken = tgToken;
+          if (tgToken && tgToken !== SECRET_MASK) body.TGBotToken = tgToken;
           const tgAllEvents = document.querySelectorAll('.tg-event');
           const events = Array.from(tgAllEvents).filter((el) => el.checked).map((el) => el.value);
           body.TGEvents = events.length === tgAllEvents.length ? 'all' : (events.length === 0 ? 'none' : events.join(','));
@@ -3250,7 +3258,7 @@
           body.IngestTGEnabled = ingestEnabledEl.checked;
           body.IngestTGMode = $('#ingestTGMode').value;
           const ingestToken = ($('#ingestTGToken').value || '').trim();
-          if (ingestToken) body.IngestTGBotToken = ingestToken;
+          if (ingestToken && ingestToken !== SECRET_MASK) body.IngestTGBotToken = ingestToken;
           body.IngestTGChatID = ($('#ingestTGChatId').value || '').trim();
           body.IngestTGProxy = ($('#ingestTGProxy').value || '').trim();
           body.IngestTGDelay = ($('#ingestTGDelay').value || '3m').trim();
@@ -3262,7 +3270,7 @@
           body.WebhookEnabled = hookEnabledEl.checked;
           body.WebhookURL = ($('#webhookUrl').value || '').trim();
           const hookSecret = ($('#webhookSecret').value || '').trim();
-          if (hookSecret) body.WebhookSecret = hookSecret;
+          if (hookSecret && hookSecret !== SECRET_MASK) body.WebhookSecret = hookSecret;
           const hookAllEvents = document.querySelectorAll('.hook-event');
           const hookEv = Array.from(hookAllEvents).filter((el) => el.checked).map((el) => el.value);
           body.WebhookEvents = hookEv.length === hookAllEvents.length ? 'all' : (hookEv.length === 0 ? 'none' : hookEv.join(','));
