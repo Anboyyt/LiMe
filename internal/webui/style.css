@@ -1569,6 +1569,31 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   font-size: 11px;
 }
 .task-bar .play-bar { flex: 1; max-width: 320px; }
+/* 扫描失败分类：默认折叠，点开看样例路径 */
+.task-reasons { margin-top: 5px; font-size: 11px; }
+.task-reasons > summary {
+  cursor: pointer;
+  color: var(--danger);
+  list-style: none;
+}
+.task-reasons > summary::-webkit-details-marker { display: none; }
+.task-reasons > summary::before { content: "▸ "; }
+.task-reasons[open] > summary::before { content: "▾ "; }
+.task-reason {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 3px 0 3px 12px;
+  border-left: 2px solid var(--line);
+  margin-top: 3px;
+}
+.task-reason b { font-weight: 600; }
+.task-reason-count { color: var(--danger); }
+.task-reason-sample {
+  color: var(--muted);
+  word-break: break-all;
+  flex-basis: 100%;
+}
 .task-running-tag {
   margin-left: 8px;
   font-size: 11px;

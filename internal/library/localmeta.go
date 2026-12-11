@@ -48,10 +48,10 @@ func isLocalMetaFile(name string) bool {
 
 // localMetaSig 返回一个目录里 NFO/海报的签名。
 // 没有相关文件时返回空串；快速扫描用空串表示“这个目录没有本地元数据”。
-func localMetaSig(dir string) string {
+func localMetaSig(dir string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	var b strings.Builder
 	for _, e := range entries {
@@ -71,9 +71,9 @@ func localMetaSig(dir string) string {
 		b.WriteByte(';')
 	}
 	if b.Len() == 0 {
-		return ""
+		return "", nil
 	}
-	return strconv.FormatUint(store.PathHash(b.String()), 16)
+	return strconv.FormatUint(store.PathHash(b.String()), 16), nil
 }
 
 // seriesRootDir 判断目录是不是季目录；是的话返回剧集根目录。
@@ -121,36 +121,49 @@ func allDigits(s string) bool {
 
 // localMetaSigForFile 把单集目录和剧集根目录的签名拼在一起。
 // 剧集根目录的 tvshow.nfo/poster 后到时，也能让下属单集重新解析。
-func localMetaSigForFile(path string) string {
+// 任何一层目录读失败都返回错误：宁可让本轮重新解析，也不要拿空签名
+// 当作「没变化」把新增的海报/NFO 漏掉。
+func localMetaSigForFile(path string) (string, error) {
 	dir := filepath.Dir(path)
-	local := localMetaSig(dir)
+	local, err := localMetaSig(dir)
+	if err != nil {
+		return "", err
+	}
 	root := seriesRootDir(dir)
 	if root == dir {
-		return local
+		return local, nil
 	}
-	series := localMetaSig(root)
+	series, err := localMetaSig(root)
+	if err != nil {
+		return "", err
+	}
 	if local == "" && series == "" {
-		return ""
+		return "", nil
 	}
-	return local + "+" + series
+	return local + "+" + series, nil
+}
+
+type sigCacheEntry struct {
+	sig string
+	err error
 }
 
 // metaSigForFile 是扫描期间带缓存的版本，避免同一个目录重复 ReadDir。
-func (s *Scanner) metaSigForFile(path string) string {
+func (s *Scanner) metaSigForFile(path string) (string, error) {
 	dir := filepath.Dir(path)
 	s.sigMu.Lock()
 	if s.sigCache == nil {
-		s.sigCache = make(map[string]string)
+		s.sigCache = make(map[string]sigCacheEntry)
 	}
 	if v, ok := s.sigCache[dir]; ok {
 		s.sigMu.Unlock()
-		return v
+		return v.sig, v.err
 	}
 	s.sigMu.Unlock()
 
-	v := localMetaSigForFile(path)
+	sig, err := localMetaSigForFile(path)
 	s.sigMu.Lock()
-	s.sigCache[dir] = v
+	s.sigCache[dir] = sigCacheEntry{sig: sig, err: err}
 	s.sigMu.Unlock()
-	return v
+	return sig, err
 }

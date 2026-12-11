@@ -79,9 +79,14 @@ type Scanner struct {
 	walkDone     bool
 
 	// 遍历是单 goroutine，写库是另一个循环，用原子计数避免每文件抢 mu。
-	walked atomic.Int64 // 遍历到的候选文件数
-	queued atomic.Int64 // 实际投递给解析 worker 的文件数
-	failed atomic.Int64 // 解析/写库失败数（供 Status 实时读取）
+	walked     atomic.Int64 // 遍历到的候选文件数
+	queued     atomic.Int64 // 实际投递给解析 worker 的文件数
+	failed     atomic.Int64 // 解析/写库失败数（供 Status 实时读取）
+	nfoApplied atomic.Int64 // 命中本地 NFO（含 tvshow.nfo）的条目数
+
+	// fails 按类别聚合本轮扫描的失败原因。默认 INFO 级别也能看到，
+	// 不依赖临时开 DEBUG 后才能复现。
+	fails *failureTracker
 
 	// 最后一次有进展的时间（UnixNano）。遍历和写库都会刷新，
 	// 面板的「无进度」和心跳告警都以它为准。
@@ -93,15 +98,20 @@ type Scanner struct {
 	dirTitleDir map[string]bool
 
 	// 同目录本地元数据/图片签名缓存：一次扫描里每个目录只 ReadDir 一次。
+	// 缓存错误，目录不可读时不会每个文件都重复统计。
 	sigMu    sync.Mutex
-	sigCache map[string]string
+	sigCache map[string]sigCacheEntry
 
 	// 一次扫描内的剧集元数据缓存。一季几百集时，tvshow.nfo 和剧集海报
 	// 会被每集重复 stat/解析；缓存后每个剧集根目录只做一次。
 	// 只按剧集根目录缓存（几千条），不按文件缓存，避免 29 万条路径常驻。
 	metaMu    sync.Mutex
-	seriesNFO map[string]*nfo.Metadata
+	seriesNFO map[string]seriesNFOEntry
 	seriesArt map[string]seriesArtCache
+
+	// 上一轮扫描的失败汇总，供重启/日志轮转后仍能在面板查看。
+	lastReasons    []FailureReason
+	lastNFOApplied int
 }
 
 type seriesArtCache struct {
@@ -137,6 +147,12 @@ type Status struct {
 	PhaseCurrent   int    `json:"PhaseCurrent,omitempty"`
 	PhaseTotal     int    `json:"PhaseTotal,omitempty"`
 	IdleSeconds    int    `json:"IdleSeconds,omitempty"`
+
+	// NFOApplied 是命中本地 NFO（含剧集 tvshow.nfo）的条目数；
+	// FailedReasons 是本轮失败按类别聚合的结果（含样例路径和错误原文）。
+	// 两者都会写进 settings，重启后仍能查看，不依赖日志是否被轮转掉。
+	NFOApplied    int             `json:"NFOApplied,omitempty"`
+	FailedReasons []FailureReason `json:"FailedReasons,omitempty"`
 }
 
 func (s *Scanner) setLastError(msg string) {
@@ -182,7 +198,19 @@ func (s *Scanner) Status() Status {
 		PhaseCurrent:   s.scanPhaseCur,
 		PhaseTotal:     s.scanPhaseTot,
 	}
+	lastReasons := s.lastReasons
+	lastNFOApplied := s.lastNFOApplied
 	s.mu.Unlock()
+
+	if running {
+		if s.fails != nil {
+			st.FailedReasons = s.fails.snapshot(10)
+		}
+		st.NFOApplied = int(s.nfoApplied.Load())
+	} else {
+		st.FailedReasons = lastReasons
+		st.NFOApplied = lastNFOApplied
+	}
 
 	// 遍历阶段每秒都会刷新 lastActivity，不能只看写库循环。
 	if running {
@@ -203,6 +231,10 @@ func (s *Scanner) resetProgress(libName, mode string) {
 	s.walked.Store(0)
 	s.queued.Store(0)
 	s.failed.Store(0)
+	s.nfoApplied.Store(0)
+	if s.fails != nil {
+		s.fails.reset()
+	}
 	s.mu.Lock()
 	s.curLibrary = libName
 	s.scanCurrent = 0
@@ -229,7 +261,12 @@ func (s *Scanner) Cancel() bool {
 }
 
 func New(db *store.DB, log *slog.Logger) *Scanner {
-	s := &Scanner{db: db, log: log.With("component", "scan"), workers: 12}
+	s := &Scanner{
+		db:      db,
+		log:     log.With("component", "scan"),
+		workers: 12,
+		fails:   newFailureTracker(),
+	}
 	s.loadScanStatus()
 	return s
 }
@@ -250,8 +287,12 @@ func (s *Scanner) loadScanStatus() {
 	s.lastStarted = st.LastStarted
 	s.lastFinished = st.LastFinished
 	s.lastCount = st.LastCount
+	s.lastSkipped = st.LastSkipped
+	s.lastDuration = time.Duration(st.LastDurationMs) * time.Millisecond
 	s.lastError = st.LastError
 	s.canceled = st.Canceled
+	s.lastReasons = st.FailedReasons
+	s.lastNFOApplied = st.NFOApplied
 	s.mu.Unlock()
 }
 
@@ -266,6 +307,9 @@ func (s *Scanner) saveScanStatus() {
 		LastSkipped:    s.lastSkipped,
 		LastDurationMs: durationMs(s.lastDuration),
 		LastError:      s.lastError,
+		Failed:         int(s.failed.Load()),
+		NFOApplied:     s.lastNFOApplied,
+		FailedReasons:  s.lastReasons,
 	}
 	s.mu.Unlock()
 
@@ -359,6 +403,8 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 	runStart := time.Now()
 
 	total := 0
+	failedTotal := 0
+	var reasonsAll []FailureReason
 	defer func() {
 		stopped := ctx.Err() != nil
 		s.mu.Lock()
@@ -373,6 +419,12 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.saveScanStatus()
 		status := "ok"
 		detail := fmt.Sprintf("全量扫描 %d 条", total)
+		if failedTotal > 0 {
+			detail += fmt.Sprintf("，失败 %d", failedTotal)
+			if kinds := formatReasons(reasonsAll, 3); kinds != "" {
+				detail += "（" + kinds + "）"
+			}
+		}
 		switch {
 		case stopped:
 			status = "partial"
@@ -384,6 +436,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		_ = s.db.RecordTaskRun("scan", startedAt, time.Now().Unix(), status, detail)
 		s.log.Info("scan all finished", "event", "scan.all_finish",
 			"fast", fast, "total", total, "status", status,
+			"failed", failedTotal, "failed_kinds", formatReasons(reasonsAll, 6),
 			"dur", time.Since(runStart).Round(time.Millisecond).String(),
 			"canceled", stopped)
 	}()
@@ -415,6 +468,9 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.log.Info("library scanned", "event", "scan.library_done",
 			"library", lib.Name, "strm", n, "fast", fast, "dur", time.Since(start).String())
 		total += n
+		// scanLibrary 会按库重置计数，先在这里累计，全库扫描的任务记录才有总数。
+		failedTotal += int(s.failed.Load())
+		reasonsAll = mergeFailureReasons(reasonsAll, s.fails.snapshot(10))
 	}
 	if ctx.Err() == nil {
 		s.setScanPhase("optimize")
@@ -447,6 +503,11 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	s.lastError = ""
 	s.mu.Unlock()
 	s.saveScanStatus()
+	// 单库扫描不经过 resetProgress 之外的重置路径，先清空失败统计，
+	// 避免 GetLibrary 失败时把上一轮的数字记到这次任务里。
+	s.failed.Store(0)
+	s.nfoApplied.Store(0)
+	s.fails.reset()
 
 	total := 0
 	label := "扫描"
@@ -464,6 +525,12 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		s.saveScanStatus()
 		status := "ok"
 		detail := fmt.Sprintf("%s %d 条", label, total)
+		if failed := int(s.failed.Load()); failed > 0 {
+			detail += fmt.Sprintf("，失败 %d", failed)
+			if kinds := formatReasons(s.fails.snapshot(3), 3); kinds != "" {
+				detail += "（" + kinds + "）"
+			}
+		}
 		switch {
 		case stopped:
 			status = "partial"
@@ -607,7 +674,7 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool) (int, error) {
 	// 每次扫描重新算目录签名和 NFO 缓存，避免目录内容已变、缓存还停在旧值。
 	s.sigMu.Lock()
-	s.sigCache = make(map[string]string)
+	s.sigCache = make(map[string]sigCacheEntry)
 	s.sigMu.Unlock()
 	s.resetMetaCaches()
 	if err := ctx.Err(); err != nil {
@@ -653,7 +720,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				if err != nil {
 					s.failed.Add(1)
 					s.touch()
-					s.log.Debug("skip strm", "path", f.Path, "err", err)
+					s.noteFailure(classifyStrmErr(err), f.Path, err)
 					continue
 				}
 				results <- e
@@ -690,16 +757,24 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	var skipped int64
 	defer func() {
 		// 先记录本轮汇总，再取 Status，保证「上次扫描」展示的是刚结束的结果。
+		reasons := s.fails.snapshot(10)
+		nfoFailed := s.fails.countPrefix("nfo_")
+		nfoApplied := int(s.nfoApplied.Load())
 		s.mu.Lock()
 		s.lastSkipped = int(atomic.LoadInt64(&skipped))
 		s.lastDuration = time.Since(scanStart)
+		s.lastReasons = reasons
+		s.lastNFOApplied = nfoApplied
 		s.mu.Unlock()
 		st := s.Status()
 		s.log.Info("scan finished", "event", "scan.finish",
 			"library", lib.Name, "mode", mode, "current", count,
 			"walked", st.Walked, "queued", st.Queued, "failed", st.Failed,
+			"nfo_applied", nfoApplied, "nfo_failed", nfoFailed,
+			"failed_kinds", s.fails.summary(6),
 			"dur", time.Since(scanStart).Round(time.Millisecond).String(),
 			"canceled", ctx.Err() != nil)
+		s.logFailureSummary(reasons)
 		// 空闲任务不要再显示上一轮的「阶段 清理」。
 		s.clearScanPhase()
 	}()
@@ -793,7 +868,13 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				ref.Mtime = info.ModTime().Unix()
 				ref.Size = info.Size()
 				ref.CTime = FileCTime(info)
-				ref.MetaSig = s.metaSigForFile(path)
+				sig, sigErr := s.metaSigForFile(path)
+				if sigErr != nil {
+					// 目录读不到时签名会是空串，快速扫描可能误判「没变化」。
+					// 单独归类，别混进本地元数据解析失败。
+					s.noteFailure(failDirUnreadable, filepath.Dir(path), sigErr)
+				}
+				ref.MetaSig = sig
 				if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size &&
 					stub.MetaSig == ref.MetaSig {
 					switch {
@@ -921,7 +1002,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		}
 		if applyErr != nil {
 			s.failed.Add(1)
-			s.log.Warn("apply item", "path", e.Path, "err", applyErr)
+			s.noteFailure(failDBWrite, e.Path, applyErr)
 			continue
 		}
 		if fast && changedID != "" {
@@ -1323,12 +1404,30 @@ func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 	// 同目录 .nfo 优先于文件名解析：本地元数据是用户明确放进去的，最可信。
 	// 单集的 NFO 标题只用于该集名称，不能覆盖剧名。
 	dir := filepath.Dir(f.Path)
-	local := nfo.Load(dir, stem)
+	local, nfoErr := nfo.Load(dir, stem)
+	if nfoErr != nil {
+		// NFO 坏了不影响条目入库：记录归因后继续按文件名/目录名解析。
+		s.noteFailure(classifyNFOErr(nfoErr), dir, nfoErr)
+	}
+	if local != nil {
+		for _, name := range local.MissingImages(dir) {
+			s.noteFailure(failImgMissing, dir,
+				fmt.Errorf("nfo declares image %s but file missing", name))
+		}
+	}
 	var show *nfo.Metadata
 	var seriesPoster, seriesBackdrop string
 	if meta.IsEpisode {
-		show = s.loadSeriesNFO(dir)
+		var showErr error
+		show, showErr = s.loadSeriesNFO(dir)
+		if showErr != nil {
+			// 按剧集根目录去重，一季几百集只记一次。
+			s.noteFailure(classifyNFOErr(showErr), seriesRootDir(dir), showErr)
+		}
 		seriesPoster, seriesBackdrop = s.loadSeriesArt(seriesRootDir(dir), show)
+	}
+	if local != nil || (meta.IsEpisode && show != nil) {
+		s.nfoApplied.Add(1)
 	}
 	if local != nil {
 		if !meta.IsEpisode && local.Title != "" {
@@ -2006,13 +2105,17 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 		if relErr != nil {
 			rel = filepath.Base(src.StrmPath)
 		}
+		sig, sigErr := localMetaSigForFile(src.StrmPath)
+		if sigErr != nil {
+			s.noteFailure(failDirUnreadable, filepath.Dir(src.StrmPath), sigErr)
+		}
 		e, err := s.parseEntry(fileRef{
 			Path:    src.StrmPath,
 			RelPath: filepath.ToSlash(rel),
 			Mtime:   info.ModTime().Unix(),
 			Size:    info.Size(),
 			CTime:   FileCTime(info),
-			MetaSig: localMetaSigForFile(src.StrmPath),
+			MetaSig: sig,
 		})
 		if err != nil {
 			continue
@@ -2236,13 +2339,17 @@ func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier
 	if relErr != nil {
 		rel = filepath.Base(path)
 	}
+	sig, sigErr := localMetaSigForFile(path)
+	if sigErr != nil {
+		s.noteFailure(failDirUnreadable, filepath.Dir(path), sigErr)
+	}
 	e, err := s.parseEntry(fileRef{
 		Path:    path,
 		RelPath: filepath.ToSlash(rel),
 		Mtime:   info.ModTime().Unix(),
 		Size:    info.Size(),
 		CTime:   FileCTime(info),
-		MetaSig: localMetaSigForFile(path),
+		MetaSig: sig,
 	})
 	if err != nil {
 		return "", err

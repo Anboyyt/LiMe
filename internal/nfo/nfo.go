@@ -16,12 +16,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
+
+// ErrEncoding 表示 NFO 不是合法 UTF-8。国内资源站导出的 GBK / UTF-16
+// 文件很常见；调用方据此把失败归到「编码问题」，而不是笼统的解析失败。
+var ErrEncoding = errors.New("nfo is not valid UTF-8")
 
 // ticksPerSecond：Jellyfin 的时间单位是 100 纳秒。
 const ticksPerSecond = 10_000_000
@@ -239,39 +246,77 @@ func Parse(data []byte) (*Metadata, error) {
 	return m, nil
 }
 
-// Load 在 dir 里找 stem.nfo 或 movie.nfo。找不到返回 nil。
-func Load(dir, stem string) *Metadata {
+// loadFile 读取并解析一个 NFO。编码和解析错误都带文件路径返回，
+// 扫描器才能把「哪个文件、什么原因」记进失败汇总。
+func loadFile(p string) (*Metadata, error) {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%w: %s", ErrEncoding, p)
+	}
+	m, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", p, err)
+	}
+	return m, nil
+}
+
+// Load 在 dir 里找 stem.nfo 或 movie.nfo。
+// 没有 NFO 时返回 (nil, nil)；读取/编码/解析失败时返回 nil + error，
+// 由调用方决定记录后继续（条目仍然可以按文件名刮削）。
+func Load(dir, stem string) (*Metadata, error) {
 	for _, name := range []string{stem + ".nfo", "movie.nfo"} {
 		p := filepath.Join(dir, name)
 		st, err := os.Stat(p)
 		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 			continue
 		}
-		m, err := ParseFile(p)
-		if err != nil {
-			return nil
-		}
-		return m
+		return loadFile(p)
 	}
-	return nil
+	return nil, nil
 }
 
 // LoadSeries 读取剧集根目录的 tvshow.nfo。
 // 单集通常放在 <剧名>/Season 1/ 下，所以当前目录找不到时再往上一层找。
-func LoadSeries(dir string) *Metadata {
+// 返回语义同 Load。
+func LoadSeries(dir string) (*Metadata, error) {
 	for _, d := range []string{dir, filepath.Dir(dir)} {
 		p := filepath.Join(d, "tvshow.nfo")
 		st, err := os.Stat(p)
 		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 			continue
 		}
-		m, err := ParseFile(p)
-		if err != nil {
-			return nil
-		}
-		return m
+		return loadFile(p)
 	}
-	return nil
+	return nil, nil
+}
+
+// MissingImages 返回 NFO 里声明、但目录中实际不存在的图片文件名。
+// 只统计相对文件名；http(s) 地址由在线刮削负责，不算缺失。
+func (m *Metadata) MissingImages(dir string) []string {
+	if m == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, 3)
+	check := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] ||
+			strings.Contains(name, "://") || strings.HasPrefix(name, "http") {
+			return
+		}
+		seen[name] = true
+		if localFile(dir, name) == "" {
+			out = append(out, name)
+		}
+	}
+	check(m.Poster)
+	check(m.Thumb)
+	check(m.Fanart)
+	return out
 }
 
 // Overview 返回最合适的简介文本。

@@ -119,16 +119,16 @@ func TestScanLocalMetaCache(t *testing.T) {
 
 	sc := newProgressScanner(t, root)
 	sc.resetMetaCaches()
-	if m := sc.loadSeriesNFO(season); m == nil || m.Title != "旧标题" {
+	if m, _ := sc.loadSeriesNFO(season); m == nil || m.Title != "旧标题" {
 		t.Fatalf("series nfo = %+v", m)
 	}
 
 	writeNFO("新标题")
-	if m := sc.loadSeriesNFO(season); m == nil || m.Title != "旧标题" {
+	if m, _ := sc.loadSeriesNFO(season); m == nil || m.Title != "旧标题" {
 		t.Fatalf("cached series nfo should stay old, got %+v", m)
 	}
 	sc.resetMetaCaches()
-	if m := sc.loadSeriesNFO(season); m == nil || m.Title != "新标题" {
+	if m, _ := sc.loadSeriesNFO(season); m == nil || m.Title != "新标题" {
 		t.Fatalf("series nfo after reset = %+v", m)
 	}
 

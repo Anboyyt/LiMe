@@ -1,6 +1,8 @@
 package library
 
 import (
+	"fmt"
+
 	"lime/internal/nfo"
 )
 
@@ -14,41 +16,48 @@ import (
 
 func (s *Scanner) resetMetaCaches() {
 	s.metaMu.Lock()
-	s.seriesNFO = make(map[string]*nfo.Metadata)
+	s.seriesNFO = make(map[string]seriesNFOEntry)
 	s.seriesArt = make(map[string]seriesArtCache)
 	s.metaMu.Unlock()
 }
 
 func (s *Scanner) ensureMetaCachesLocked() {
 	if s.seriesNFO == nil {
-		s.seriesNFO = make(map[string]*nfo.Metadata)
+		s.seriesNFO = make(map[string]seriesNFOEntry)
 	}
 	if s.seriesArt == nil {
 		s.seriesArt = make(map[string]seriesArtCache)
 	}
 }
 
+// seriesNFOEntry 缓存 tvshow.nfo 的解析结果和错误。
+// 同一剧集根目录只解析一次，失败也只报一次，避免几百集刷屏。
+type seriesNFOEntry struct {
+	meta *nfo.Metadata
+	err  error
+}
+
 // loadSeriesNFO 读取剧集根目录的 tvshow.nfo。
 // 同一个剧集根目录下的所有季共享一份结果。
-func (s *Scanner) loadSeriesNFO(dir string) *nfo.Metadata {
+func (s *Scanner) loadSeriesNFO(dir string) (*nfo.Metadata, error) {
 	root := seriesRootDir(dir)
 	s.metaMu.Lock()
 	s.ensureMetaCachesLocked()
 	if v, ok := s.seriesNFO[root]; ok {
 		s.metaMu.Unlock()
-		return v
+		return v.meta, v.err
 	}
 	s.metaMu.Unlock()
 
 	// 用实际目录查一次，保留原来的「先本目录、再上一层」语义；
 	// 结果按根目录缓存，后续季目录直接复用。
-	v := nfo.LoadSeries(dir)
+	v, err := nfo.LoadSeries(dir)
 
 	s.metaMu.Lock()
 	s.ensureMetaCachesLocked()
-	s.seriesNFO[root] = v
+	s.seriesNFO[root] = seriesNFOEntry{meta: v, err: err}
 	s.metaMu.Unlock()
-	return v
+	return v, err
 }
 
 // loadSeriesArt 返回剧集根目录的海报/背景图，按根目录缓存。
@@ -64,6 +73,12 @@ func (s *Scanner) loadSeriesArt(root string, show *nfo.Metadata) (poster, backdr
 
 	poster = show.PosterFile(root, "tvshow")
 	backdrop = show.BackdropFile(root, "tvshow")
+	// tvshow.nfo 声明了但实际不存在的图片，按剧集根目录记一次。
+	// 这是「有 NFO 却没海报」最常见的静默原因。
+	for _, name := range show.MissingImages(root) {
+		s.noteFailure(failImgMissing, root,
+			fmt.Errorf("nfo declares image %s but file missing", name))
+	}
 
 	s.metaMu.Lock()
 	s.ensureMetaCachesLocked()

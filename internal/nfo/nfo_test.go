@@ -1,6 +1,7 @@
 package nfo
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,7 +89,10 @@ func TestLoadAndLocalImages(t *testing.T) {
 		}
 	}
 
-	m := Load(dir, "ABC-001")
+	m, err := Load(dir, "ABC-001")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if m == nil {
 		t.Fatal("nfo not loaded")
 	}
@@ -112,8 +116,26 @@ func TestPosterFallbackWithoutNFO(t *testing.T) {
 }
 
 func TestLoadMissing(t *testing.T) {
-	if m := Load(t.TempDir(), "nope"); m != nil {
-		t.Fatalf("expected nil, got %+v", m)
+	if m, err := Load(t.TempDir(), "nope"); m != nil || err != nil {
+		t.Fatalf("expected nil,nil, got %+v, %v", m, err)
+	}
+}
+
+func TestLoadEncodingAndParseErrors(t *testing.T) {
+	dir := t.TempDir()
+	// GBK 编码的 NFO：字节不是合法 UTF-8，应返回 ErrEncoding。
+	if err := os.WriteFile(filepath.Join(dir, "gbk.nfo"), []byte{0xC4, 0xE3, 0xBA, 0xC3}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, "gbk"); !errors.Is(err, ErrEncoding) {
+		t.Fatalf("expected ErrEncoding, got %v", err)
+	}
+	// 非法 XML：应返回解析错误。
+	if err := os.WriteFile(filepath.Join(dir, "broken.nfo"), []byte("<movie><title>x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := Load(dir, "broken"); m != nil || err == nil {
+		t.Fatalf("expected parse error, got %+v, %v", m, err)
 	}
 }
 

@@ -793,6 +793,30 @@
     return indeterminateBar(parts.join(' · ') + failed);
   }
 
+  // 扫描失败分类的中文名。分类是后端固定枚举，不是自由文本。
+  const FAILURE_LABEL = {
+    strm_empty: 'STRM 为空', strm_missing: '文件不存在',
+    strm_permission: '无读权限', strm_read: 'STRM 读取失败',
+    nfo_read: 'NFO 读取失败', nfo_encoding: 'NFO 编码非 UTF-8',
+    nfo_xml: 'NFO 解析失败', img_missing: 'NFO 声明图片缺失',
+    dir_unreadable: '目录不可读', db_write: '写库失败', other: '其他',
+  };
+
+  // 失败原因默认折叠在扫描卡片下面，点开能看到类别、数量和样例路径。
+  // 数据来自 Status（已持久化），日志轮转掉也还能查。
+  function failureReasonsHTML(t) {
+    const rs = t.FailedReasons || [];
+    if (!rs.length) return '';
+    const rows = rs.map((r) => {
+      const label = FAILURE_LABEL[r.Category] || r.Category;
+      const sample = r.SamplePath
+        ? `<span class="task-reason-sample">${esc(r.SamplePath)}${r.SampleErr ? ' — ' + esc(r.SampleErr) : ''}</span>`
+        : '';
+      return `<div class="task-reason"><b>${esc(label)}</b><span class="task-reason-count">${fmtCount(r.Count)}</span>${sample}</div>`;
+    }).join('');
+    return `<details class="task-reasons"><summary>失败原因 ${rs.length} 类</summary>${rows}</details>`;
+  }
+
   function renderTaskRows(taskAct) {
     return ((taskAct && taskAct.Tasks) || []).map((t) => {
       const meta = [];
@@ -825,6 +849,7 @@
             <span class="task-state state-${esc(t.State)}">${esc(TASK_STATE_LABEL[t.State] || t.State)}</span></div>
           <div class="task-meta muted">${meta.join(' · ') || '—'}</div>
           ${bar}
+          ${failureReasonsHTML(t)}
         </div>
         ${actions ? `<div class="task-actions">${actions}</div>` : ''}
       </div>`;

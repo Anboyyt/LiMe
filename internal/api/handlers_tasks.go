@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"lime/internal/library"
 	"lime/internal/probe"
 	"lime/internal/scrape"
 	"lime/internal/store"
@@ -40,33 +41,61 @@ func (h *Handler) webTaskHistory(w http.ResponseWriter, r *http.Request) {
 // taskActivity 是运维面板首页「后台任务」里的一条。
 // 运行类任务带 Processed/Total 画进度条；定时类任务带 Schedule/NextRunAt。
 type taskActivity struct {
-	Key          string       `json:"Key"`
-	Title        string       `json:"Title"`
-	Category     string       `json:"Category"` // task / service
-	State        string       `json:"State"`    // running / paused / idle / partial / error / off
-	Processed    int          `json:"Processed"`
-	Total        int          `json:"Total"`
-	Failed       int          `json:"Failed,omitempty"`
-	Walked       int          `json:"Walked,omitempty"`
-	Queued       int          `json:"Queued,omitempty"`
-	WalkDone     bool         `json:"WalkDone,omitempty"`
-	Mode         string       `json:"Mode,omitempty"`
-	Phase        string       `json:"Phase,omitempty"`
-	PhaseCurrent int          `json:"PhaseCurrent,omitempty"`
-	PhaseTotal   int          `json:"PhaseTotal,omitempty"`
-	IdleSeconds  int          `json:"IdleSeconds,omitempty"`
-	Detail       string       `json:"Detail"`
-	StartedAt    int64        `json:"StartedAt"`
-	LastFinished int64        `json:"LastFinished"`
-	Schedule     string       `json:"Schedule"`
-	NextRunAt    int64        `json:"NextRunAt"`
-	Actions      []taskAction `json:"Actions,omitempty"`
+	Key          string `json:"Key"`
+	Title        string `json:"Title"`
+	Category     string `json:"Category"` // task / service
+	State        string `json:"State"`    // running / paused / idle / partial / error / off
+	Processed    int    `json:"Processed"`
+	Total        int    `json:"Total"`
+	Failed       int    `json:"Failed,omitempty"`
+	Walked       int    `json:"Walked,omitempty"`
+	Queued       int    `json:"Queued,omitempty"`
+	WalkDone     bool   `json:"WalkDone,omitempty"`
+	Mode         string `json:"Mode,omitempty"`
+	Phase        string `json:"Phase,omitempty"`
+	PhaseCurrent int    `json:"PhaseCurrent,omitempty"`
+	PhaseTotal   int    `json:"PhaseTotal,omitempty"`
+	IdleSeconds  int    `json:"IdleSeconds,omitempty"`
+	NFOApplied   int    `json:"NFOApplied,omitempty"`
+	// FailedReasons 让面板直接展开「失败 1.2 万」的分类和样例路径，
+	// 不用等日志，也不用开 DEBUG。
+	FailedReasons []library.FailureReason `json:"FailedReasons,omitempty"`
+	Detail        string                  `json:"Detail"`
+	StartedAt     int64                   `json:"StartedAt"`
+	LastFinished  int64                   `json:"LastFinished"`
+	Schedule      string                  `json:"Schedule"`
+	NextRunAt     int64                   `json:"NextRunAt"`
+	Actions       []taskAction            `json:"Actions,omitempty"`
 }
 
 // taskAction 是任务行右侧可点的操作，例如暂停、继续、停止、关闭定时。
 type taskAction struct {
 	Key   string `json:"Key"`   // pause / resume / stop / disable / enable
 	Label string `json:"Label"` // 按钮文案
+}
+
+// nfoFailureCount 统计本地 NFO 读取/编码/解析失败。这类失败不会让条目入库失败，
+// 所以不计入 Failed，但必须在面板上单独可见。
+func nfoFailureCount(reasons []library.FailureReason) (n int64) {
+	for _, r := range reasons {
+		switch r.Category {
+		case "nfo_read", "nfo_encoding", "nfo_xml":
+			n += r.Count
+		}
+	}
+	return n
+}
+
+// failureKinds 把失败分类压成一行，用于「上次 处理 x · 失败 y（db_write 12000）」。
+func failureKinds(reasons []library.FailureReason) string {
+	parts := make([]string, 0, 3)
+	for i, r := range reasons {
+		if i >= 3 {
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s %d", r.Category, r.Count))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // 关闭定时任务时记住原来的时间，重新开启时恢复，避免覆盖用户自定义的档期。
@@ -122,7 +151,17 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 				parts = append(parts, fmt.Sprintf("跳过 %d", st.LastSkipped))
 			}
 			if st.Failed > 0 {
-				parts = append(parts, fmt.Sprintf("失败 %d", st.Failed))
+				txt := fmt.Sprintf("失败 %d", st.Failed)
+				if kinds := failureKinds(st.FailedReasons); kinds != "" {
+					txt += "（" + kinds + "）"
+				}
+				parts = append(parts, txt)
+			} else if n := nfoFailureCount(st.FailedReasons); n > 0 {
+				// 条目本身入库成功，只是本地 NFO 解析失败：单独说清楚。
+				parts = append(parts, fmt.Sprintf("本地元数据问题 %d", n))
+			}
+			if st.NFOApplied > 0 {
+				parts = append(parts, fmt.Sprintf("本地 NFO %d", st.NFOApplied))
 			}
 			if st.LastDurationMs > 0 {
 				parts = append(parts, "耗时 "+
@@ -151,13 +190,15 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			Failed: st.Failed, Walked: st.Walked, Queued: st.Queued,
 			WalkDone: st.WalkDone, Mode: st.Mode,
 			Phase: st.Phase, PhaseCurrent: st.PhaseCurrent, PhaseTotal: st.PhaseTotal,
-			IdleSeconds:  st.IdleSeconds,
-			Detail:       detail,
-			StartedAt:    st.LastStarted,
-			LastFinished: st.LastFinished,
-			Schedule:     dailySchedule(at),
-			NextRunAt:    nextDailyUnix(at, now),
-			Actions:      actions,
+			IdleSeconds:   st.IdleSeconds,
+			NFOApplied:    st.NFOApplied,
+			FailedReasons: st.FailedReasons,
+			Detail:        detail,
+			StartedAt:     st.LastStarted,
+			LastFinished:  st.LastFinished,
+			Schedule:      dailySchedule(at),
+			NextRunAt:     nextDailyUnix(at, now),
+			Actions:       actions,
 		})
 	}
 
