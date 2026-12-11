@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -386,5 +387,53 @@ func TestRealtimeWatcherPicksUpLatePoster(t *testing.T) {
 			t.Fatalf("poster was not picked up, image_path = %q", itemColumn(t, db, "image_path", "Movie"))
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// 对账时子目录读失败（网络盘/子挂载抖动）不能让 disk 集合当成完整，
+// 否则该目录下的片源会被 RemoveMissing 误删。
+func TestRealtimeReconcileSkipsIncompleteWalk(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 下 chmod 000 不影响读取")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root 会忽略目录权限")
+	}
+
+	root := t.TempDir()
+	category := filepath.Join(root, "电影")
+	path := filepath.Join(category, "测试片 Test (2026) {tmdb-1}", "a.strm")
+	writeStrm(t, path,
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	sc := New(db, logger)
+	w := NewWatcher(db, sc, logger, 100*time.Millisecond, nil)
+
+	if _, _, err := sc.RefreshFilesWithIDs([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(category, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(category, 0o755) })
+
+	w.reconcile(context.Background())
+
+	if n, err := db.CountSources(lib.ID); err != nil || n != 1 {
+		t.Fatalf("sources after incomplete reconcile = %d, %v, want 1", n, err)
 	}
 }

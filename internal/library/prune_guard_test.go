@@ -1,0 +1,107 @@
+package library
+
+import (
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"lime/internal/store"
+)
+
+func newGuardScanner(t *testing.T) (*Scanner, *store.DB) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	return New(db, logger), db
+}
+
+func guardItemCount(t *testing.T, db *store.DB, libID string) int {
+	t.Helper()
+	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+// 有目录读失败时，pruneSafe 必须拒绝清理，哪怕本次要走删除流程。
+func TestPruneSafeRejectsWalkErrors(t *testing.T) {
+	sc, db := newGuardScanner(t)
+	root := t.TempDir()
+	lib, err := db.CreateLibrary("测试库", []string{root}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.pruneSafe(lib, 10, 1, map[string]int{root: 1}) {
+		t.Fatal("walk errors must disable prune")
+	}
+}
+
+// 子目录临时不可读（网络盘/子挂载抖动）时，扫描不能把它当成
+// 「文件已删除」而清掉条目。根目录仍然可读，只有这一层失败。
+func TestUnreadableSubdirKeepsItems(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 下 chmod 000 不影响读取")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root 会忽略目录权限")
+	}
+
+	sc, db := newGuardScanner(t)
+	root := t.TempDir()
+	category := filepath.Join(root, "电影")
+	movieDir := filepath.Join(category, "片子 (2020) {tmdb-9}")
+	if err := os.MkdirAll(movieDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeStrm(t, filepath.Join(movieDir, "a.strm"),
+		"http://host/strm/123/drive?drive_id=6&file_id=9&size=1000&file_name=a.mp4")
+
+	lib, err := db.CreateLibrary("测试库", []string{root}, "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := guardItemCount(t, db, lib.ID); got != 1 {
+		t.Fatalf("items after first scan = %d, want 1", got)
+	}
+
+	// 模拟挂载抖动：分类目录暂时读不到，但根目录还在。
+	if err := os.Chmod(category, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(category, 0o755) })
+
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := guardItemCount(t, db, lib.ID); got != 1 {
+		t.Fatalf("items after unreadable-subdir scan = %d, want 1 (must not prune)", got)
+	}
+
+	// 恢复后文件仍在，条目和片源都应正常保留。
+	if err := os.Chmod(category, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := guardItemCount(t, db, lib.ID); got != 1 {
+		t.Fatalf("items after recovery scan = %d, want 1", got)
+	}
+	if n, err := db.CountSources(lib.ID); err != nil || n != 1 {
+		t.Fatalf("sources after recovery = %d, %v, want 1", n, err)
+	}
+}

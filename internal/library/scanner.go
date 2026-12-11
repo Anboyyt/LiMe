@@ -486,23 +486,33 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 //  2. 跟随指向目录的符号链接，并用真实路径做环路保护。AV 库常用
 //     软链接整理，WalkDir 默认不跟，会漏掉大量文件。
 //
-// 回调返回 fs.SkipDir 时跳过该目录；单个目录不可读直接忽略。
-func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileInfo) error) error {
+// 回调返回 fs.SkipDir 时跳过该目录；单个目录不可读不影响整体，但会通过
+// onSkip 报告。调用方必须把 onSkip 当成「本次遍历不完整」的信号：目录
+// 读失败时它下面的文件不会被看到，如果照常按「没看见 = 已删除」清理，
+// 网络盘/子挂载抖动一次就会误删整批条目。
+func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileInfo) error, onSkip func(path string, err error)) error {
 	visited := make(map[string]bool, 64)
 	if real, err := filepath.EvalSymlinks(root); err == nil && real != "" {
 		visited[real] = true
+	}
+	report := func(path string, err error) {
+		if onSkip != nil {
+			onSkip(path, err)
+		}
 	}
 
 	var walk func(dir string) error
 	walk = func(dir string) error {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			report(dir, err)
 			return nil // 单个目录不可读不影响整体
 		}
 		for _, de := range entries {
 			p := filepath.Join(dir, de.Name())
 			info, ierr := de.Info()
 			if ierr != nil {
+				report(p, ierr)
 				continue
 			}
 			isDir := info.IsDir()
@@ -531,7 +541,13 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 			}
 			if viaLink {
 				real, rerr := filepath.EvalSymlinks(p)
-				if rerr != nil || real == "" || visited[real] {
+				if rerr != nil || real == "" {
+					// 链接目标不可达（网络盘掉线/挂载点消失）同样意味着
+					// 这个目录这次没遍历到，不能按删除处理。
+					report(p, rerr)
+					continue
+				}
+				if visited[real] {
 					continue
 				}
 				// 防止库里的软链接指向系统目录，把整个容器扫一遍。
@@ -662,9 +678,11 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 
 	var skipped int64
 	// 遍历结果只用于判断「这次扫描能不能安全清理」：
-	//   rootErrors  > 0：有根目录读取失败（未挂载、权限、IO 错误）
+	//   rootErrors  > 0：有根目录或子目录读取失败（未挂载、权限、IO 错误）
 	//   rootEmpty   > 0：某个根目录存在但一个文件都没扫到，而库里原本有片源
 	// 任一成立时禁止 prune，否则一次挂载抖动就会把整库片源和播放记录删光。
+	// 子目录失败也计入 rootErrors：只保护根目录不够，网络盘/PanSave 子挂载
+	// 掉线时根目录还在、下面整片目录读不到，同样会把条目当已删除清理掉。
 	var walkMu sync.Mutex
 	rootErrors := 0
 	rootFound := make(map[string]int, len(roots))
@@ -685,6 +703,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	go func() {
 		defer close(jobs)
 		visited := int64(0)
+		dirErrLogs := 0
 		for _, root := range roots {
 			if st, statErr := os.Stat(root); statErr != nil || !st.IsDir() {
 				walkMu.Lock()
@@ -770,6 +789,17 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 					return ctx.Err()
 				}
 				return nil
+			}, func(p string, walkErr error) {
+				// 子目录读失败：本轮遍历不完整，下面「没看见 = 已删除」
+				// 的清理必须全部跳过，否则挂载抖动会误删条目。
+				walkMu.Lock()
+				rootErrors++
+				walkMu.Unlock()
+				dirErrLogs++
+				if dirErrLogs <= 5 || dirErrLogs%100 == 0 {
+					s.log.Warn("walk unreadable dir; prune disabled this round",
+						"library", lib.Name, "dir", p, "err", walkErr, "count", dirErrLogs)
+				}
 			})
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -1020,8 +1050,8 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 // 后目录里通常还有 NFO/海报，不算空目录，允许正常清理。
 func (s *Scanner) pruneSafe(lib *store.Library, total, rootErrors int, rootFound map[string]int) bool {
 	if rootErrors > 0 {
-		s.log.Error("prune skipped: some library roots failed to walk",
-			"event", "scan.prune_skipped", "library", lib.Name, "root_errors", rootErrors)
+		s.log.Error("prune skipped: some library directories failed to walk",
+			"event", "scan.prune_skipped", "library", lib.Name, "walk_errors", rootErrors)
 		return false
 	}
 	for root, n := range rootFound {
@@ -2066,7 +2096,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 				begin()
 				apply(p)
 				return nil
-			})
+			}, nil)
 			continue
 		}
 		begin()

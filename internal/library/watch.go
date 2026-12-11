@@ -406,8 +406,12 @@ func (w *Watcher) reconcile(ctx context.Context) {
 		}
 
 		disk := make(map[string]struct{}, 4096)
+		walkIncomplete := false
 		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
+				// 子目录读不到时不中断遍历，但这次对账的 disk 集合不完整，
+				// 后面绝不能按「disk 里没有 = 已删除」来删片源。
+				walkIncomplete = true
 				return nil
 			}
 			if d.IsDir() {
@@ -425,6 +429,14 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			continue
 		}
 		files += len(disk)
+
+		// 目录读失败（网络盘/子挂载抖动）时 disk 集合不完整，跳过这个
+		// root 的新增和删除，交给下一轮对账，避免误删整片条目。
+		if walkIncomplete {
+			w.log.Error("realtime reconcile: walk incomplete; skip removal, check mount",
+				"event", "watch.reconcile_incomplete", "root", root, "files", len(disk))
+			continue
+		}
 
 		dbPaths, err := w.db.SourcePathsUnder(root)
 		if err != nil {
