@@ -64,6 +64,8 @@ type Scanner struct {
 	lastStarted  int64
 	lastFinished int64
 	lastCount    int
+	lastSkipped  int
+	lastDuration time.Duration
 	lastError    string
 
 	curLibrary   string
@@ -113,24 +115,28 @@ type seriesArtCache struct {
 // 有多少文件，遍历期间为 0，前端据此显示不确定进度条。Walked 则是遍历
 // 过程中实时增长的文件数，用来证明任务还在动，不要拿它冒充百分比。
 type Status struct {
-	Running      bool   `json:"Running"`
-	Canceled     bool   `json:"Canceled"`
-	LastStarted  int64  `json:"LastStarted"`
-	LastFinished int64  `json:"LastFinished"`
-	LastCount    int    `json:"LastCount"`
-	LastError    string `json:"LastError"`
-	Library      string `json:"Library"`
-	Mode         string `json:"Mode,omitempty"`
-	Current      int    `json:"Current"`
-	Total        int    `json:"Total"`
-	Failed       int    `json:"Failed"`
-	Walked       int    `json:"Walked"`
-	Queued       int    `json:"Queued"`
-	WalkDone     bool   `json:"WalkDone"`
-	Phase        string `json:"Phase,omitempty"`
-	PhaseCurrent int    `json:"PhaseCurrent,omitempty"`
-	PhaseTotal   int    `json:"PhaseTotal,omitempty"`
-	IdleSeconds  int    `json:"IdleSeconds,omitempty"`
+	Running      bool  `json:"Running"`
+	Canceled     bool  `json:"Canceled"`
+	LastStarted  int64 `json:"LastStarted"`
+	LastFinished int64 `json:"LastFinished"`
+	LastCount    int   `json:"LastCount"`
+	// LastSkipped/LastDurationMs 是上一轮的汇总：跳过（未变化）的文件数和
+	// 总耗时。配合 LastCount、Failed 让面板能显示「处理/跳过/失败/耗时」。
+	LastSkipped    int    `json:"LastSkipped,omitempty"`
+	LastDurationMs int64  `json:"LastDurationMs,omitempty"`
+	LastError      string `json:"LastError"`
+	Library        string `json:"Library"`
+	Mode           string `json:"Mode,omitempty"`
+	Current        int    `json:"Current"`
+	Total          int    `json:"Total"`
+	Failed         int    `json:"Failed"`
+	Walked         int    `json:"Walked"`
+	Queued         int    `json:"Queued"`
+	WalkDone       bool   `json:"WalkDone"`
+	Phase          string `json:"Phase,omitempty"`
+	PhaseCurrent   int    `json:"PhaseCurrent,omitempty"`
+	PhaseTotal     int    `json:"PhaseTotal,omitempty"`
+	IdleSeconds    int    `json:"IdleSeconds,omitempty"`
 }
 
 func (s *Scanner) setLastError(msg string) {
@@ -144,23 +150,25 @@ func (s *Scanner) Status() Status {
 	running := s.running
 	failed := int(s.failed.Load())
 	st := Status{
-		Running:      s.running,
-		Canceled:     s.canceled,
-		LastStarted:  s.lastStarted,
-		LastFinished: s.lastFinished,
-		LastCount:    s.lastCount,
-		LastError:    s.lastError,
-		Library:      s.curLibrary,
-		Mode:         s.scanMode,
-		Current:      s.scanCurrent + failed,
-		Total:        s.scanTotal,
-		Failed:       failed,
-		Walked:       int(s.walked.Load()),
-		Queued:       int(s.queued.Load()),
-		WalkDone:     s.walkDone,
-		Phase:        s.scanPhase,
-		PhaseCurrent: s.scanPhaseCur,
-		PhaseTotal:   s.scanPhaseTot,
+		Running:        s.running,
+		Canceled:       s.canceled,
+		LastStarted:    s.lastStarted,
+		LastFinished:   s.lastFinished,
+		LastCount:      s.lastCount,
+		LastSkipped:    s.lastSkipped,
+		LastDurationMs: int64(s.lastDuration / time.Millisecond),
+		LastError:      s.lastError,
+		Library:        s.curLibrary,
+		Mode:           s.scanMode,
+		Current:        s.scanCurrent + failed,
+		Total:          s.scanTotal,
+		Failed:         failed,
+		Walked:         int(s.walked.Load()),
+		Queued:         int(s.queued.Load()),
+		WalkDone:       s.walkDone,
+		Phase:          s.scanPhase,
+		PhaseCurrent:   s.scanPhaseCur,
+		PhaseTotal:     s.scanPhaseTot,
 	}
 	s.mu.Unlock()
 
@@ -239,11 +247,13 @@ func (s *Scanner) loadScanStatus() {
 func (s *Scanner) saveScanStatus() {
 	s.mu.Lock()
 	st := Status{
-		Canceled:     s.canceled,
-		LastStarted:  s.lastStarted,
-		LastFinished: s.lastFinished,
-		LastCount:    s.lastCount,
-		LastError:    s.lastError,
+		Canceled:       s.canceled,
+		LastStarted:    s.lastStarted,
+		LastFinished:   s.lastFinished,
+		LastCount:      s.lastCount,
+		LastSkipped:    s.lastSkipped,
+		LastDurationMs: int64(s.lastDuration / time.Millisecond),
+		LastError:      s.lastError,
 	}
 	s.mu.Unlock()
 
@@ -665,7 +675,13 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	defer stopHeartbeat()
 	scanStart := time.Now()
 	count := 0
+	var skipped int64
 	defer func() {
+		// 先记录本轮汇总，再取 Status，保证「上次扫描」展示的是刚结束的结果。
+		s.mu.Lock()
+		s.lastSkipped = int(atomic.LoadInt64(&skipped))
+		s.lastDuration = time.Since(scanStart)
+		s.mu.Unlock()
 		st := s.Status()
 		s.log.Info("scan finished", "event", "scan.finish",
 			"library", lib.Name, "mode", mode, "current", count,
@@ -676,7 +692,6 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		s.clearScanPhase()
 	}()
 
-	var skipped int64
 	// 遍历结果只用于判断「这次扫描能不能安全清理」：
 	//   rootErrors  > 0：有根目录或子目录读取失败（未挂载、权限、IO 错误）
 	//   rootEmpty   > 0：某个根目录存在但一个文件都没扫到，而库里原本有片源

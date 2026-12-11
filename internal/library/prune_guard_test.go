@@ -105,3 +105,35 @@ func TestUnreadableSubdirKeepsItems(t *testing.T) {
 		t.Fatalf("sources after recovery = %d, %v, want 1", n, err)
 	}
 }
+
+// 面板「上次扫描」要显示处理/跳过/耗时，状态里必须记录上一轮的汇总。
+func TestStatusRecordsLastSkippedAndDuration(t *testing.T) {
+	sc, db := newGuardScanner(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "电影", "片子 (2020) {tmdb-9}")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeStrm(t, filepath.Join(dir, "a.strm"),
+		"http://host/strm/123/drive?drive_id=6&file_id=9&size=1000&file_name=a.mp4")
+	if _, err := db.CreateLibrary("测试库", []string{root}, "movies"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	st := sc.Status()
+	if st.LastSkipped != 1 {
+		t.Fatalf("LastSkipped = %d, want 1", st.LastSkipped)
+	}
+	if st.LastDurationMs <= 0 {
+		t.Fatalf("LastDurationMs = %d, want > 0", st.LastDurationMs)
+	}
+	if st.LastCount != 0 {
+		t.Fatalf("LastCount = %d, want 0 (fast scan skipped everything)", st.LastCount)
+	}
+}

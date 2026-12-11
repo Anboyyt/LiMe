@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"lime/internal/library"
@@ -29,13 +30,71 @@ type webStats struct {
 	WatchDirs      int            `json:"WatchDirs"`
 	DiskFreeBytes  uint64         `json:"DiskFreeBytes"`
 	DiskTotalBytes uint64         `json:"DiskTotalBytes"`
-	DBLatencyMs    int64          `json:"DBLatencyMs"`
-	Goroutines     int            `json:"Goroutines"`
-	MemAllocBytes  uint64         `json:"MemAllocBytes"`
-	MemSysBytes    uint64         `json:"MemSysBytes"`
+	// Disks 分盘展示数据盘/媒体盘/备份盘。DiskFreeBytes 仍是数据盘，
+	// 兼容旧前端；新前端优先用 Disks。
+	Disks         []webDisk `json:"Disks"`
+	DBLatencyMs   int64     `json:"DBLatencyMs"`
+	Goroutines    int       `json:"Goroutines"`
+	MemAllocBytes uint64    `json:"MemAllocBytes"`
+	MemSysBytes   uint64    `json:"MemSysBytes"`
 	// Alerts 是需要用户注意的问题，前端在顶栏点一个红点展示。
 	Alerts []string     `json:"Alerts"`
 	Stats  *store.Stats `json:"Stats"`
+}
+
+// webDisk 是概览磁盘卡片的一行。
+type webDisk struct {
+	Name       string `json:"Name"`
+	Path       string `json:"Path"`
+	FreeBytes  uint64 `json:"FreeBytes"`
+	TotalBytes uint64 `json:"TotalBytes"`
+}
+
+// diskSummary 统计数据盘、备份盘和媒体盘所在文件系统。
+//
+// 之前概览只有一个 DiskFreeBytes，取的是 LIME_DATA_DIR（数据库/图片/缓存），
+// 用户会误以为那是影视盘。这里按用途分开：
+//   - 数据盘：LIME_DATA_DIR
+//   - 备份盘：面板 backup_dir 设置优先，其次 LIME_BACKUP_DIR
+//   - 媒体盘：第一个媒体库路径（statfs 返回它所在挂载点）
+//
+// 同一文件系统会得到相同数字（例如媒体和 data 都在 /vol1），这是如实反映；
+// statfs 失败的条目直接跳过，不影响其它盘。
+func (h *Handler) diskSummary() []webDisk {
+	out := make([]webDisk, 0, 3)
+	add := func(name, path string) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		free, total, err := diskUsage(path)
+		if err != nil || total == 0 {
+			return
+		}
+		out = append(out, webDisk{Name: name, Path: path, FreeBytes: free, TotalBytes: total})
+	}
+
+	add("数据盘", h.cfg.DataDir)
+
+	backup := h.cfg.BackupDir
+	if v, err := h.db.GetSetting("backup_dir"); err == nil && strings.TrimSpace(v) != "" {
+		backup = v
+	}
+	add("备份盘", backup)
+
+	if libs, err := h.db.ListLibraries(); err == nil {
+		for _, l := range libs {
+			paths := l.Paths
+			if len(paths) == 0 && l.Path != "" {
+				paths = []string{l.Path}
+			}
+			if len(paths) > 0 {
+				add("媒体盘", paths[0])
+				break
+			}
+		}
+	}
+	return out
 }
 
 // buildAlerts 汇总面板上的异常。只放「需要人处理」的，正常状态返回空数组。
@@ -155,6 +214,7 @@ func (h *Handler) webStatsHandler(w http.ResponseWriter, r *http.Request) {
 		WatchDirs:      h.realtimeDirs(),
 		DiskFreeBytes:  health.DiskFreeBytes,
 		DiskTotalBytes: health.DiskTotalBytes,
+		Disks:          h.diskSummary(),
 		DBLatencyMs:    health.DBLatencyMs,
 		Goroutines:     health.Goroutines,
 		MemAllocBytes:  alloc,

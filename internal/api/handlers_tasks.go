@@ -113,8 +113,22 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			detail = "上次失败：" + st.LastError
 		case st.Canceled:
 			detail = fmt.Sprintf("上次已手动停止，处理 %d 条", st.LastCount)
-		case st.LastCount > 0:
-			detail = fmt.Sprintf("上次处理 %d 条", st.LastCount)
+		case st.LastCount > 0 || st.LastSkipped > 0 || st.Failed > 0:
+			parts := make([]string, 0, 4)
+			if st.LastCount > 0 {
+				parts = append(parts, fmt.Sprintf("处理 %d 条", st.LastCount))
+			}
+			if st.LastSkipped > 0 {
+				parts = append(parts, fmt.Sprintf("跳过 %d", st.LastSkipped))
+			}
+			if st.Failed > 0 {
+				parts = append(parts, fmt.Sprintf("失败 %d", st.Failed))
+			}
+			if st.LastDurationMs > 0 {
+				parts = append(parts, "耗时 "+
+					(time.Duration(st.LastDurationMs)*time.Millisecond).Round(time.Second).String())
+			}
+			detail = "上次 " + strings.Join(parts, " · ")
 		}
 		at := h.cfg.ScanDailyAt
 		if v, err := h.db.GetSetting("scan_daily_at"); err == nil && v != "" {

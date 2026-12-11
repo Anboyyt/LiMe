@@ -865,51 +865,23 @@
     $('#crumb').textContent = '概览';
 
     const st = s.Stats || {};
-    const scan = s.Scan || {};
     const byType = st.ItemsByType || {};
 
-    // 待处理合计：没 TMDB ID、未刮削、缺图、失败、重复。
+    // 待处理合计：没 TMDB ID、未刮削、缺图、失败。
+    // 重复条目单独提示、不计入：跨库同一部片是正常情况，算进来会虚高。
     const ac = (attention && attention.Counts) || {};
     const attentionTotal = (ac.NoTmdb || 0) + (ac.Unscraped || 0) +
-      (ac.MissingArtwork || 0) + (ac.Failures || 0) + (ac.Duplicates || 0);
+      (ac.MissingArtwork || 0) + (ac.Failures || 0);
+    const attentionParts = [
+      ac.NoTmdb ? `缺 ID ${ac.NoTmdb}` : '',
+      ac.Unscraped ? `未刮 ${ac.Unscraped}` : '',
+      ac.MissingArtwork ? `缺图 ${ac.MissingArtwork}` : '',
+      ac.Failures ? `失败 ${ac.Failures}` : '',
+    ].filter(Boolean);
+    let attentionSub = attentionParts.join(' · ') || '点开查看明细';
+    if (ac.Duplicates) attentionSub += `<br>重复 ${ac.Duplicates}（不计入）`;
 
     const playing = (sessions || []).filter((x) => x.NowPlayingItem);
-    let scanLine;
-    if (scan.Running) {
-      const lib = scan.Library ? `《${esc(scan.Library)}》` : '';
-      const phase = scan.Phase ? ` · 阶段 ${esc(TASK_PHASE_LABEL[scan.Phase] || scan.Phase)}` : '';
-      let prog;
-      if (TASK_POST_PHASE[scan.Phase]) {
-        prog = scan.PhaseTotal > 0
-          ? `${fmtCount(scan.PhaseCurrent || 0)}/${fmtCount(scan.PhaseTotal)}（${pctLabel(scan.PhaseCurrent || 0, scan.PhaseTotal)}%）`
-          : '收尾中';
-      } else if (scan.WalkDone && scan.Total > 0) {
-        prog = `${fmtCount(scan.Current || 0)}/${fmtCount(scan.Total)}（${pctLabel(scan.Current || 0, scan.Total)}%）`;
-      } else {
-        prog = `已遍历 ${fmtCount(scan.Walked || 0)} 个文件`;
-      }
-      scanLine = `<span class="dot running"></span> 扫描中${lib} ${prog}${phase}`;
-    } else if (scan.LastError) {
-      scanLine = `<span class="dot fail"></span> 上次扫描有错误：${esc(scan.LastError)}`;
-    } else {
-      scanLine = `<span class="dot done"></span> 上次扫描 ${fmtUnix(scan.LastFinished)}，处理 ${scan.LastCount || 0} 条`;
-    }
-
-    const sc = s.Scrape || {};
-    let scrapeLine;
-    if (!s.ScrapeEnabled) {
-      scrapeLine = '未配置 <code>LIME_TMDB_API_KEY</code>';
-    } else if (sc.Running) {
-      scrapeLine = `<span class="dot running"></span> 刮削中 ${sc.Processed || 0}/${sc.Total || 0}`;
-    } else if (sc.LastError) {
-      scrapeLine = `<span class="dot fail"></span> 上次刮削出错：${esc(sc.LastError)}`;
-    } else if (sc.Partial) {
-      scrapeLine = `<span class="dot partial"></span> ${esc(sc.LastNote || '上次刮削未跑完，剩余条目下次继续')}`;
-    } else if (sc.LastFinished) {
-      scrapeLine = `<span class="dot done"></span> 上次刮削 ${fmtUnix(sc.LastFinished)}，处理 ${sc.Processed || 0} 条`;
-    } else {
-      scrapeLine = '<span class="dot"></span> 还没刮削过';
-    }
 
     const rows = (st.Libraries || []).map((l) => `
       <tr>
@@ -940,6 +912,15 @@
     const memMB = Math.round((s.MemAllocBytes || 0) / 1048576);
     const diskPct = s.DiskTotalBytes > 0
       ? Math.round(((s.DiskTotalBytes - s.DiskFreeBytes) * 100) / s.DiskTotalBytes) : 0;
+    // 分盘展示：数据盘（DB/图片/缓存）、媒体盘、备份盘。
+    // 老版本后端没有 Disks，退回原来的单一数据盘。
+    const disks = s.Disks || [];
+    const dataDisk = disks.find((d) => d.Name === '数据盘');
+    const otherDisks = disks.filter((d) => d.Name !== '数据盘');
+    const diskFree = dataDisk ? dataDisk.FreeBytes : (s.DiskFreeBytes || 0);
+    const diskSub = otherDisks.length
+      ? otherDisks.map((d) => `${esc(d.Name)} ${fmtBytes(d.FreeBytes)}`).join('<br>')
+      : `已用 ${diskPct}%`;
 
     const taskRows = renderTaskRows(taskAct);
     const taskPanel = `<div class="panel" id="taskPanel">
@@ -951,14 +932,14 @@
     $('#view').innerHTML = `
       <div class="cards">
         <div class="card"><div class="k">媒体库</div><div class="v">${(st.Libraries || []).length}</div></div>
-        <div class="card"><div class="k">条目</div><div class="v">${st.TotalItems || 0}</div>
-          <div class="card-sub">电影 ${byType.Movie || 0} · 剧集 ${byType.Series || 0}</div></div>
+        <div class="card"><div class="k">条目</div><div class="v">${fmtCount(st.TotalItems || 0)}</div>
+          <div class="card-sub">电影 ${fmtCount(byType.Movie || 0)} · 剧集 ${fmtCount(byType.Series || 0)}<br>单集 ${fmtCount(byType.Episode || 0)} · 片源 ${fmtCount(st.MediaSources || 0)}</div></div>
         <div class="card"><div class="k">正在播放</div><div class="v">${playing.length}</div></div>
         <a class="card card-link" href="#/attention"><div class="k">待处理</div>
           <div class="v${attentionTotal ? ' warn' : ''}">${attentionTotal}</div>
-          <div class="card-sub">点开查看明细</div></a>
-        <div class="card"><div class="k">磁盘剩余</div><div class="v">${fmtBytes(s.DiskFreeBytes || 0)}</div>
-          <div class="card-sub">已用 ${diskPct}%</div></div>
+          <div class="card-sub">${attentionSub}</div></a>
+        <div class="card"><div class="k">数据盘剩余</div><div class="v">${fmtBytes(diskFree)}</div>
+          <div class="card-sub">${diskSub}</div></div>
       </div>
 
       <div class="panel">
@@ -968,26 +949,10 @@
 
       ${taskPanel}
 
-      <div class="panel">
-        <h3>扫描</h3>
-        <div class="row" style="margin-bottom:10px">${scanLine}</div>
-        <div class="row">
-          <button data-action="scan" ${scan.Running ? 'disabled' : ''}>立即全量扫描</button>
-          <span class="muted">季 ${byType.Season || 0} · 单集 ${byType.Episode || 0} · 片源 ${st.MediaSources || 0}</span>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h3>刮削（TMDB）</h3>
-        <div class="row" style="margin-bottom:10px">${scrapeLine}</div>
-        <div class="row">
-          <button data-action="scrape" ${(!s.ScrapeEnabled || sc.Running) ? 'disabled' : ''}>立即刮削</button>
-          <button data-action="scrape-avatars" ${(!s.ScrapeEnabled || sc.Running) ? 'disabled' : ''}>仅补演员头像</button>
-          <span class="muted">按目录里的 TMDB ID 精确匹配，不搜索、不猜片</span>
-        </div>
-      </div>
-
       <div class="health-line">
+        <span>片源 ${fmtCount(st.MediaSources || 0)}</span>
+        <span>监控 ${fmtCount(s.WatchDirs || 0)} 目录</span>
+        <span>用户 ${st.Users || 0}</span>
         <span>DB ${s.DBLatencyMs || 0}ms</span>
         <span>goroutine ${s.Goroutines || 0}</span>
         <span>内存 ${memMB}MB</span>
@@ -1000,8 +965,6 @@
         <div class="row">
           <button data-action="backup-now">备份数据库</button>
           <button data-action="cleanup-storage">清理无引用图片</button>
-          <button data-action="scan" ${scan.Running ? 'disabled' : ''}>全量扫描</button>
-          <button data-action="scrape" ${(!s.ScrapeEnabled || sc.Running) ? 'disabled' : ''}>立即刮削</button>
         </div>
       </div>
 

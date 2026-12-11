@@ -382,7 +382,7 @@ main {
 /* ---------- 概览 ---------- */
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 12px;
   margin-bottom: 20px;
 }
@@ -853,6 +853,17 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   .path-item { flex-wrap: wrap; }
   .dir-list { max-height: 45vh; }
   .modal-card { width: calc(100% - 28px); }
+}
+
+/* 手机窄屏：搜索框不常驻，把「返回媒体库」收回第一行，
+   避免第二行只剩一个按钮还把内容往下挤。 */
+@media (max-width: 600px) {
+  .topbar {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+    grid-template-areas: "toggle crumb alert back theme logout";
+  }
+  .topbar #search { display: none; }
+  .topbar .back-media { justify-self: end; padding: 6px 8px; font-size: 11px; }
 }
 
 /* 表格行悬停 */
@@ -1574,7 +1585,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   gap: 6px 16px;
   margin: -4px 0 16px;
   font-size: 12px;
-  color: var(--muted);
+  /* 运维指标要能扫一眼读清，比正文弱但不至于糊成灰色。 */
+  color: color-mix(in srgb, var(--text) 62%, transparent);
 }
 
 /* 可折叠面板（媒体库明细） */
