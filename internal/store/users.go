@@ -383,20 +383,21 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 
 // ---------- 设备 ----------
 
-func (d *DB) UpsertDevice(userID, deviceID, client, name, ip string) error {
+func (d *DB) UpsertDevice(userID, deviceID, client, name, ip, appVersion string) error {
 	if deviceID == "" {
 		deviceID = "unknown"
 	}
 	now := time.Now().Unix()
 	_, err := d.Exec(
-		`INSERT INTO devices (id, user_id, device_id, client, name, last_ip, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO devices (id, user_id, device_id, client, name, last_ip, app_version, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (user_id, device_id) DO UPDATE SET
 		   client = excluded.client,
 		   name = excluded.name,
 		   last_ip = CASE WHEN excluded.last_ip <> '' THEN excluded.last_ip ELSE devices.last_ip END,
+		   app_version = CASE WHEN excluded.app_version <> '' THEN excluded.app_version ELSE devices.app_version END,
 		   last_seen_at = excluded.last_seen_at`,
-		mustID(), userID, deviceID, client, name, ip, now,
+		mustID(), userID, deviceID, client, name, ip, appVersion, now,
 	)
 	return err
 }

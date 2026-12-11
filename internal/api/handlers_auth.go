@@ -132,7 +132,7 @@ func (h *Handler) authenticateByName(w http.ResponseWriter, r *http.Request) {
 		deviceName = a.Client
 	}
 
-	if err := h.db.UpsertDevice(user.ID, deviceID, a.Client, deviceName, h.clientIPString(r)); err != nil {
+	if err := h.db.UpsertDevice(user.ID, deviceID, a.Client, deviceName, h.clientIPString(r), a.Version); err != nil {
 		h.log.Warn("upsert device", "err", err)
 	}
 

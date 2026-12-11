@@ -878,6 +878,118 @@
     }
   }
 
+  // ---------- 正在播放卡片 ----------
+  // 时长：0:00 / 22:20；超过 1 小时才带小时段。
+  function fmtClockTicks(ticks) {
+    const sec = Math.max(0, Math.round((ticks || 0) / 10000000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      : `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function channelLabel(n) {
+    if (n === 6) return '5.1';
+    if (n === 8) return '7.1';
+    if (n === 2) return '2.0';
+    return n ? `${n}ch` : '';
+  }
+
+  function nowRow(k, v) {
+    return `<div class="now-row"><span class="now-k">${k}</span><span class="now-v">${v || '—'}</span></div>`;
+  }
+
+  // 一个会话一张卡：海报 + 剧名/集名 + 进度 + 客户端/媒体信息。
+  // detail 来自 /Items/{id}，用来补 MediaSources（/Sessions 不保证带）。
+  function nowPlayingCard(x, detail) {
+    const it = x.NowPlayingItem || {};
+    const isEp = it.Type === 'Episode';
+    const title = it.SeriesName || it.Name || '—';
+    let sub = '';
+    if (isEp) {
+      const se = (it.ParentIndexNumber != null ? `S${it.ParentIndexNumber}` : '') +
+        (it.IndexNumber != null ? `E${it.IndexNumber}` : '');
+      sub = [se, it.Name].filter(Boolean).join(' - ');
+    } else {
+      sub = [it.ProductionYear, it.OfficialRating].filter(Boolean).join(' · ');
+    }
+
+    const tags = it.ImageTags || {};
+    let posterId = it.Id;
+    let posterTag = tags.Primary || (detail && detail.ImageTags && detail.ImageTags.Primary) || '';
+    // 单集没有自己的图时退回剧集海报，避免卡片空一块。
+    if (!posterTag && it.SeriesPrimaryImageTag) {
+      posterId = it.SeriesPrimaryImageItemId || it.SeriesId;
+      posterTag = it.SeriesPrimaryImageTag;
+    }
+    const poster = posterTag
+      ? `<img alt="" src="/Items/${encodeURIComponent(posterId)}/Images/Primary?tag=${encodeURIComponent(posterTag)}&maxWidth=240">`
+      : `<span class="now-poster-empty">${esc((title || '?').slice(0, 1))}</span>`;
+
+    const src = (detail && detail.MediaSources && detail.MediaSources[0]) || null;
+    const streams = (src && src.MediaStreams) || [];
+    let video = null;
+    let audio = null;
+    for (const s of streams) {
+      if (s.Type === 'Video' && !video) video = s;
+      if (s.Type === 'Audio' && (!audio || (s.IsDefault && !audio.IsDefault))) audio = s;
+    }
+
+    const container = src && src.Container ? src.Container.toUpperCase() : '';
+    const mbps = src && src.Bitrate ? Math.round(src.Bitrate / 1e6) : 0;
+    const mediaBits = [container, mbps ? `(${mbps} mbps)` : ''].filter(Boolean).join(' ');
+    const mediaLine = (mediaBits ? mediaBits + ' → ' : '') + '直接播放';
+
+    let videoLine = '—';
+    if (video) {
+      const res = video.Height ? (video.Height >= 2000 ? '2160p' : `${video.Height}p`) : '';
+      videoLine = [res, (video.Codec || '').toUpperCase()].filter(Boolean).join(' ') || '—';
+      videoLine += ' → 直接播放';
+    }
+
+    let audioLine = '—';
+    if (audio) {
+      audioLine = audio.DisplayTitle ||
+        [audio.Language, (audio.Codec || '').toUpperCase(), channelLabel(audio.Channels)].filter(Boolean).join(' ');
+      audioLine = audioLine || '—';
+      if (audio.IsDefault) audioLine += ' (默认)';
+      audioLine += ' → 直接播放';
+    }
+
+    const client = [x.Client, x.ApplicationVersion].filter(Boolean).join(' ');
+    const clientLine = [client, x.DeviceName, x.RemoteEndPoint].filter(Boolean).join(' · ');
+    const activeAt = x.LastActivityDate && !isNaN(new Date(x.LastActivityDate).getTime())
+      ? new Date(x.LastActivityDate).toLocaleString('zh-CN', { hour12: false })
+      : '—';
+
+    const pos = (x.PlayState && x.PlayState.PositionTicks) || 0;
+    const total = it.RunTimeTicks || (detail && detail.RunTimeTicks) ||
+      (src && src.RunTimeTicks) || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((pos * 100) / total)) : 0;
+    const stop = `<button class="now-stop" data-action="stop-session" data-id="${esc(x.Id)}" data-name="${esc(title)}">停止</button>`;
+
+    return `<div class="now-card">
+      <div class="now-head">
+        <div class="now-poster">${poster}</div>
+        <div class="now-main">
+          <div class="now-top"><div class="now-title">${esc(title)}</div>${stop}</div>
+          <div class="now-sub muted">${esc(sub) || '&nbsp;'}</div>
+          <div class="now-time">${fmtClockTicks(pos)} / ${total ? fmtClockTicks(total) : '—'}</div>
+          <div class="now-bar"><i style="width:${pct}%"></i></div>
+        </div>
+      </div>
+      <div class="now-rows">
+        ${nowRow('客户端', esc(clientLine))}
+        ${nowRow('流媒体', esc(mediaLine))}
+        ${nowRow('视频', esc(videoLine))}
+        ${nowRow('音频', esc(audioLine))}
+        ${nowRow('用户', esc(`${x.UserName || '—'} · 最后活跃 ${activeAt}`))}
+      </div>
+    </div>`;
+  }
+
   // ---------- 概览 ----------
   async function renderOverview() {
     const [s, sessions, attention, taskAct] = await Promise.all([
@@ -907,6 +1019,9 @@
     if (ac.Duplicates) attentionSub += `<br>重复 ${ac.Duplicates}（不计入）`;
 
     const playing = (sessions || []).filter((x) => x.NowPlayingItem);
+    // /Sessions 只带基础 DTO；卡片要的 MediaSources（容器/码率/轨道）从详情补。
+    const playingDetails = await Promise.all(playing.map((x) =>
+      api(`/Items/${encodeURIComponent(x.NowPlayingItem.Id)}`).catch(() => null)));
 
     const rows = (st.Libraries || []).map((l) => `
       <tr>
@@ -916,23 +1031,8 @@
         <td>${l.Items}</td>
       </tr>`).join('') || `<tr><td colspan="4" class="muted">没有媒体库</td></tr>`;
 
-    const playingRows = playing.map((x) => {
-      const it = x.NowPlayingItem;
-      const pos = (x.PlayState && x.PlayState.PositionTicks) || 0;
-      const total = it.RunTimeTicks || 0;
-      const pct = total > 0 ? Math.min(100, Math.round((pos * 100) / total)) : 0;
-      return `<div class="play-row">
-        <div class="play-main">
-          <div class="play-title">${esc(it.Name)}</div>
-          <div class="muted play-sub">${esc(x.UserName || '—')} · ${esc(x.DeviceName || x.Client || '—')}</div>
-        </div>
-        <div class="play-progress">
-          <div class="play-bar"><i style="width:${pct}%"></i></div>
-          <div class="play-time muted">${fmtTicks(pos)}${total ? ' / ' + fmtTicks(total) : ''}</div>
-        </div>
-        <button data-action="stop-session" data-id="${esc(x.Id)}" data-name="${esc(it.Name)}">停止</button>
-      </div>`;
-    }).join('') || '<p class="muted" style="margin:0">当前没有正在播放的会话</p>';
+    const playingRows = playing.map((x, i) => nowPlayingCard(x, playingDetails[i])).join('') ||
+      '<p class="muted" style="margin:0">当前没有正在播放的会话</p>';
 
     const memMB = Math.round((s.MemAllocBytes || 0) / 1048576);
     const diskPct = s.DiskTotalBytes > 0

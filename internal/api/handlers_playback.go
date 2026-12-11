@@ -950,6 +950,7 @@ func (h *Handler) playbackSessionInfo(user *store.User, a authInfo, sessionID, d
 		Client:                a.Client,
 		DeviceName:            a.Device,
 		DeviceId:              deviceID,
+		ApplicationVersion:    a.Version,
 		LastActivityDate:      nowISO(),
 		PlayableMediaTypes:    []string{"Video", "Audio"},
 		LastPlaybackCheckIn:   nowISO(),
@@ -1075,6 +1076,8 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 			Client:                s.Client,
 			DeviceName:            s.DeviceName,
 			DeviceId:              s.DeviceID,
+			ApplicationVersion:    s.AppVersion,
+			RemoteEndPoint:        s.LastIP,
 			LastActivityDate:      s.UpdatedAt.UTC().Format(time.RFC3339Nano),
 			PlayableMediaTypes:    []string{"Video", "Audio"},
 			LastPlaybackCheckIn:   s.UpdatedAt.UTC().Format(time.RFC3339Nano),
@@ -1095,7 +1098,31 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 			if state, ok := statesByUser[s.UserID][s.ItemID]; ok {
 				ps = &state
 			}
-			info.NowPlayingItem = h.itemToDto(it, ps)
+			d := h.itemToDto(it, ps)
+			// 会话里的单集也要带剧名/季名，面板和客户端才能显示
+			// 「剧名 / S7:E3 单集名」，而不是只有一个「第 3 集」。
+			if d.Type == store.TypeEpisode {
+				ids := make([]string, 0, 2)
+				if it.SeriesID != "" {
+					ids = append(ids, it.SeriesID)
+				}
+				if it.SeasonID != "" {
+					ids = append(ids, it.SeasonID)
+				}
+				if byID, err := h.db.ItemsByIDs(ids); err == nil {
+					if series, ok := byID[it.SeriesID]; ok {
+						d.SeriesName = series.Name
+						if tag := imageTag(series.ImagePath); tag != "" {
+							d.SeriesPrimaryImageTag = tag
+							d.SeriesPrimaryImageItemId = series.ID
+						}
+					}
+					if season, ok := byID[it.SeasonID]; ok {
+						d.SeasonName = season.Name
+					}
+				}
+			}
+			info.NowPlayingItem = d
 		}
 		out = append(out, info)
 	}

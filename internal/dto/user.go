@@ -151,13 +151,16 @@ func DefaultPolicy(isAdmin bool) UserPolicy {
 }
 
 type SessionInfoDto struct {
-	Id                 string   `json:"Id"`
-	UserId             string   `json:"UserId"`
-	UserName           string   `json:"UserName"`
-	Client             string   `json:"Client"`
-	DeviceName         string   `json:"DeviceName"`
-	DeviceId           string   `json:"DeviceId"`
-	ApplicationVersion string   `json:"ApplicationVersion"`
+	Id                 string `json:"Id"`
+	UserId             string `json:"UserId"`
+	UserName           string `json:"UserName"`
+	Client             string `json:"Client"`
+	DeviceName         string `json:"DeviceName"`
+	DeviceId           string `json:"DeviceId"`
+	ApplicationVersion string `json:"ApplicationVersion"`
+	// RemoteEndPoint 是客户端最后登录 IP，面板「正在播放」卡片展示用；
+	// Jellyfin 的同名字段语义也是这个。
+	RemoteEndPoint     string   `json:"RemoteEndPoint,omitempty"`
 	IsActive           bool     `json:"IsActive"`
 	PlayableMediaTypes []string `json:"PlayableMediaTypes"`
 

@@ -16,10 +16,10 @@ func TestWebUsersRequiresAdmin(t *testing.T) {
 func TestWebUsersReportsDeviceCount(t *testing.T) {
 	f := newUserFixture(t)
 
-	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5"); err != nil {
+	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5", "1.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-tv", "AndroidTV", "客厅电视", ""); err != nil {
+	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-tv", "AndroidTV", "客厅电视", "", "1.0"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,7 +67,7 @@ func TestWebUsersReportsDeviceCount(t *testing.T) {
 // 踢下线要同时吊销 token，否则客户端还能继续用旧凭据。
 func TestKickDeviceRevokesToken(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5"); err != nil {
+	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5", "1.0"); err != nil {
 		t.Fatal(err)
 	}
 

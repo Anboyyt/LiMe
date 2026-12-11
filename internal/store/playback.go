@@ -48,6 +48,8 @@ type PlaybackSession struct {
 	DeviceID      string
 	DeviceName    string
 	Client        string
+	AppVersion    string
+	LastIP        string
 	ItemID        string
 	PositionTicks int64
 	IsPaused      bool
@@ -134,7 +136,8 @@ func (d *DB) PurgeStalePlaybackSessions(before time.Time) (int64, error) {
 func (d *DB) ListPlaybackSessions() ([]*PlaybackSession, error) {
 	rows, err := d.Query(`
 SELECT s.id, s.user_id, COALESCE(u.name, ''), s.device_id,
-       COALESCE(d.name, ''), COALESCE(d.client, ''),
+       COALESCE(d.name, ''), COALESCE(d.client, ''), COALESCE(d.app_version, ''),
+       COALESCE(d.last_ip, ''),
        s.item_id, s.position_ticks, s.is_paused, s.started_at, s.updated_at
 FROM playback_sessions s
 LEFT JOIN users u ON u.id = s.user_id
@@ -157,6 +160,7 @@ LIMIT 50`, time.Now().Add(-PlaybackSessionTTL).Unix())
 		)
 		if err := rows.Scan(
 			&s.ID, &s.UserID, &s.UserName, &s.DeviceID, &s.DeviceName, &s.Client,
+			&s.AppVersion, &s.LastIP,
 			&s.ItemID, &s.PositionTicks,
 			&pause, &start, &upd,
 		); err != nil {
