@@ -145,6 +145,18 @@ func (s *Scanner) setLastError(msg string) {
 	s.mu.Unlock()
 }
 
+// durationMs 把耗时换成毫秒；不足 1ms 的短扫描记为 1ms，
+// 避免面板把刚结束的扫描显示成 0ms。
+func durationMs(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	if ms := int64(d / time.Millisecond); ms > 0 {
+		return ms
+	}
+	return 1
+}
+
 func (s *Scanner) Status() Status {
 	s.mu.Lock()
 	running := s.running
@@ -156,7 +168,7 @@ func (s *Scanner) Status() Status {
 		LastFinished:   s.lastFinished,
 		LastCount:      s.lastCount,
 		LastSkipped:    s.lastSkipped,
-		LastDurationMs: int64(s.lastDuration / time.Millisecond),
+		LastDurationMs: durationMs(s.lastDuration),
 		LastError:      s.lastError,
 		Library:        s.curLibrary,
 		Mode:           s.scanMode,
@@ -252,7 +264,7 @@ func (s *Scanner) saveScanStatus() {
 		LastFinished:   s.lastFinished,
 		LastCount:      s.lastCount,
 		LastSkipped:    s.lastSkipped,
-		LastDurationMs: int64(s.lastDuration / time.Millisecond),
+		LastDurationMs: durationMs(s.lastDuration),
 		LastError:      s.lastError,
 	}
 	s.mu.Unlock()
