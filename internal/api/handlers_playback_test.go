@@ -126,3 +126,32 @@ func TestProgressIgnoresSeriesItems(t *testing.T) {
 		t.Fatalf("series should not get a playstate: %+v", states)
 	}
 }
+
+// Flow（jellyfin-sdk-kotlin）会把 32 位 ID 当 UUID 解析后带横线发回来。
+// 进度上报体里的 ItemId 必须同样还原，否则会被当作未知条目丢弃。
+func TestProgressAcceptsDashedUUIDItemID(t *testing.T) {
+	f := newUserFixture(t)
+	const raw = "46d4ecc38e17db7364cd65f858dba61a"
+	const dashed = "46d4ecc3-8e17-db73-64cd65f858dba61a"
+	it := playbackItem(t, f, raw)
+	session := "sess-flow"
+
+	f.do(http.MethodPost, "/Sessions/Playing", map[string]any{
+		"ItemId": dashed, "PlaySessionId": session, "PositionTicks": 0,
+	}, f.bobTok)
+	f.do(http.MethodPost, "/Sessions/Playing/Progress", map[string]any{
+		"ItemId": dashed, "PlaySessionId": session, "PositionTicks": 600 * 10_000_000,
+	}, f.bobTok)
+
+	states, err := f.env.db.Playstates(f.bob.ID, []string{it.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, ok := states[it.ID]
+	if !ok {
+		t.Fatalf("dashed item id should be normalized, got no playstate")
+	}
+	if ps.PositionTicks != 600*10_000_000 {
+		t.Fatalf("position = %d, want %d", ps.PositionTicks, 600*10_000_000)
+	}
+}

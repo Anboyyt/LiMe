@@ -91,9 +91,10 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		MediaSourceId string `json:"MediaSourceId"`
 	}
 	_ = decodeOptionalJSON(r, &req)
-	wantSource := req.MediaSourceId
+	// 请求体里的 MediaSourceId 同样可能来自 Flow 的 UUID 形式。
+	wantSource := undashID(req.MediaSourceId)
 	if wantSource == "" {
-		wantSource = queryAny(r, "MediaSourceId", "mediaSourceId")
+		wantSource = undashID(queryAny(r, "MediaSourceId", "mediaSourceId"))
 	}
 
 	// 缓存 key 必须带用户和请求入口：响应里有当前用户的续播位置、
@@ -296,9 +297,9 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Emby 风格的 /Videos/{id}/{mediaSourceId}/stream 把源 ID 放在路径里。
-	sourceID := queryAny(r, "MediaSourceId", "mediaSourceId", "MediaSourceID")
+	sourceID := undashID(queryAny(r, "MediaSourceId", "mediaSourceId", "MediaSourceID"))
 	if sourceID == "" {
-		sourceID = r.PathValue("mediaSourceId")
+		sourceID = undashID(r.PathValue("mediaSourceId"))
 	}
 	src := pickMediaSource(sources, sourceID)
 	if src == nil {
@@ -783,7 +784,11 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		return
 	}
 
-	itemID := body.ItemId
+	// Flow（jellyfin-sdk-kotlin）会把服务端返回的 32 位 ID 当 UUID 解析，
+	// 再以带横线形式放进请求体（8-4-4-16，见 undashID）。路径和 query 已经
+	// 由中间件还原，body 只能在这里处理，否则进度会被当成未知条目丢掉。
+	itemID := undashID(body.ItemId)
+	body.MediaSourceId = undashID(body.MediaSourceId)
 	if itemID == "" {
 		writeError(w, http.StatusBadRequest, "missing ItemId")
 		return
