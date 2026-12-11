@@ -29,6 +29,20 @@ import (
 // batchSize 是一批写入的条目数。46 万个 STRM 必须合并事务，否则会慢到不可用。
 const batchSize = 500
 
+// batchMaxAge 限制一个写事务最多占用 SQLite 写锁多久。
+// 慢库（网络盘/NFO 多）上 500 条可能要几十秒，期间播放进度、入库通知、
+// 探测结果全部等锁超时（SQLITE_BUSY）。按时间兜底提交，把写锁窗口压到秒级。
+const batchMaxAge = 2 * time.Second
+
+// shouldCommitBatch 同时按条数和时间判断：慢库上 500 条可能占锁几十秒，
+// 必须在写锁窗口超时前提交，给播放进度/入库通知/探测写库让路。
+func shouldCommitBatch(pending int, started time.Time) bool {
+	if pending >= batchSize {
+		return true
+	}
+	return !started.IsZero() && time.Since(started) >= batchMaxAge
+}
+
 // localVideoExts 是本地视频文件扩展名。LiMe 的主体是 STRM，但 AV 库这类
 // 本地视频（mdc 整理的 mp4）也需要入库：扫描时和 .strm 同等对待，
 // 播放由 /Videos/{id}/stream 直接读文件（不转码）。
@@ -947,6 +961,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	pending := 0
 
 	var batch *store.Batch
+	var batchStarted time.Time
 	var changedIDs []string
 
 	// commit 提交后必须把 batch 置空，否则会一直占着唯一连接。
@@ -966,6 +981,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			_ = batch.Rollback()
 		}
 		batch = nil
+		batchStarted = time.Time{}
 		pending = 0
 		if dur := time.Since(commitStart); dur > 2*time.Second {
 			s.log.Warn("scan commit slow", "event", "scan.commit_slow",
@@ -990,6 +1006,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				s.log.Error("begin batch, fallback to per-row", "err", err)
 			} else {
 				batch = nb
+				batchStarted = time.Now()
 			}
 		}
 
@@ -1020,7 +1037,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 
 		if batch != nil {
 			pending++
-			if pending >= batchSize {
+			if shouldCommitBatch(pending, batchStarted) {
 				commit()
 			}
 		}
