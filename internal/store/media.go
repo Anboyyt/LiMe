@@ -179,12 +179,14 @@ func (d *DB) ReplaceMediaStreams(sourceID string, streams []MediaStream) error {
 
 // SetProbeResult 记录探测状态和真实时长。
 func (d *DB) SetProbeResult(sourceID, status string, durationTicks int64) error {
-	_, err := d.Exec(`
+	return retryBusy(func() error {
+		_, err := d.Exec(`
 UPDATE media_sources SET probe_status = ?,
   duration_ticks = CASE WHEN ? > 0 THEN ? ELSE duration_ticks END,
   updated_at = ?
 WHERE id = ?`, status, durationTicks, durationTicks, time.Now().Unix(), sourceID)
-	return err
+		return err
+	})
 }
 
 // FillItemRuntimeFromSources 用已探测到的片源时长回填条目时长。
@@ -212,6 +214,12 @@ WHERE id = ? AND run_time_ticks = 0
 // SaveProbeSuccess 把一次成功探测的轨道、状态和条目时长放在同一个事务里写。
 // 8 个探测 worker 并发时，分开提交会频繁争 SQLite 写锁。
 func (d *DB) SaveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
+	return retryBusy(func() error {
+		return d.saveProbeSuccess(sourceID, itemID, streams, durationTicks)
+	})
+}
+
+func (d *DB) saveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err

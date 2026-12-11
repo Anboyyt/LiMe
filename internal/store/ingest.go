@@ -73,11 +73,15 @@ func (d *DB) MarkIngestNotified(ids []string, at time.Time) error {
 		for _, id := range part {
 			args = append(args, id)
 		}
-		if _, err := d.Exec(
-			`UPDATE media_sources SET notified_at = ? WHERE id IN (`+
-				placeholders(len(part))+`)`,
-			args...,
-		); err != nil {
+		err := retryBusy(func() error {
+			_, err := d.Exec(
+				`UPDATE media_sources SET notified_at = ? WHERE id IN (`+
+					placeholders(len(part))+`)`,
+				args...,
+			)
+			return err
+		})
+		if err != nil {
 			return err
 		}
 	}

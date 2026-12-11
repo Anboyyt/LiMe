@@ -16,6 +16,9 @@ import (
 var (
 	secretValue = regexp.MustCompile(`(?i)(api[_-]?key|token|password|passwd|secret|authorization)=?[^\s&,;]+`)
 	bearerValue = regexp.MustCompile(`(?i)bearer\s+\S+`)
+	// 播放地址里的临时凭证（PanSave/115 的 pickcode、sha1 等）。
+	// 诊断包会带日志外发，这些值不能留。
+	urlSecretValue = regexp.MustCompile(`(?i)(pickcode|sha1|sign|signature|auth_key|expires)=[^&\s"']+`)
 )
 
 func sensitiveKey(key string) bool {
@@ -190,6 +193,7 @@ func addAttr(dst map[string]string, a slog.Attr) {
 	val := fmt.Sprint(a.Value.Any())
 	if strings.Contains(val, "=") {
 		val = secretValue.ReplaceAllString(val, "$1=***")
+		val = urlSecretValue.ReplaceAllString(val, "$1=***")
 	}
 	val = bearerValue.ReplaceAllString(val, "Bearer ***")
 	if len(val) > 4096 {

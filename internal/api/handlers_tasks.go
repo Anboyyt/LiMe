@@ -290,6 +290,13 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		if backlog > 0 {
 			parts = append(parts, fmt.Sprintf("待探测 %d", backlog))
 		}
+		if qs.Failed > 0 {
+			txt := fmt.Sprintf("累计失败 %d", qs.Failed)
+			if qs.FailedKinds != "" {
+				txt += "（" + qs.FailedKinds + "）"
+			}
+			parts = append(parts, txt)
+		}
 		state := "idle"
 		switch {
 		case qs.Paused:

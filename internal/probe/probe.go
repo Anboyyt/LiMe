@@ -79,6 +79,9 @@ type Prober struct {
 	fpMu          sync.Mutex
 	fpSeasonLast  map[string]time.Time
 	fpSeasonFocus map[string]map[string]bool
+
+	// fails 按类别聚合探测失败，日志限流并给面板提供失败计数。
+	fails *probeFailTracker
 }
 
 // probeJob 让探测和片段回填共用同一个 worker 池。
@@ -109,6 +112,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		fpSeasonFocus:  make(map[string]map[string]bool),
 		segConcurrency: cfg.SegmentConcurrency,
 		segPreferLow:   cfg.SegmentPreferLowBitrate,
+		fails:          newProbeFailTracker(),
 	}
 	p.segmentsOn.Store(cfg.SegmentExtract)
 	p.SetConcurrency(cfg.BackgroundConcurrency, cfg.PlaybackReserve)
@@ -213,6 +217,9 @@ type QueueStats struct {
 	Workers  int  `json:"Workers"`
 	LowLimit int  `json:"LowLimit"`
 	Playback bool `json:"Playback"`
+	// Failed/FailedKinds 是进程启动以来的探测失败累计，按类别聚合。
+	Failed      int64  `json:"Failed,omitempty"`
+	FailedKinds string `json:"FailedKinds,omitempty"`
 }
 
 // QueueStats 返回队列快照。Pending 是还没被 worker 取走的任务，
@@ -230,6 +237,10 @@ func (p *Prober) QueueStats() QueueStats {
 	p.mu.Lock()
 	st.Inflight = len(p.inflight)
 	p.mu.Unlock()
+	if p.fails != nil {
+		st.Failed = p.fails.total()
+		st.FailedKinds = p.fails.summary(3)
+	}
 	return st
 }
 
@@ -1310,21 +1321,21 @@ func (p *Prober) probeOne(id string, critical bool) {
 	res, err := p.run(src.URL, critical)
 	if err != nil {
 		_ = p.db.SetProbeResult(id, "failed", 0)
-		p.log.Warn("probe failed", "item", src.ItemID, "err", err)
+		p.noteProbeFailure(classifyProbeFailure(err), src.ItemID, err.Error())
 		return
 	}
 
 	streams := convert(res)
 	if len(streams) == 0 {
 		_ = p.db.SetProbeResult(id, "failed", 0)
-		p.log.Warn("probe returned no streams", "item", src.ItemID)
+		p.noteProbeFailure(failNoStreams, src.ItemID, "ffprobe returned no streams")
 		return
 	}
 	ticks := secondsToTicks(parseFloat(res.Format.Duration))
 	// 轨道、探测状态和条目时长一次事务写入，减少并发探测时的写锁竞争。
 	if err := p.db.SaveProbeSuccess(id, src.ItemID, streams, ticks); err != nil {
 		_ = p.db.SetProbeResult(id, "failed", 0)
-		p.log.Warn("save probe result failed", "item", src.ItemID, "err", err)
+		p.noteProbeFailure(classifyProbeFailure(err), src.ItemID, err.Error())
 		return
 	}
 	// 章节和轨道是同一次 ffprobe 拿回来的：顺手把片头片尾落库，零额外流量。
@@ -1389,7 +1400,7 @@ func (p *Prober) runChapters(rawURL string) (*ffprobeResult, error) {
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-			return nil, fmt.Errorf("ffprobe: %s", firstLine(string(exitErr.Stderr)))
+			return nil, fmt.Errorf("ffprobe: %s", ffprobeErrText(string(exitErr.Stderr)))
 		}
 		return nil, err
 	}
@@ -1602,7 +1613,7 @@ func (p *Prober) run(rawURL string, critical bool) (*ffprobeResult, error) {
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-			return nil, fmt.Errorf("ffprobe: %s", firstLine(string(exitErr.Stderr)))
+			return nil, fmt.Errorf("ffprobe: %s", ffprobeErrText(string(exitErr.Stderr)))
 		}
 		return nil, err
 	}

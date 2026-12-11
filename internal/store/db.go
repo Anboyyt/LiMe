@@ -44,7 +44,11 @@ func Open(path string, opts ...OpenOptions) (*DB, error) {
 	}
 	p := filepath.ToSlash(path)
 	dsn := fmt.Sprintf(
-		"file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(15000)&_pragma=foreign_keys(1)"+
+		// _txlock=immediate：探测、扫描、入库通知会并发写库。默认 deferred
+		// 事务在「先读后写」时会尝试把读锁升级成写锁，两个连接同时升级会
+		// 直接返回 SQLITE_BUSY（busy_timeout 对锁升级死锁不生效）。
+		// 统一在 BEGIN 时拿写锁，由 busy_timeout 排队，避免中途失败。
+		"file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(15000)&_pragma=foreign_keys(1)"+
 			"&_pragma=synchronous(NORMAL)&_pragma=cache_size(-%d)&_pragma=temp_store(memory)"+
 			"&_pragma=mmap_size(%d)&_pragma=journal_size_limit(67108864)&_pragma=wal_autocheckpoint(2000)",
 		p, cacheMB*1024, mmapMB<<20,
