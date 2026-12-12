@@ -248,6 +248,8 @@ input:focus {
   color: var(--accent-ink);
 }
 .btn.ghost { background: transparent; border-color: var(--line-strong); }
+.btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line-strong)); }
+.btn.danger:hover { color: var(--danger); border-color: var(--danger); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn svg { flex: 0 0 auto; }
 

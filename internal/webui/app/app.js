@@ -1389,6 +1389,7 @@
               <button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
               <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>
               ${canIdentify ? '<button class="btn" id="identifyBtn">手动识别</button>' : ''}
+              ${isAdmin ? '<button class="btn danger" id="deleteBtn">从库中移除</button>' : ''}
               ${parents.join('')}
             </div>
           </div>
@@ -1424,6 +1425,7 @@
     $('#playedBtn').onclick = () => togglePlayed(it, ud);
     $('#favBtn').onclick = () => toggleFavorite(it, ud);
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);
+    if (isAdmin) $('#deleteBtn').onclick = () => deleteEntry(it);
     $('#backBtn').onclick = () => history.back();
 
     // 桌面端让详情大图垫到顶栏下面：首屏顶栏透明，滚过 40px 变回玻璃。
@@ -1750,6 +1752,20 @@
     await api(`/Users/${state.user.Id}/FavoriteItems/${id}`, { method: on ? 'DELETE' : 'POST' });
     toast(on ? '已取消收藏' : '已收藏');
     await route();
+  }
+
+  async function deleteEntry(it) {
+    const type = it.Type || '';
+    const scope = type === 'Series'
+      ? '整部剧的所有季和单集'
+      : type === 'Season'
+        ? '整季的所有单集'
+        : '该条目';
+    if (!confirm(`确定从 LiMe 删除「${it.Name}」？\n将删除${scope}。\n\n只删除 LiMe 条目，不会删除 STRM/网盘文件；下次扫描会重新识别入库。`)) return;
+    await api('/web/api/items/' + encodeURIComponent(it.Id), { method: 'DELETE' });
+    toast('已从 LiMe 删除');
+    if (history.length > 1) history.back();
+    else location.hash = '#/';
   }
 
   async function copyText(text) {
