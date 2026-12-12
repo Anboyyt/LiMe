@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lime/internal/dto"
@@ -1118,8 +1119,11 @@ func isPictureStream(st *store.MediaStream) bool {
 	return strings.HasPrefix(strings.ToLower(st.PixelFormat), "yuvj")
 }
 
-// sourceDisplayName 生成多版本片源的展示名：DV/HDR/SDR · 分辨率 · 码率。
+// sourceDisplayName 生成多版本片源的展示名：
+// DV/HDR/SDR · 分辨率 · 帧率 · 大小 · 码率 · 平台 · 发布组。
+// 平台/发布组放在最后，保持和常见命名习惯一致；识别不到就省略。
 func sourceDisplayName(s *store.MediaSource, streams []*store.MediaStream, bitrate int64) string {
+	platform, group := sourceFileLabels(s.FileName)
 	var video *store.MediaStream
 	for _, st := range streams {
 		if st.Type == "Video" && !isPictureStream(st) {
@@ -1128,7 +1132,7 @@ func sourceDisplayName(s *store.MediaSource, streams []*store.MediaStream, bitra
 		}
 	}
 	if video != nil {
-		parts := make([]string, 0, 6)
+		parts := make([]string, 0, 8)
 		// 同一部片被切成分盘时，两个片源的分辨率/码率可能完全一样，
 		// 必须把 CD 序号放在最前面才分得清。
 		if part := strm.PartOf(s.FileName); part > 0 {
@@ -1150,7 +1154,7 @@ func sourceDisplayName(s *store.MediaSource, streams []*store.MediaStream, bitra
 			parts = append(parts, fmt.Sprintf("%.1f Mbps", float64(bitrate)/1e6))
 		}
 		if len(parts) > 0 {
-			return strings.Join(parts, " · ")
+			return appendSourceLabels(strings.Join(parts, " · "), platform, group)
 		}
 	}
 
@@ -1161,7 +1165,53 @@ func sourceDisplayName(s *store.MediaSource, streams []*store.MediaStream, bitra
 	if name == "" {
 		name = "Default"
 	}
+	return appendSourceLabels(name, platform, group)
+}
+
+// appendSourceLabels 把平台/发布组追加到展示名末尾。
+// 平台和发布组相同（或发布组只是技术词）时只保留一个，避免重复。
+func appendSourceLabels(name, platform, group string) string {
+	if platform != "" {
+		name += " · " + platform
+	}
+	if group != "" && !strings.EqualFold(group, platform) {
+		name += " · " + group
+	}
 	return name
+}
+
+type sourceLabelInfo struct {
+	platform string
+	group    string
+}
+
+var sourceLabelCache = struct {
+	sync.RWMutex
+	m map[string]sourceLabelInfo
+}{m: make(map[string]sourceLabelInfo)}
+
+// sourceFileLabels 从云盘文件名里取平台/发布组。
+// 版本列表可能一页几百个片源，按文件名缓存，避免重复跑正则。
+func sourceFileLabels(fileName string) (string, string) {
+	if fileName == "" {
+		return "", ""
+	}
+	sourceLabelCache.RLock()
+	if v, ok := sourceLabelCache.m[fileName]; ok {
+		sourceLabelCache.RUnlock()
+		return v.platform, v.group
+	}
+	sourceLabelCache.RUnlock()
+
+	m := strm.Parse(fileName)
+	info := sourceLabelInfo{platform: m.Platform, group: m.ReleaseGroup}
+	sourceLabelCache.Lock()
+	if len(sourceLabelCache.m) >= 50000 {
+		sourceLabelCache.m = make(map[string]sourceLabelInfo)
+	}
+	sourceLabelCache.m[fileName] = info
+	sourceLabelCache.Unlock()
+	return info.platform, info.group
 }
 
 // 外挂字幕的流序号从固定基址开始：容器轨道数是 ffprobe 探测完才确定的，

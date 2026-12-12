@@ -1541,6 +1541,9 @@ func mergeMeta(a, b strm.Metadata) strm.Metadata {
 	if a.Source == "" {
 		a.Source = b.Source
 	}
+	if a.Platform == "" {
+		a.Platform = b.Platform
+	}
 	if a.ReleaseGroup == "" {
 		a.ReleaseGroup = b.ReleaseGroup
 	}
