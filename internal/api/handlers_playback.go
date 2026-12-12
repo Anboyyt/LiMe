@@ -97,6 +97,9 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		wantSource = undashID(queryAny(r, "MediaSourceId", "mediaSourceId"))
 	}
 
+	// 片源优先规则也进缓存 key：用户改了顺序后不能继续拿 30 秒内的旧排序。
+	pref := h.sourcePreferenceFor(user.ID)
+
 	// 缓存 key 必须带用户和请求入口：响应里有当前用户的续播位置、
 	// 按 Host 生成的绝对地址，开启流鉴权时还会带 api_key。只有设备 + 条目
 	// 会让不同用户互相串进度的同时暴露 token；局域网/公网切换时也会拿到
@@ -104,7 +107,8 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// 开启流鉴权时直接不缓存，避免把 token 存进进程内存的缓存表。
 	cacheable := !h.streamAuth.Load()
 	cacheKey := user.ID + "|" + h.requestDeviceID(r) + "|" + itemID + "|" + wantSource + "|" +
-		h.streamBase(r) + "|" + strconv.FormatBool(h.mediaPathStrm(r)) + "|" + r.UserAgent()
+		h.streamBase(r) + "|" + strconv.FormatBool(h.mediaPathStrm(r)) + "|" + r.UserAgent() + "|" +
+		pref.Signature()
 	// 缓存命中放在探测之前：命中说明 30 秒内刚生成过完整响应，没必要
 	// 再为这次请求等一轮 ffprobe。
 	if cacheable {
@@ -129,6 +133,10 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			sources = fresh
 		}
 	}
+
+	// 探测可能刚补上真实的 HDR/DV/分辨率，排序放在探测之后，
+	// 保证文件名没写清楚的片源也能按用户规则排对。
+	sources = h.orderSources(user.ID, sources, nil)
 
 	// 播放会话 ID 要同时出现在 PlaybackInfo 响应和 stream 地址里。
 	// Jellyfin 客户端和反代（PanSave）靠它区分「不同设备/不同播放」。

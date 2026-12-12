@@ -2386,10 +2386,155 @@
     }).join('');
   }
 
+  // ---------- 片源优先 ----------
+  const SOURCE_RANGE_LABELS = {
+    dv: 'DV',
+    'hdr10+': 'HDR10+',
+    hdr10: 'HDR10',
+    hlg: 'HLG',
+    hdr: 'HDR',
+    sdr: 'SDR',
+  };
+  const SOURCE_RANGE_DEFAULT = ['dv', 'hdr10+', 'hdr10', 'hlg', 'hdr', 'sdr'];
+  const SOURCE_PRESETS = {
+    quality: { order: ['dv', 'hdr10+', 'hdr10', 'hlg', 'hdr', 'sdr'], resolution: 'first' },
+    sdr: { order: ['sdr', 'dv', 'hdr10+', 'hdr10', 'hlg', 'hdr'], resolution: 'range' },
+    hdr: { order: ['hdr10+', 'hdr10', 'hlg', 'hdr', 'dv', 'sdr'], resolution: 'range' },
+    dv: { order: ['dv', 'hdr10+', 'hdr10', 'hlg', 'hdr', 'sdr'], resolution: 'range' },
+  };
+
+  function normalizeSourceOrder(order) {
+    const out = [];
+    const seen = {};
+    (order || []).forEach((raw) => {
+      const key = String(raw || '').toLowerCase();
+      if (!SOURCE_RANGE_LABELS[key] || seen[key]) return;
+      seen[key] = 1;
+      out.push(key);
+    });
+    SOURCE_RANGE_DEFAULT.forEach((key) => {
+      if (!seen[key]) out.push(key);
+    });
+    return out;
+  }
+
+  function sourceOrderRowsHTML(order) {
+    return normalizeSourceOrder(order).map((tier, i, list) => `
+      <div class="pref-row" data-pref-tier="${esc(tier)}">
+        <span class="pref-name">${esc(SOURCE_RANGE_LABELS[tier] || tier)}</span>
+        <button type="button" data-pref-move="up" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" data-pref-move="down" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
+      </div>`).join('');
+  }
+
+  function sourcePrefEditorHTML(prefix, pref, opts) {
+    const p = pref || {};
+    const order = normalizeSourceOrder(p.RangeOrder);
+    const resolution = p.Resolution === 'range' ? 'range' : 'first';
+    const maxHeight = Number(p.MaxHeight) || 0;
+    const maxOptions = [[0, '不限'], [2160, '2160p'], [1080, '1080p'], [720, '720p']];
+    return `
+      <div class="source-pref" data-prefix="${esc(prefix)}">
+        <div class="row" style="margin-bottom:8px">
+          <span class="muted" style="margin-right:4px">动态范围顺序（上优先）</span>
+          <button type="button" data-pref-preset="quality">画质优先</button>
+          <button type="button" data-pref-preset="dv">DV 优先</button>
+          <button type="button" data-pref-preset="hdr">HDR 优先</button>
+          <button type="button" data-pref-preset="sdr">SDR 优先</button>
+        </div>
+        <div class="pref-order" id="${esc(prefix)}Order">${sourceOrderRowsHTML(order)}</div>
+        <div class="row" style="margin-top:10px">
+          <label class="check-field">
+            <span>分辨率与动态范围</span>
+            <select id="${esc(prefix)}Resolution" style="max-width:180px">
+              <option value="first" ${resolution === 'first' ? 'selected' : ''}>先比分辨率</option>
+              <option value="range" ${resolution === 'range' ? 'selected' : ''}>先比动态范围</option>
+            </select>
+          </label>
+          <label class="check-field">
+            <span>最高分辨率</span>
+            <select id="${esc(prefix)}MaxHeight" style="max-width:130px">
+              ${maxOptions.map(([v, label]) =>
+                `<option value="${v}" ${maxHeight === v ? 'selected' : ''}>${label}</option>`).join('')}
+            </select>
+          </label>
+        </div>
+        <p class="muted" style="margin:8px 0 0">最高分辨率只把超过上限的片源降权，不会隐藏；没有符合上限的版本时仍会回退到可用片源。</p>
+      </div>`;
+  }
+
+  function sourceOrderLabel(pref) {
+    const p = pref || {};
+    const order = normalizeSourceOrder(p.RangeOrder).map((tier) => SOURCE_RANGE_LABELS[tier] || tier).join(' > ');
+    const mode = p.Resolution === 'range' ? '动态范围优先' : '分辨率优先';
+    return order + ' · ' + mode + (Number(p.MaxHeight) ? ` · 最高 ${Number(p.MaxHeight)}p` : '');
+  }
+
+  function readSourcePref(prefix) {
+    const root = document.querySelector('.source-pref[data-prefix="' + prefix + '"]');
+    if (!root) return null;
+    const order = Array.prototype.map.call(root.querySelectorAll('[data-pref-tier]'), (el) => el.getAttribute('data-pref-tier'));
+    const res = (document.getElementById(prefix + 'Resolution') || {}).value;
+    const mh = parseInt((document.getElementById(prefix + 'MaxHeight') || {}).value || '0', 10);
+    return {
+      RangeOrder: normalizeSourceOrder(order),
+      Resolution: res === 'range' ? 'range' : 'first',
+      MaxHeight: isFinite(mh) ? mh : 0,
+    };
+  }
+
+  function refreshPrefMoveButtons(box) {
+    if (!box) return;
+    const rows = box.querySelectorAll('.pref-row');
+    Array.prototype.forEach.call(rows, (row, i) => {
+      const up = row.querySelector('[data-pref-move="up"]');
+      const down = row.querySelector('[data-pref-move="down"]');
+      if (up) up.disabled = i === 0;
+      if (down) down.disabled = i === rows.length - 1;
+    });
+  }
+
+  function moveSourceTier(btn, dir) {
+    const box = btn.closest('.pref-order');
+    const row = btn.closest('.pref-row');
+    if (!box || !row) return;
+    if (dir === 'up' && row.previousElementSibling) {
+      box.insertBefore(row, row.previousElementSibling);
+    } else if (dir === 'down' && row.nextElementSibling) {
+      box.insertBefore(row.nextElementSibling, row);
+    }
+    refreshPrefMoveButtons(box);
+  }
+
+  function applySourcePreset(root, name) {
+    const preset = SOURCE_PRESETS[name];
+    if (!root || !preset) return;
+    const prefix = root.getAttribute('data-prefix');
+    const box = document.getElementById(prefix + 'Order');
+    if (box) box.innerHTML = sourceOrderRowsHTML(preset.order);
+    const res = document.getElementById(prefix + 'Resolution');
+    if (res) res.value = preset.resolution;
+  }
+
+  async function saveSourcePreference(scope, userId) {
+    const prefix = scope === 'global' ? 'gp' : 'up';
+    let pref = readSourcePref(prefix);
+    if (scope === 'user') {
+      const inherit = document.getElementById('upInherit');
+      if (inherit && inherit.checked) pref = null;
+    }
+    if (!pref && scope === 'global') throw new Error('没有找到片源顺序设置');
+    const body = { Scope: scope, Preference: pref };
+    if (scope === 'user') body.UserId = userId;
+    await api('/web/api/source-preference', { method: 'PUT', body: JSON.stringify(body) });
+    toast(scope === 'global' ? '片源优先已保存' : '播放偏好已保存');
+    if (scope === 'user' && userDetail) await paintUserTab('playback');
+  }
+
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, sourcePref] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -2401,6 +2546,7 @@
       api('/web/api/tasks/history?limit=10'),
       ensureStats(),
       api('/web/api/segments/libraries').catch(() => null),
+      api('/web/api/source-preference').catch(() => null),
     ]);
     const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
     // 版本检查要请求 GitHub，首次打开会额外等一会；先渲染「检查中…」，
@@ -2600,6 +2746,14 @@
           <button class="primary" data-action="save-settings">保存起播</button>
         </div>
         <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
+      </div>
+      <div class="panel" data-sys="playback"><h3>片源优先</h3>
+        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。用户可以在「用户 → 播放」里单独覆盖；这里是没有单独配置时的全局默认。</p>
+        ${sourcePrefEditorHTML('gp', sourcePref && (sourcePref.Global || sourcePref.Default))}
+        <div class="row" style="margin-top:10px">
+          <button class="primary" data-action="save-source-pref-global">保存片源优先</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">只影响客户端自动选第一个版本；手动选版本的客户端仍以用户选择为准。服务端不做转码。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>并发与播放保护</h3>
         <div class="kv">
@@ -3881,6 +4035,13 @@
       case 'save-user-policy':
         await saveUserPolicy();
         break;
+      case 'save-source-pref-global':
+        await saveSourcePreference('global', '');
+        break;
+      case 'save-source-pref-user':
+        if (!userDetail) throw new Error('用户信息已过期，请重新打开');
+        await saveSourcePreference('user', userDetail.id);
+        break;
       case 'save-user-libs':
         await saveUserLibraries();
         break;
@@ -4176,7 +4337,11 @@
 
     body.innerHTML = '<p class="muted">加载中…</p>';
     try {
-      if (tab === 'libraries') {
+      if (tab === 'playback') {
+        const data = await api(`/web/api/source-preference?userId=${encodeURIComponent(id)}`);
+        if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
+        body.innerHTML = userPlaybackTabHTML(u, data);
+      } else if (tab === 'libraries') {
         const data = await api(`/web/api/users/${encodeURIComponent(id)}/libraries`);
         if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
         body.innerHTML = userLibrariesTabHTML(data);
@@ -4314,6 +4479,25 @@
     toast('权限已保存');
     closeUserDetail();
     await route();
+  }
+
+  function userPlaybackTabHTML(u, data) {
+    const inherit = !data.User;
+    const pref = data.User || data.Global || data.Default;
+    const globalLabel = data.Global ? sourceOrderLabel(data.Global) : '默认（画质优先）';
+    return `
+      <p class="muted" style="margin:0 0 10px">只影响这个账号自动选版本；设备能不能播（例如投影仪只支持 SDR/1080p）仍由片源本身和客户端决定。</p>
+      <label class="check-field">
+        <input type="checkbox" id="upInherit" ${inherit ? 'checked' : ''}>
+        <span>继承全局默认：${esc(globalLabel)}</span>
+      </label>
+      <div id="upEditor" style="margin-top:12px;${inherit ? 'opacity:.45' : ''}">
+        ${sourcePrefEditorHTML('up', pref)}
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="primary" data-action="save-source-pref-user">保存播放偏好</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">保存后，这个账号在支持自动选集/选版本的客户端里会优先拿排在前面的片源；手动切换版本不受影响。</p>`;
   }
 
   function userLibrariesTabHTML(data) {
@@ -4525,6 +4709,18 @@
       applyTemplate(tpl.dataset.template);
       return;
     }
+    const prefMove = e.target.closest('[data-pref-move]');
+    if (prefMove) {
+      e.preventDefault();
+      moveSourceTier(prefMove, prefMove.getAttribute('data-pref-move'));
+      return;
+    }
+    const prefPreset = e.target.closest('[data-pref-preset]');
+    if (prefPreset) {
+      e.preventDefault();
+      applySourcePreset(prefPreset.closest('.source-pref'), prefPreset.getAttribute('data-pref-preset'));
+      return;
+    }
     const el = e.target.closest('[data-action]');
     if (!el) return;
     if (el.tagName === 'SELECT') return; // select 交给 change 处理
@@ -4541,6 +4737,11 @@
     if (e.target.id === 'logComponent') {
       state.logComponent = e.target.value;
       paintLogRows();
+      return;
+    }
+    if (e.target.id === 'upInherit') {
+      const editor = document.getElementById('upEditor');
+      if (editor) editor.style.opacity = e.target.checked ? '.45' : '1';
       return;
     }
     if (e.target.name === 'userLibMode') {

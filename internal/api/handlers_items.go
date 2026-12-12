@@ -344,7 +344,8 @@ const maxListStreamSources = 500
 // Path/DirectStreamUrl 必须是客户端能直接请求的 URL。VidHub 会优先读
 // DirectStreamUrl（拿不到就自己拼地址，起播前多探测几轮），这里以前回的是
 // 服务器本地 .strm 路径，播放器拿到没法用。
-func (h *Handler) listMediaSources(r *http.Request, it *store.Item, srcs []*store.MediaSource, streamsBy map[string][]*store.MediaStream) []dto.MediaSourceDto {
+func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference, it *store.Item, srcs []*store.MediaSource, streamsBy map[string][]*store.MediaStream) []dto.MediaSourceDto {
+	srcs = h.orderSourcesWith(pref, srcs, streamsBy)
 	out := make([]dto.MediaSourceDto, 0, len(srcs))
 	for _, s := range srcs {
 		bitrate := sourceBitrate(s, it.RunTimeTicks)
@@ -466,6 +467,12 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	if len(fields) > 0 {
 		f = fields[0]
 	}
+	userID := ""
+	if user != nil {
+		userID = user.ID
+	}
+
+	pref := h.sourcePreferenceFor(userID)
 
 	ids := make([]string, 0, len(items))
 	libByID := make(map[string]string, len(items))
@@ -637,12 +644,12 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 			}
 			if srcs := sourcesByItem[it.ID]; len(srcs) > 0 {
 				d.MediaSourceCount = len(srcs)
-				d.MediaSources = h.listMediaSources(r, it, srcs, streamsBy)
+				d.MediaSources = h.listMediaSources(r, pref, it, srcs, streamsBy)
 			}
 		case store.TypeMovie:
 			if srcs := sourcesByItem[it.ID]; len(srcs) > 0 {
 				d.MediaSourceCount = len(srcs)
-				d.MediaSources = h.listMediaSources(r, it, srcs, streamsBy)
+				d.MediaSources = h.listMediaSources(r, pref, it, srcs, streamsBy)
 			}
 		}
 		// 三处口径保持一致：用户策略、条目 CanDownload、下载端点。
@@ -1063,6 +1070,7 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 
 	sources, err := h.db.MediaSourcesByItem(id)
 	if err == nil {
+		sources = h.orderSources(user.ID, sources, nil)
 		d.MediaSources = make([]dto.MediaSourceDto, 0, len(sources))
 		for _, s := range sources {
 			// 后台补全媒体信息；这次响应先用已有（文件名解析）数据。

@@ -79,6 +79,8 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("PUT /web/api/users/{userId}/libraries", h.userLibraries)
 	mux.HandleFunc("GET /web/api/users", h.webUsers)
 	mux.HandleFunc("POST /web/api/users/{userId}/passwordless", h.setUserPasswordless)
+	mux.HandleFunc("GET /web/api/source-preference", h.webSourcePreference)
+	mux.HandleFunc("PUT /web/api/source-preference", h.webSourcePreference)
 	mux.HandleFunc("DELETE /web/api/sessions/{id}", h.webSessionDelete)
 	mux.HandleFunc("GET /web/api/login-log", h.webLoginLog)
 	mux.HandleFunc("GET /web/api/users/{userId}/devices", h.webUserDevices)
