@@ -225,6 +225,8 @@ func (h *Handler) itemToDto(it *store.Item, ps *store.Playstate, fields ...itemF
 		People:            []dto.PersonDto{},
 		UserData:          buildUserData(it.ID, it.RunTimeTicks, ps),
 		DateCreated:       it.CreatedAt.UTC().Format(time.RFC3339Nano),
+		DateModified:      itemModifiedAt(it),
+		DateLastSaved:     itemModifiedAt(it),
 	}
 
 	// Overview 是 Jellyfin 的默认字段，客户端会无条件读取（Flow 首页大图靠它
@@ -257,6 +259,19 @@ func (h *Handler) itemToDto(it *store.Item, ps *store.Playstate, fields ...itemF
 		d.CommunityRating = &v
 	}
 	return d
+}
+
+// itemModifiedAt 给 Emby 的 DateModified/DateLastSaved 用。
+// updated_at 是扫描/刮削最后写入时间；老库异常为空时退回 created_at。
+func itemModifiedAt(it *store.Item) string {
+	t := it.UpdatedAt
+	if t.IsZero() {
+		t = it.CreatedAt
+	}
+	if t.IsZero() {
+		return dto.MinDateTime
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // chaptersForItem 把 media_segments 转成 Emby 的章节标记。
@@ -1889,6 +1904,8 @@ func (h *Handler) parseItemQuery(r *http.Request, userID string) store.ItemQuery
 		Years:           parseInts(v.Get("Years")),
 		OfficialRatings: splitCSV(v.Get("OfficialRatings")),
 		SeasonID:        v.Get("SeasonId"),
+		SeriesID:        v.Get("SeriesId"),
+		AnyProviderIDs:  queryList(v, "AnyProviderIdEquals", "anyProviderIdEquals"),
 		ScrapeState:     v.Get("ScrapeState"),
 		Persons:         splitCSV(v.Get("Person")),
 		FavoriteOnly: strings.EqualFold(v.Get("IsFavorite"), "true") ||

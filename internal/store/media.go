@@ -100,6 +100,15 @@ LIMIT 1`, libraryID, itemType, driveID, fileID).Scan(&id)
 func upsertMediaSource(e execer, src *MediaSource) error {
 	now := time.Now().Unix()
 
+	// 重入库可能给同一路径算出新的 source ID（条目 ID 变化、目录改名等）。
+	// 旧行随后会被 DELETE 再 INSERT，如果直接把 ingested_at 写成 now，
+	// 同一个文件会再次进入入库通知队列——容器每次重启都会重发一批。
+	// 先按路径（其次云盘文件 ID）取旧值，跨 ID 保留。
+	ingestedAt, notifiedAt := now, int64(0)
+	if prev, ok := previousNotifyState(e, src); ok {
+		ingestedAt, notifiedAt = prev[0], prev[1]
+	}
+
 	// 同一路径最多只能有一条片源：STRM 被重新生成（file_id 变化）时，
 	// 旧行必须先删掉，否则客户端会看到重复/失效的版本。
 	if src.StrmPath != "" {
@@ -159,9 +168,33 @@ ON CONFLICT(id) DO UPDATE SET
 		src.ID, src.ItemID, src.StrmPath, src.URL, src.Cloud, src.DriveID, src.CloudFileID, src.SHA1ETag,
 		src.Size, src.Container, src.FileName, src.VersionName, src.SortRank,
 		src.DurationTicks, src.ProbeStatus, src.StrmMtime, src.StrmSize, src.StrmCTime, src.MetaSig,
-		now, 0, now,
+		ingestedAt, notifiedAt, now,
 	)
 	return err
+}
+
+// previousNotifyState 在覆盖/删除旧片源前，按路径或云盘文件 ID 找到
+// 同一文件的历史入库/通知状态。找不到返回 ok=false。
+func previousNotifyState(e execer, src *MediaSource) ([2]int64, bool) {
+	var ingested, notified int64
+	if src.StrmPath != "" {
+		err := e.QueryRow(`
+SELECT ingested_at, notified_at FROM media_sources
+WHERE strm_path = ? AND id <> ? LIMIT 1`, src.StrmPath, src.ID).Scan(&ingested, &notified)
+		if err == nil {
+			return [2]int64{ingested, notified}, true
+		}
+	}
+	if src.CloudFileID != "" {
+		err := e.QueryRow(`
+SELECT ingested_at, notified_at FROM media_sources
+WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ? LIMIT 1`,
+			src.DriveID, src.CloudFileID, src.ID).Scan(&ingested, &notified)
+		if err == nil {
+			return [2]int64{ingested, notified}, true
+		}
+	}
+	return [2]int64{}, false
 }
 
 func (d *DB) ReplaceMediaStreams(sourceID string, streams []MediaStream) error {

@@ -88,6 +88,7 @@ type Item struct {
 // execer 让同一段 SQL 既能在 *sql.DB 上执行，也能在事务里执行。
 type execer interface {
 	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 func (d *DB) UpsertItem(it *Item) error { return upsertItem(d.DB, it) }
@@ -924,8 +925,13 @@ type ItemQuery struct {
 	OfficialRatings []string
 	MaxRating       int // >0 时只返回 rating_score 0（未分级）或不高于该值的条目
 	SeasonID        string
-	ScrapeState     string   // none / unscraped / missing_poster / missing_backdrop
-	Persons         []string // 演员名，多个之间 OR
+	// SeriesID 对应 Emby 的 ?SeriesId=：返回该剧所有集，不要求 ParentId。
+	SeriesID string
+	// AnyProviderIDs 对应 Emby 的 ?AnyProviderIdEquals=tmdb.310818。
+	// LiMe 只存 TMDB，其他 provider（imdb/tvdb）无法匹配。
+	AnyProviderIDs []string
+	ScrapeState    string   // none / unscraped / missing_poster / missing_backdrop
+	Persons        []string // 演员名，多个之间 OR
 	// ActorNames 用于搜索兜底：搜索词之外再按这些演员名匹配作品（OR）。
 	// 与 Persons 分开，只有 Persons 是客户端显式筛选，ActorNames 是服务端补的。
 	ActorNames []string
@@ -1170,6 +1176,29 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 	if q.SeasonID != "" {
 		where = append(where, "season_id = ?")
 		args = append(args, q.SeasonID)
+	}
+	if q.SeriesID != "" {
+		where = append(where, "series_id = ?")
+		args = append(args, q.SeriesID)
+	}
+	if len(q.AnyProviderIDs) > 0 {
+		// Emby 的写法是 provider.id（tmdb.310818）。LiMe 只存 TMDB，
+		// 其他 provider 不会命中；一个都不认识时返回空，不能退化成整库。
+		tmdbIDs := make([]string, 0, len(q.AnyProviderIDs))
+		for _, raw := range q.AnyProviderIDs {
+			parts := strings.SplitN(strings.TrimSpace(raw), ".", 2)
+			if len(parts) == 2 && strings.EqualFold(parts[0], "tmdb") && parts[1] != "" {
+				tmdbIDs = append(tmdbIDs, parts[1])
+			}
+		}
+		if len(tmdbIDs) == 0 {
+			where = append(where, "1 = 0")
+		} else {
+			where = append(where, "tmdb_id IN ("+placeholders(len(tmdbIDs))+")")
+			for _, id := range tmdbIDs {
+				args = append(args, id)
+			}
+		}
 	}
 	switch q.ScrapeState {
 	case "none":

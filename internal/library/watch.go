@@ -415,7 +415,11 @@ func (w *Watcher) reconcile(ctx context.Context) {
 				return nil
 			}
 			if d.IsDir() {
-				if path != root && skipDirName(d.Name()) {
+				// trailers/extras/sample 是附加内容，扫描器本来就不入库。
+				// reconcile 必须用同一套跳过规则，否则每次启动都会把它们
+				// 当成「库里缺失的新文件」重新入库并触发入库通知，下一轮扫描
+				// 再清掉，形成「每次重启重复通知」的死循环。
+				if path != root && (skipDirName(d.Name()) || extraDirNames[strings.ToLower(d.Name())]) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -527,7 +531,7 @@ func (w *Watcher) addTree(fsw *fsnotify.Watcher, root string) int {
 		if !d.IsDir() {
 			return nil
 		}
-		if path != root && skipDirName(d.Name()) {
+		if path != root && (skipDirName(d.Name()) || extraDirNames[strings.ToLower(d.Name())]) {
 			return filepath.SkipDir
 		}
 		if !w.addWatch(fsw, path) {
@@ -739,7 +743,7 @@ func (w *Watcher) queueTree(root string, pending map[string]struct{}) {
 			return nil
 		}
 		if d.IsDir() {
-			if path != root && skipDirName(d.Name()) {
+			if path != root && (skipDirName(d.Name()) || extraDirNames[strings.ToLower(d.Name())]) {
 				return filepath.SkipDir
 			}
 			return nil

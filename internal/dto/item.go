@@ -25,10 +25,14 @@ type MediaSegmentDto struct {
 }
 
 type BaseItemDto struct {
-	Name                    string            `json:"Name"`
-	ServerId                string            `json:"ServerId"`
-	Id                      string            `json:"Id"`
-	DateCreated             string            `json:"DateCreated,omitempty"`
+	Name        string `json:"Name"`
+	ServerId    string `json:"ServerId"`
+	Id          string `json:"Id"`
+	DateCreated string `json:"DateCreated,omitempty"`
+	// Emby/PanSave 的「入库通知」按更新时间匹配条目；这两个字段为 null
+	// 时对方会把整个库都当候选。用 items.updated_at 填充。
+	DateModified            string            `json:"DateModified"`
+	DateLastSaved           string            `json:"DateLastSaved"`
 	Container               string            `json:"Container,omitempty"`
 	SortName                string            `json:"SortName"`
 	OriginalTitle           string            `json:"OriginalTitle,omitempty"`
@@ -67,18 +71,18 @@ type BaseItemDto struct {
 	SeasonName string           `json:"SeasonName,omitempty"`
 	// 剧集卡片在 Web UI 里统一用剧集海报（2:3），单集自己的 Primary 是 16:9 截图。
 	// 这两个字段是 Jellyfin 的标准字段，客户端也可以直接拿它拼图片地址。
-	SeriesPrimaryImageTag    string           `json:"SeriesPrimaryImageTag,omitempty"`
-	SeriesPrimaryImageItemId string           `json:"SeriesPrimaryImageItemId,omitempty"`
-	IndexNumber              *int             `json:"IndexNumber,omitempty"`
-	ParentIndexNumber        *int             `json:"ParentIndexNumber,omitempty"`
-	CollectionType           string           `json:"CollectionType,omitempty"`
-	Overview                 string           `json:"Overview,omitempty"`
-	OfficialRating           string           `json:"OfficialRating,omitempty"`
-	CommunityRating          *float64         `json:"CommunityRating,omitempty"`
+	SeriesPrimaryImageTag    string   `json:"SeriesPrimaryImageTag,omitempty"`
+	SeriesPrimaryImageItemId string   `json:"SeriesPrimaryImageItemId,omitempty"`
+	IndexNumber              *int     `json:"IndexNumber,omitempty"`
+	ParentIndexNumber        *int     `json:"ParentIndexNumber,omitempty"`
+	CollectionType           string   `json:"CollectionType,omitempty"`
+	Overview                 string   `json:"Overview,omitempty"`
+	OfficialRating           string   `json:"OfficialRating,omitempty"`
+	CommunityRating          *float64 `json:"CommunityRating,omitempty"`
 	// Status 是剧集状态：Continuing / Ended。客户端用它显示「连载中/已完结」。
-	Status string `json:"Status,omitempty"`
-	UserData                 *UserItemDataDto `json:"UserData"`
-	MediaSources             []MediaSourceDto `json:"MediaSources,omitempty"`
+	Status       string           `json:"Status,omitempty"`
+	UserData     *UserItemDataDto `json:"UserData"`
+	MediaSources []MediaSourceDto `json:"MediaSources,omitempty"`
 }
 
 type PersonDto struct {
@@ -170,7 +174,7 @@ type MediaStreamDto struct {
 	// 只能取 Encode/Embed/External/Hls/Drop，且不适用于普通音视频轨道。
 	DeliveryMethod string `json:"DeliveryMethod,omitempty"`
 	DeliveryUrl    string `json:"DeliveryUrl,omitempty"`
-	Language               string   `json:"Language,omitempty"`
-	Title                  string   `json:"Title,omitempty"`
-	DisplayTitle           string   `json:"DisplayTitle"`
+	Language       string `json:"Language,omitempty"`
+	Title          string `json:"Title,omitempty"`
+	DisplayTitle   string `json:"DisplayTitle"`
 }

@@ -231,6 +231,48 @@ func TestRealtimeReconcileAppliesOfflineChanges(t *testing.T) {
 	}
 }
 
+// trailers/extras 里的 .strm 扫描器本来就不入库；reconcile 不跳过的话，
+// 每次启动都会当新文件重入库并触发入库通知，下一轮扫描再清掉。
+func TestRealtimeReconcileSkipsExtraDirs(t *testing.T) {
+	root := t.TempDir()
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	sc := New(db, logger)
+	w := NewWatcher(db, sc, logger, 100*time.Millisecond, nil)
+
+	normal := filepath.Join(root, "电影", "正片 Movie (2026) {tmdb-1}", "movie.2026.strm")
+	writeStrm(t, normal,
+		"http://host/strm/1?drive_id=6&file_id=1&size=100&file_name=movie.mp4")
+	if _, _, err := sc.RefreshFilesWithIDs([]string{normal}); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(root, "电影", "正片 Movie (2026) {tmdb-1}", "extras", "trailer.strm")
+	writeStrm(t, extra,
+		"http://host/strm/1?drive_id=6&file_id=2&size=100&file_name=trailer.mp4")
+
+	w.reconcile(context.Background())
+
+	paths, err := db.SourcePathsUnder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != normal {
+		t.Fatalf("sources after reconcile = %v, want only %s", paths, normal)
+	}
+}
+
 func TestRealtimeReconcileSkipsUnavailableRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "lib")
 	if err := os.MkdirAll(root, 0o755); err != nil {
