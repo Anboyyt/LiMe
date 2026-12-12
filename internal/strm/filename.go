@@ -246,10 +246,12 @@ func Parse(name string) Metadata {
 var platformNames = []string{
 	"MyTVSuper", "MyTV", "TVBAnywhere", "TVB", "ViuTV", "HOYTV",
 	"Tencent", "TencentVideo", "QQVideo", "iQIYI", "Youku", "MangoTV",
-	"Netflix", "Disney+", "DisneyPlus", "Amazon", "AMZN", "AppleTV+", "AppleTV",
-	"Viu", "WeTV", "Bilibili", "Baha", "KKTV", "HamiVideo", "HBO", "Peacock",
-	"Hulu", "Crunchyroll", "ABEMA", "U-NEXT", "NHK", "KBS", "SBS", "MBC",
-	"JTBC", "tvN", "WOWOW", "FOD", "TVer", "Lemino", "DMM", "RakutenTV",
+	"Netflix", "Disney+", "DisneyPlus", "DSNP", "Amazon", "AMZN", "PrimeVideo",
+	"AppleTV+", "AppleTV", "ATVP",
+	"Viu", "WeTV", "Bilibili", "Baha", "KKTV", "HamiVideo", "HBO", "HMAX",
+	"Peacock", "Hulu", "Crunchyroll", "ABEMA", "U-NEXT", "NHK", "KBS", "SBS",
+	"MBC", "JTBC", "tvN", "WOWOW", "FOD", "TVer", "Lemino", "DMM", "RakutenTV",
+	"MyVideo", "friDay", "Viki", "CATCHPLAY+", "CATCHPLAY", "iTunes", "GooglePlay",
 	"Paramount+", "ParamountPlus", "SHOWTIME", "Starz", "NOWTV", "NowE",
 	"CCTV",
 }

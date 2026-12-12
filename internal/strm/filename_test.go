@@ -41,6 +41,17 @@ func TestParse(t *testing.T) {
 			},
 		},
 		{
+			name:  "friDay + MWeb",
+			input: "姐姐对我来说是女人.2025.S02E01.1080p.30fps.friDay.WEB-DL.SDR.H.264.8bit.AAC2.0.内封字幕.中文字幕-MWeb.mkv",
+			want: Metadata{
+				Title: "姐姐对我来说是女人", Year: 2025, Season: 2, Episode: 1, IsEpisode: true,
+				Resolution: "1080p", Width: 1920, Height: 1080,
+				VideoCodec: "h264", AudioCodec: "aac", Channels: 2, BitDepth: 8,
+				FrameRate: 30, VideoRange: "SDR", Source: "WEB-DL", Platform: "friDay",
+				ReleaseGroup: "MWeb", Container: "mkv",
+			},
+		},
+		{
 			name:  "电影 + 5.1",
 			input: "沙丘2.2024.2160p.WEB-DL.H265.DDP5.1.mkv",
 			want: Metadata{
