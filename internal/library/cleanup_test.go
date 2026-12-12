@@ -422,3 +422,46 @@ func TestDeletedItemTombstoneSameID(t *testing.T) {
 		t.Fatalf("same-id playstate = %+v", states)
 	}
 }
+
+// 手动删除只删库；文件还在，下一次扫描会重新入库。这是有意行为。
+func TestManualDeleteReaddsOnNextScan(t *testing.T) {
+	root := t.TempDir()
+	movie := filepath.Join(root, "电影", "重新入库 (2026) {tmdb-9}", "a.strm")
+	writeStrm(t, movie, "http://host/strm/123/drive?drive_id=6&file_id=9&size=1000&file_name=a.mp4")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	sc := New(db, logger)
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeMovie}})
+	if err != nil || total != 1 {
+		t.Fatalf("movies = %d, err=%v", total, err)
+	}
+	if _, err := db.DeleteEntry(items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true}); err != nil || total != 0 {
+		t.Fatalf("after delete total = %d, err=%v", total, err)
+	}
+
+	if _, err := sc.ScanAllFast(); err != nil {
+		t.Fatal(err)
+	}
+	if _, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeMovie}}); err != nil || total != 1 {
+		t.Fatalf("after rescan movies = %d, err=%v", total, err)
+	}
+}

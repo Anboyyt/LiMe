@@ -1632,6 +1632,8 @@
                 ${ud.Played ? '标记未看' : '标记已看'}</button>
               <button data-action="toggle-fav" data-id="${esc(it.Id)}" data-fav="${ud.IsFavorite ? '1' : '0'}">
                 ${ud.IsFavorite ? '取消收藏' : '收藏'}</button>
+              <button class="danger" data-action="delete-item" data-id="${esc(it.Id)}"
+                data-name="${esc(it.Name)}" data-type="${esc(it.Type)}">从库中移除</button>
             </div>
           </div>
         </div>
@@ -4042,6 +4044,20 @@
         if (!userDetail) throw new Error('用户信息已过期，请重新打开');
         await saveSourcePreference('user', userDetail.id);
         break;
+      case 'delete-item': {
+        const type = el.dataset.type || '';
+        const scope = type === 'Series'
+          ? '整部剧的所有季和单集'
+          : type === 'Season'
+            ? '整季的所有单集'
+            : '该条目';
+        if (!confirm(`确定从 LiMe 删除「${el.dataset.name}」？\n将删除${scope}。\n\n只删除 LiMe 条目，不会删除 STRM/网盘文件；下次扫描会重新识别入库。`)) break;
+        await api('/web/api/items/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+        toast('已从 LiMe 删除');
+        if (history.length > 1) history.back();
+        else location.hash = '#/libraries';
+        break;
+      }
       case 'save-user-libs':
         await saveUserLibraries();
         break;

@@ -185,3 +185,122 @@ func TestReassignOrphanPlaystates(t *testing.T) {
 		t.Fatalf("new1 position = %d, want 12345", states["new1"].PositionTicks)
 	}
 }
+
+func TestDeleteEntryMovie(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.CreateLibrary("测试", []string{"/strm"}, "mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "电影"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"s1", "s2"} {
+		if err := db.UpsertMediaSource(&MediaSource{ID: id, ItemID: "m1", StrmPath: "/strm/" + id + ".strm", URL: "http://x/" + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := db.DeleteEntry("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("deleted nothing")
+	}
+	var items, sources int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = 'm1'`).Scan(&items); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM media_sources WHERE item_id = 'm1'`).Scan(&sources); err != nil {
+		t.Fatal(err)
+	}
+	if items != 0 || sources != 0 {
+		t.Fatalf("items=%d sources=%d, want 0/0", items, sources)
+	}
+}
+
+func TestDeleteEntryEpisodePrunesEmptyParents(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.CreateLibrary("测试", []string{"/strm"}, "mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []*Item{
+		{ID: "s", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeSeries, Name: "剧"},
+		{ID: "se", LibraryID: lib.ID, ParentID: "s", Type: TypeSeason, Name: "第 1 季", SeriesID: "s"},
+		{ID: "e1", LibraryID: lib.ID, ParentID: "se", Type: TypeEpisode, Name: "第 1 集", SeriesID: "s", SeasonID: "se"},
+		{ID: "e2", LibraryID: lib.ID, ParentID: "se", Type: TypeEpisode, Name: "第 2 集", SeriesID: "s", SeasonID: "se"},
+	} {
+		if err := db.UpsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.DeleteEntry("e1"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"e1": false, "se": true, "s": true, "e2": true} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if (n > 0) != want {
+			t.Fatalf("%s exists=%v, want %v", id, n > 0, want)
+		}
+	}
+	if _, err := db.DeleteEntry("e2"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"e2", "se", "s"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("%s should be gone", id)
+		}
+	}
+}
+
+func TestDeleteEntrySeasonAndSeries(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.CreateLibrary("测试", []string{"/strm"}, "mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []*Item{
+		{ID: "s", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeSeries, Name: "剧"},
+		{ID: "se1", LibraryID: lib.ID, ParentID: "s", Type: TypeSeason, Name: "第 1 季", SeriesID: "s"},
+		{ID: "se2", LibraryID: lib.ID, ParentID: "s", Type: TypeSeason, Name: "第 2 季", SeriesID: "s"},
+		{ID: "e1", LibraryID: lib.ID, ParentID: "se1", Type: TypeEpisode, Name: "第 1 集", SeriesID: "s", SeasonID: "se1"},
+		{ID: "e2", LibraryID: lib.ID, ParentID: "se1", Type: TypeEpisode, Name: "第 2 集", SeriesID: "s", SeasonID: "se1"},
+		{ID: "e3", LibraryID: lib.ID, ParentID: "se2", Type: TypeEpisode, Name: "第 1 集", SeriesID: "s", SeasonID: "se2"},
+	} {
+		if err := db.UpsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.DeleteEntry("se1"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"se1": false, "e1": false, "e2": false, "se2": true, "e3": true, "s": true} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if (n > 0) != want {
+			t.Fatalf("%s exists=%v, want %v", id, n > 0, want)
+		}
+	}
+	if _, err := db.DeleteEntry("s"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"s", "se2", "e3"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM items WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("%s should be gone", id)
+		}
+	}
+}

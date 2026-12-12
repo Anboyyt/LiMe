@@ -341,6 +341,150 @@ func (d *DB) DeleteSeriesTree(seriesID string) error {
 	return err
 }
 
+// DeleteEntry 删除运维面板里手动移除的整个条目。
+// 只删 LiMe 数据库，不动 STRM/网盘；下次扫描看到文件会重新入库。
+// 电影/单集删自己；单集变空时顺手清空季/剧；季删整季；剧删整棵。
+func (d *DB) DeleteEntry(id string) (int, error) {
+	it, err := d.GetItem(id)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	n, err := deleteEntryTx(tx, it)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func deleteEntryTx(e execer, it *Item) (int, error) {
+	seriesID := it.SeriesID
+	seasonID := it.SeasonID
+	if it.Type == TypeSeason {
+		if seriesID == "" {
+			seriesID = it.ParentID
+		}
+		seasonID = it.ID
+	}
+
+	n := 0
+	add := func(query string, args ...any) error {
+		res, err := e.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		rows, _ := res.RowsAffected()
+		n += int(rows)
+		return nil
+	}
+
+	switch it.Type {
+	case TypeSeries:
+		// 正常扫描写入的季/集都带 series_id；parent_id 分支兼容早期数据。
+		if err := deleteSeriesTreeTx(e, it.ID, &n); err != nil {
+			return 0, err
+		}
+	case TypeSeason:
+		if err := add(`DELETE FROM items WHERE parent_id = ?`, seasonID); err != nil {
+			return 0, err
+		}
+		if err := add(`DELETE FROM items WHERE id = ?`, seasonID); err != nil {
+			return 0, err
+		}
+		if seriesID != "" {
+			empty, err := noEpisodesLeft(e, seriesID)
+			if err != nil {
+				return 0, err
+			}
+			if empty {
+				if err := deleteSeriesTreeTx(e, seriesID, &n); err != nil {
+					return 0, err
+				}
+			}
+		}
+	case TypeEpisode:
+		if err := add(`DELETE FROM items WHERE id = ?`, it.ID); err != nil {
+			return 0, err
+		}
+		if seasonID != "" {
+			empty, err := noEpisodesInSeason(e, seasonID)
+			if err != nil {
+				return 0, err
+			}
+			if empty {
+				if err := add(`DELETE FROM items WHERE id = ? AND type = 'Season'`, seasonID); err != nil {
+					return 0, err
+				}
+			}
+		}
+		if seriesID != "" {
+			empty, err := noEpisodesLeft(e, seriesID)
+			if err != nil {
+				return 0, err
+			}
+			if empty {
+				if err := deleteSeriesTreeTx(e, seriesID, &n); err != nil {
+					return 0, err
+				}
+			}
+		}
+	default:
+		if err := add(`DELETE FROM items WHERE id = ?`, it.ID); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
+func deleteSeriesTreeTx(e execer, seriesID string, n *int) error {
+	steps := []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM items WHERE id = ? OR series_id = ?`, []any{seriesID, seriesID}},
+		{`DELETE FROM items WHERE type = 'Episode' AND parent_id IN
+			(SELECT id FROM items WHERE parent_id = ? AND type = 'Season')`, []any{seriesID}},
+		{`DELETE FROM items WHERE parent_id = ? AND type = 'Season'`, []any{seriesID}},
+	}
+	for _, step := range steps {
+		res, err := e.Exec(step.query, step.args...)
+		if err != nil {
+			return err
+		}
+		rows, _ := res.RowsAffected()
+		*n += int(rows)
+	}
+	return nil
+}
+
+func noEpisodesLeft(e execer, seriesID string) (bool, error) {
+	var n int
+	if err := e.QueryRow(`
+SELECT COUNT(*) FROM items
+WHERE type = 'Episode' AND (
+  series_id = ? OR parent_id IN (SELECT id FROM items WHERE parent_id = ? AND type = 'Season')
+)`, seriesID, seriesID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n == 0, nil
+}
+
+func noEpisodesInSeason(e execer, seasonID string) (bool, error) {
+	var n int
+	if err := e.QueryRow(`SELECT COUNT(*) FROM items WHERE type = 'Episode' AND parent_id = ?`, seasonID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n == 0, nil
+}
+
 // StaleItemsWithSources 返回库内 updated_at < before 的条目及其片源路径。
 // 全量扫描用它做安全清理：调用方确认所有路径都不存在后才删除条目，
 // 避免文件临时不可读时误删条目和播放进度。
