@@ -1344,7 +1344,28 @@
       saveLibraryOrder(el);
       return;
     }
-    if (el.id === 'snFields') paintSourceNamePreview();
+    if (el.id === 'snFields') {
+      paintSourceNamePreview();
+      // 拖完立即保存，避免用户以为拖动已经生效但没点保存。
+      saveSourceNameFormat().catch((err) => toast(err.message || '保存失败', true));
+      return;
+    }
+    const prefRoot = el.closest && el.closest('.source-pref');
+    if (prefRoot && el.classList.contains('pref-order')) {
+      const prefix = prefRoot.getAttribute('data-prefix');
+      if (prefix === 'gp') {
+        saveSourcePreference('global', '').catch((err) => toast(err.message || '保存失败', true));
+      } else if (prefix === 'up' && userDetail) {
+        // 用户主动拖顺序就是要覆盖全局，先把“继承”关掉。
+        const inherit = document.getElementById('upInherit');
+        if (inherit && inherit.checked) {
+          inherit.checked = false;
+          const editor = document.getElementById('upEditor');
+          if (editor) editor.style.opacity = '1';
+        }
+        saveSourcePreference('user', userDetail.id).catch((err) => toast(err.message || '保存失败', true));
+      }
+    }
   });
 
   // ---------- 文件夹选择弹窗（Emby 式） ----------
@@ -2475,7 +2496,7 @@
     return `
       <div class="source-pref" data-prefix="${esc(prefix)}">
         <div class="row" style="margin-bottom:8px">
-          <span class="muted" style="margin-right:4px">拖动排序（上优先）</span>
+          <span class="muted" style="margin-right:4px">拖动排序，松手自动保存（上优先）</span>
           <button type="button" data-pref-preset="quality">画质优先</button>
           <button type="button" data-pref-preset="dv">DV 优先</button>
           <button type="button" data-pref-preset="hdr">HDR 优先</button>
@@ -2907,7 +2928,7 @@
         <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源优先</h3>
-        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。直接拖动左侧 ⋮⋮ 调整顺序；用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>
+        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。直接拖动左侧 ⋮⋮ 调整顺序，松手自动保存；用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>
         ${sourcePrefEditorHTML('gp', sourcePref && (sourcePref.Global || sourcePref.Default))}
         <div class="row" style="margin-top:10px">
           <button class="primary" data-action="save-source-pref-global">保存片源优先</button>
@@ -2915,7 +2936,7 @@
         <p class="muted" style="margin:8px 0 0">只影响客户端自动选第一个版本；手动选版本的客户端仍以用户选择为准。服务端不做转码。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源名称</h3>
-        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。直接拖动左侧 ⋮⋮ 调整顺序；播放器放不下时用「紧凑」或「极简」，发布组默认放最后。</p>
+        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。直接拖动左侧 ⋮⋮ 调整顺序，松手自动保存；播放器放不下时用「紧凑」或「极简」，发布组默认放最后。</p>
         ${sourceNameEditorHTML(sourceName)}
         <div class="row" style="margin-top:10px">
           <button class="primary" data-action="save-source-name-format">保存片源名称</button>
