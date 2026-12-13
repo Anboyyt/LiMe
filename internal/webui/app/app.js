@@ -1373,7 +1373,7 @@
       streams.forEach((st) => { if (st.Type === type) cards.push(streamCard(st)); });
     });
     return cards.length
-      ? `<div class="stream-cards">${cards.join('')}</div>`
+      ? cards.join('')
       : '<p class="muted">这个片源还没有探测到媒体信息，稍后刷新再看。</p>';
   }
 
@@ -1388,18 +1388,45 @@
     return `<section class="detail-section" id="mediaInfoSection">
       <h2>媒体信息</h2>
       ${picker}
-      <div id="streamCards">${mediaStreamCardsHTML(list[0])}</div>
+      <div class="stream-carousel">
+        <button type="button" class="stream-nav stream-prev" id="streamPrev" aria-label="上一张">‹</button>
+        <div id="streamCards" class="stream-cards">${mediaStreamCardsHTML(list[0])}</div>
+        <button type="button" class="stream-nav stream-next" id="streamNext" aria-label="下一张">›</button>
+      </div>
     </section>`;
+  }
+
+  function setupStreamCarousel() {
+    const track = $('#streamCards');
+    const prev = $('#streamPrev');
+    const next = $('#streamNext');
+    if (!track || !prev || !next) return null;
+    const update = () => {
+      const canScroll = track.scrollWidth > track.clientWidth + 2;
+      prev.classList.toggle('hidden', !canScroll || track.scrollLeft <= 2);
+      next.classList.toggle('hidden', !canScroll ||
+        track.scrollLeft >= track.scrollWidth - track.clientWidth - 2);
+    };
+    const step = () => Math.max(260, Math.floor(track.clientWidth * .8));
+    prev.onclick = () => track.scrollBy({ left: -step(), behavior: 'smooth' });
+    next.onclick = () => track.scrollBy({ left: step(), behavior: 'smooth' });
+    track.onscroll = update;
+    requestAnimationFrame(update);
+    return update;
   }
 
   function setupMediaInfo(sources) {
     const sel = $('#mediaInfoSource');
     const box = $('#streamCards');
-    if (!sel || !box) return;
+    if (!box) return;
+    const update = setupStreamCarousel();
+    if (!sel) return;
     const list = (sources || []).filter((s) => (s.MediaStreams || []).length);
     sel.onchange = () => {
       const s = list[parseInt(sel.value, 10)] || list[0];
       box.innerHTML = mediaStreamCardsHTML(s);
+      box.scrollLeft = 0;
+      if (update) requestAnimationFrame(update);
     };
   }
 

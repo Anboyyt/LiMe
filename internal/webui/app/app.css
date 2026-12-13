@@ -1295,17 +1295,49 @@ a.cast-name:hover { color: var(--accent); }
   margin: -4px 0 16px;
 }
 .stream-toolbar select { max-width: 420px; }
+.stream-carousel { position: relative; }
 .stream-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  display: flex;
+  align-items: flex-start;
   gap: 14px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 2px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
+.stream-cards::-webkit-scrollbar { height: 6px; }
+.stream-cards::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
 .stream-card {
+  flex: 0 0 290px;
+  scroll-snap-align: start;
   padding: 14px 16px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--panel);
 }
+.stream-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  margin-top: -20px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  color: var(--ink);
+  font: 400 22px/1 var(--serif);
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.stream-nav:hover { border-color: var(--accent); color: var(--accent); }
+.stream-prev { left: -8px; }
+.stream-next { right: -8px; }
+.stream-nav.hidden { display: none; }
 .stream-card-head {
   display: flex;
   align-items: center;
@@ -1689,7 +1721,9 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .source-row { padding: 12px 2px; gap: 8px; }
   .source-row .path { min-width: 100%; }
   .source-row .btn { flex: 1 1 auto; padding: 0 12px; }
-  .stream-cards { grid-template-columns: 1fr; gap: 10px; }
+  .stream-cards { gap: 10px; }
+  .stream-card { flex-basis: min(82vw, 320px); }
+  .stream-nav { display: none; }
   .stream-toolbar select { flex: 1; max-width: none; min-width: 0; }
 
   .player { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
