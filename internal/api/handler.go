@@ -68,6 +68,9 @@ type Handler struct {
 	adminMu    sync.Mutex
 	adminCache map[string]adminCacheEntry
 
+	// 片源展示名格式（系统 → 播放 → 片源名称），保存后即时生效。
+	sourceNameFormat atomic.Pointer[sourceNameFormat]
+
 	// 播放开关的运行时值：面板可改、即时生效。用 atomic 是因为 stream
 	// 热路径会读，不能每次拿锁。启动时用环境变量的值兜底。
 	resolveRedirect  atomic.Bool
@@ -225,6 +228,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.playbackDirectAt.Store(cfg.PlaybackDirectURLAuto)
 	h.streamAuth.Store(cfg.StreamRequireAuth)
 	h.loadPlaybackSettings()
+	h.loadSourceNameFormat()
 	h.loadSegmentRules()
 	h.prober.SetUpstreamLimiter(limiter)
 	h.limiter.SetLimits(h.upstreamConcurrencyValue(), h.playbackReserveValue())

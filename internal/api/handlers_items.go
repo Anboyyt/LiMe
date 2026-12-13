@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"lime/internal/dto"
@@ -365,7 +364,7 @@ func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference,
 			Path:                    pathURL,
 			DirectStreamUrl:         directURL,
 			Type:                    "Default",
-			Name:                    sourceDisplayName(s, streamsBy[s.ID], bitrate),
+			Name:                    h.sourceDisplayName(s, streamsBy[s.ID], bitrate),
 			Container:               s.Container,
 			Size:                    s.Size,
 			Bitrate:                 bitrate,
@@ -1119,101 +1118,6 @@ func isPictureStream(st *store.MediaStream) bool {
 	return strings.HasPrefix(strings.ToLower(st.PixelFormat), "yuvj")
 }
 
-// sourceDisplayName 生成多版本片源的展示名：
-// DV/HDR/SDR · 分辨率 · 帧率 · 大小 · 码率 · 平台 · 发布组。
-// 平台/发布组放在最后，保持和常见命名习惯一致；识别不到就省略。
-func sourceDisplayName(s *store.MediaSource, streams []*store.MediaStream, bitrate int64) string {
-	platform, group := sourceFileLabels(s.FileName)
-	var video *store.MediaStream
-	for _, st := range streams {
-		if st.Type == "Video" && !isPictureStream(st) {
-			video = st
-			break
-		}
-	}
-	if video != nil {
-		parts := make([]string, 0, 8)
-		// 同一部片被切成分盘时，两个片源的分辨率/码率可能完全一样，
-		// 必须把 CD 序号放在最前面才分得清。
-		if part := strm.PartOf(s.FileName); part > 0 {
-			parts = append(parts, fmt.Sprintf("CD%d", part))
-		}
-		if r := rangeLabel(video.VideoRange); r != "" {
-			parts = append(parts, r)
-		}
-		if res := resolutionLabel(video.Height); res != "" {
-			parts = append(parts, res)
-		}
-		if fps := video.FrameRate; fps > 0 && fps < 1000 {
-			parts = append(parts, fmt.Sprintf("%.0ffps", fps))
-		}
-		if s.Size > 0 {
-			parts = append(parts, humanSize(s.Size))
-		}
-		if bitrate > 0 {
-			parts = append(parts, fmt.Sprintf("%.1f Mbps", float64(bitrate)/1e6))
-		}
-		if len(parts) > 0 {
-			return appendSourceLabels(strings.Join(parts, " · "), platform, group)
-		}
-	}
-
-	name := s.VersionName
-	if name == "" {
-		name = s.FileName
-	}
-	if name == "" {
-		name = "Default"
-	}
-	return appendSourceLabels(name, platform, group)
-}
-
-// appendSourceLabels 把平台/发布组追加到展示名末尾。
-// 平台和发布组相同（或发布组只是技术词）时只保留一个，避免重复。
-func appendSourceLabels(name, platform, group string) string {
-	if platform != "" {
-		name += " · " + platform
-	}
-	if group != "" && !strings.EqualFold(group, platform) {
-		name += " · " + group
-	}
-	return name
-}
-
-type sourceLabelInfo struct {
-	platform string
-	group    string
-}
-
-var sourceLabelCache = struct {
-	sync.RWMutex
-	m map[string]sourceLabelInfo
-}{m: make(map[string]sourceLabelInfo)}
-
-// sourceFileLabels 从云盘文件名里取平台/发布组。
-// 版本列表可能一页几百个片源，按文件名缓存，避免重复跑正则。
-func sourceFileLabels(fileName string) (string, string) {
-	if fileName == "" {
-		return "", ""
-	}
-	sourceLabelCache.RLock()
-	if v, ok := sourceLabelCache.m[fileName]; ok {
-		sourceLabelCache.RUnlock()
-		return v.platform, v.group
-	}
-	sourceLabelCache.RUnlock()
-
-	m := strm.Parse(fileName)
-	info := sourceLabelInfo{platform: m.Platform, group: m.ReleaseGroup}
-	sourceLabelCache.Lock()
-	if len(sourceLabelCache.m) >= 50000 {
-		sourceLabelCache.m = make(map[string]sourceLabelInfo)
-	}
-	sourceLabelCache.m[fileName] = info
-	sourceLabelCache.Unlock()
-	return info.platform, info.group
-}
-
 // 外挂字幕的流序号从固定基址开始：容器轨道数是 ffprobe 探测完才确定的，
 // 用「容器轨道数 + i」编号的话，探测一完成序号就整体后移，客户端缓存下来的
 // 序号会 404。固定基址与容器轨道数无关，探测前后都稳定。
@@ -1289,7 +1193,7 @@ func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaS
 		}
 	}
 
-	name := sourceDisplayName(s, streams, bitrate)
+	name := h.sourceDisplayName(s, streams, bitrate)
 	// Path 给 PanSave 观察（必须是 /strm 形状），DirectStreamUrl 才是客户端
 	// 实际播放的地址（必须走反代，否则 /strm 通道没有 device_id，不会分配副本）。
 	pathURL := h.sourcePath(r, itemID, s.ID, s.URL)

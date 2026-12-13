@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -37,5 +39,90 @@ func TestSourceDisplayNameWithoutLabelsKeepsOldFormat(t *testing.T) {
 	want := "SDR · 1080p · 29fps · 598MB · 5.1 Mbps"
 	if got != want {
 		t.Fatalf("name = %q, want %q", got, want)
+	}
+}
+
+func TestSourceDisplayNameWithoutProbeKeepsFileName(t *testing.T) {
+	s := &store.MediaSource{
+		FileName: "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv",
+		Size:     598_000_000,
+	}
+	got := sourceDisplayName(s, nil, 0)
+	want := "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv · Netflix · MWeb"
+	if got != want {
+		t.Fatalf("name = %q, want %q", got, want)
+	}
+}
+
+func TestFormatSourceNameCustomCompact(t *testing.T) {
+	s := &store.MediaSource{
+		FileName: "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv",
+		Size:     598_000_000,
+	}
+	streams := []*store.MediaStream{{
+		Type: "Video", Height: 1080, VideoRange: "SDR", FrameRate: 29,
+	}}
+	f := normalizeSourceNameFormat(sourceNameFormat{
+		Fields:    []string{"resolution", "range", "bitrate", "platform", "group"},
+		Separator: " | ",
+		Compact:   true,
+	})
+	got := formatSourceName(f, s, streams, 5_119_000)
+	want := "1080p | SDR | 5.1M | Netflix | MWeb"
+	if got != want {
+		t.Fatalf("name = %q, want %q", got, want)
+	}
+}
+
+func TestSourceNameFormatAPI(t *testing.T) {
+	f := newUserFixture(t)
+	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(&store.Item{
+		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
+		Name: "电影", SortName: "电影",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: "http://x/m1",
+		Container: "mkv", FileName: "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv",
+		Size: 598_000_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.SaveProbeSuccess("src1", "m1", []store.MediaStream{
+		{Index: 0, Type: "Video", Codec: "h264", Height: 1080, VideoRange: "SDR", FrameRate: 29},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := f.do(http.MethodPut, "/web/api/source-name-format", map[string]any{
+		"Format": map[string]any{
+			"Fields":    []string{"resolution", "range", "platform", "group"},
+			"Separator": " | ",
+			"Compact":   true,
+		},
+	}, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("put = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	rr = f.do(http.MethodPost, "/Items/m1/PlaybackInfo", map[string]any{}, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("playback = %d: %s", rr.Code, rr.Body.String())
+	}
+	var info struct {
+		MediaSources []struct {
+			Name string `json:"Name"`
+		} `json:"MediaSources"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if len(info.MediaSources) != 1 || info.MediaSources[0].Name != "1080p | SDR | Netflix | MWeb" {
+		t.Fatalf("name = %+v", info.MediaSources)
 	}
 }

@@ -2533,10 +2533,173 @@
     if (scope === 'user' && userDetail) await paintUserTab('playback');
   }
 
+  // ---------- 片源名称格式 ----------
+  const SOURCE_NAME_FIELDS = [
+    ['part', '分盘 CD'],
+    ['range', '动态范围'],
+    ['resolution', '分辨率'],
+    ['fps', '帧率'],
+    ['size', '大小'],
+    ['bitrate', '码率'],
+    ['codec', '编码'],
+    ['container', '容器'],
+    ['source', '来源'],
+    ['platform', '平台'],
+    ['group', '发布组'],
+  ];
+  const SOURCE_NAME_SAMPLE = {
+    part: 'CD1',
+    range: 'SDR',
+    resolution: '1080p',
+    fps: '24fps',
+    size: '638MB',
+    bitrate: '5.9 Mbps',
+    codec: 'H.264',
+    container: 'MKV',
+    source: 'WEB-DL',
+    platform: 'Netflix',
+    group: 'LAZY',
+  };
+  let sourceNamePresets = {};
+
+  function sourceNameFieldLabel(key) {
+    const hit = SOURCE_NAME_FIELDS.find(([k]) => k === key);
+    return hit ? hit[1] : key;
+  }
+
+  function sourceNameRowHTML(key, index, total, checked) {
+    return `<div class="pref-row" data-sn-field-row="${esc(key)}">
+      <label class="check-field" style="flex:1;margin:0">
+        <input type="checkbox" data-sn-field="${esc(key)}" ${checked ? 'checked' : ''}>
+        <span>${esc(sourceNameFieldLabel(key))}</span>
+      </label>
+      <button type="button" data-sn-move="up" ${index === 0 ? 'disabled' : ''}>↑</button>
+      <button type="button" data-sn-move="down" ${index === total - 1 ? 'disabled' : ''}>↓</button>
+    </div>`;
+  }
+
+  function sourceNameEditorHTML(data) {
+    const fallback = {
+      Fields: ['part', 'range', 'resolution', 'fps', 'size', 'bitrate', 'platform', 'group'],
+      Separator: ' · ',
+      Compact: false,
+    };
+    const fmt = (data && data.Format) || fallback;
+    sourceNamePresets = (data && data.Presets) || {};
+    const selected = {};
+    (fmt.Fields || []).forEach((k) => { selected[k] = true; });
+    const order = [];
+    (fmt.Fields || []).forEach((k) => {
+      if (SOURCE_NAME_FIELDS.some(([f]) => f === k) && order.indexOf(k) < 0) order.push(k);
+    });
+    SOURCE_NAME_FIELDS.forEach(([k]) => { if (order.indexOf(k) < 0) order.push(k); });
+    const rows = order.map((k, i) => sourceNameRowHTML(k, i, order.length, !!selected[k])).join('');
+    const sep = fmt.Separator || ' · ';
+    const sepOptions = [[' · ', '·'], [' | ', '|'], [' / ', '/'], [' ', '空格']];
+    return `
+      <div class="source-name-editor">
+        <div class="row" style="margin-bottom:8px">
+          <span class="muted" style="margin-right:4px">预设</span>
+          <button type="button" data-sn-preset="full">完整</button>
+          <button type="button" data-sn-preset="standard">标准</button>
+          <button type="button" data-sn-preset="compact">紧凑</button>
+          <button type="button" data-sn-preset="minimal">极简</button>
+        </div>
+        <div class="pref-order" id="snFields">${rows}</div>
+        <div class="row" style="margin-top:10px">
+          <label class="check-field">
+            <span>分隔符</span>
+            <select id="snSeparator" style="max-width:120px">
+              ${sepOptions.map(([v, label]) =>
+                `<option value="${esc(v)}" ${sep === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="snCompact" ${fmt.Compact ? 'checked' : ''}>
+            <span>紧凑单位（638M / 5.9M）</span>
+          </label>
+        </div>
+        <p class="muted" style="margin:8px 0 0">预览：<b id="snPreview"></b></p>
+      </div>`;
+  }
+
+  function sourceNameSelectedFields() {
+    return Array.prototype.map.call(
+      document.querySelectorAll('.source-name-editor [data-sn-field]'),
+      (el) => (el.checked ? el.getAttribute('data-sn-field') : ''),
+    ).filter(Boolean);
+  }
+
+  function paintSourceNamePreview() {
+    const out = document.getElementById('snPreview');
+    if (!out) return;
+    const compact = !!(document.getElementById('snCompact') || {}).checked;
+    const sep = (document.getElementById('snSeparator') || {}).value || ' · ';
+    const sample = Object.assign({}, SOURCE_NAME_SAMPLE);
+    if (compact) {
+      sample.size = '638M';
+      sample.bitrate = '5.9M';
+    }
+    const parts = sourceNameSelectedFields().map((k) => sample[k]).filter(Boolean);
+    out.textContent = parts.length ? parts.join(sep) : '默认（文件名）';
+  }
+
+  function refreshSourceNameMoveButtons() {
+    const rows = Array.prototype.slice.call(document.querySelectorAll('#snFields .pref-row'));
+    rows.forEach((row, i) => {
+      const up = row.querySelector('[data-sn-move="up"]');
+      const down = row.querySelector('[data-sn-move="down"]');
+      if (up) up.disabled = i === 0;
+      if (down) down.disabled = i === rows.length - 1;
+    });
+  }
+
+  function moveSourceNameField(btn, dir) {
+    const row = btn.closest('[data-sn-field-row]');
+    const box = document.getElementById('snFields');
+    if (!row || !box) return;
+    if (dir === 'up' && row.previousElementSibling) box.insertBefore(row, row.previousElementSibling);
+    if (dir === 'down' && row.nextElementSibling) box.insertBefore(row.nextElementSibling, row);
+    refreshSourceNameMoveButtons();
+    paintSourceNamePreview();
+  }
+
+  function applySourceNamePreset(name) {
+    const preset = sourceNamePresets[name];
+    const box = document.getElementById('snFields');
+    if (!preset || !box) return;
+    const selected = {};
+    (preset.Fields || []).forEach((k) => { selected[k] = true; });
+    const order = [];
+    (preset.Fields || []).forEach((k) => {
+      if (SOURCE_NAME_FIELDS.some(([f]) => f === k) && order.indexOf(k) < 0) order.push(k);
+    });
+    SOURCE_NAME_FIELDS.forEach(([k]) => { if (order.indexOf(k) < 0) order.push(k); });
+    box.innerHTML = order.map((k, i) => sourceNameRowHTML(k, i, order.length, !!selected[k])).join('');
+    const sep = document.getElementById('snSeparator');
+    if (sep) sep.value = preset.Separator || ' · ';
+    const compact = document.getElementById('snCompact');
+    if (compact) compact.checked = !!preset.Compact;
+    paintSourceNamePreview();
+  }
+
+  async function saveSourceNameFormat() {
+    const format = {
+      Fields: sourceNameSelectedFields(),
+      Separator: (document.getElementById('snSeparator') || {}).value || ' · ',
+      Compact: !!(document.getElementById('snCompact') || {}).checked,
+    };
+    await api('/web/api/source-name-format', {
+      method: 'PUT',
+      body: JSON.stringify({ Format: format }),
+    });
+    toast('片源名称格式已保存');
+  }
+
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, sourcePref] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, sourcePref, sourceName] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -2549,6 +2712,7 @@
       ensureStats(),
       api('/web/api/segments/libraries').catch(() => null),
       api('/web/api/source-preference').catch(() => null),
+      api('/web/api/source-name-format').catch(() => null),
     ]);
     const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
     // 版本检查要请求 GitHub，首次打开会额外等一会；先渲染「检查中…」，
@@ -2756,6 +2920,13 @@
           <button class="primary" data-action="save-source-pref-global">保存片源优先</button>
         </div>
         <p class="muted" style="margin:8px 0 0">只影响客户端自动选第一个版本；手动选版本的客户端仍以用户选择为准。服务端不做转码。</p>
+      </div>
+      <div class="panel" data-sys="playback"><h3>片源名称</h3>
+        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。播放器放不下时用「紧凑」或「极简」；发布组默认放最后。</p>
+        ${sourceNameEditorHTML(sourceName)}
+        <div class="row" style="margin-top:10px">
+          <button class="primary" data-action="save-source-name-format">保存片源名称</button>
+        </div>
       </div>
       <div class="panel" data-sys="playback"><h3>并发与播放保护</h3>
         <div class="kv">
@@ -3043,6 +3214,7 @@
         </details>
       </div>`;
     applySystemTab();
+    paintSourceNamePreview();
     loadStoragePanel(true);
     api('/web/api/update-check').then((u) => {
       const el = $('#latestVer');
@@ -4044,6 +4216,9 @@
         if (!userDetail) throw new Error('用户信息已过期，请重新打开');
         await saveSourcePreference('user', userDetail.id);
         break;
+      case 'save-source-name-format':
+        await saveSourceNameFormat();
+        break;
       case 'delete-item': {
         const type = el.dataset.type || '';
         const scope = type === 'Series'
@@ -4737,6 +4912,18 @@
       applySourcePreset(prefPreset.closest('.source-pref'), prefPreset.getAttribute('data-pref-preset'));
       return;
     }
+    const snMove = e.target.closest('[data-sn-move]');
+    if (snMove) {
+      e.preventDefault();
+      moveSourceNameField(snMove, snMove.getAttribute('data-sn-move'));
+      return;
+    }
+    const snPreset = e.target.closest('[data-sn-preset]');
+    if (snPreset) {
+      e.preventDefault();
+      applySourceNamePreset(snPreset.getAttribute('data-sn-preset'));
+      return;
+    }
     const el = e.target.closest('[data-action]');
     if (!el) return;
     if (el.tagName === 'SELECT') return; // select 交给 change 处理
@@ -4758,6 +4945,11 @@
     if (e.target.id === 'upInherit') {
       const editor = document.getElementById('upEditor');
       if (editor) editor.style.opacity = e.target.checked ? '.45' : '1';
+      return;
+    }
+    if (e.target.id === 'snSeparator' || e.target.id === 'snCompact' ||
+      e.target.hasAttribute('data-sn-field')) {
+      paintSourceNamePreview();
       return;
     }
     if (e.target.name === 'userLibMode') {
