@@ -2,6 +2,7 @@ package strm
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -276,19 +277,42 @@ var releaseGroupCanonical = func() map[string]string {
 	return out
 }()
 
+// 一条大正则替代逐组遍历；长名字放前面，避免 ADWeb 抢在 Nest@ADWeb 前面。
+// 只在连字符/下划线后的片段里找，避免把片名里的 Sunny 当成发布组。
+var releaseGroupAnywhere = func() *regexp.Regexp {
+	groups := append([]string(nil), knownReleaseGroups...)
+	sort.SliceStable(groups, func(i, j int) bool { return len(groups[i]) > len(groups[j]) })
+	parts := make([]string, len(groups))
+	for i, g := range groups {
+		parts[i] = regexp.QuoteMeta(g)
+	}
+	return regexp.MustCompile(`(?i)(?:^|[^0-9A-Za-z])(` + strings.Join(parts, "|") + `)(?:[^0-9A-Za-z]|$)`)
+}()
+
 // detectReleaseGroup 优先认已知发布组，再退回文件名末尾的 -Group。
-// 已知组只检查末尾候选和方括号内容，避免每个文件都遍历 200 个名字。
 func detectReleaseGroup(stem string) string {
-	trimmed := strings.TrimRight(stem, " \t.)]】")
-	for i := len(trimmed) - 1; i >= 0; i-- {
-		if !isGroupSeparator(trimmed[i]) {
+	best, bestAt := "", len(stem)+1
+	for i := 0; i < len(stem); i++ {
+		if stem[i] != '-' && stem[i] != '_' {
 			continue
 		}
-		cand := strings.TrimSpace(trimmed[i+1:])
-		if g := knownGroup(cand); g != "" {
+		loc := releaseGroupAnywhere.FindStringSubmatchIndex(stem[i+1:])
+		if loc == nil {
+			continue
+		}
+		abs := i + 1 + loc[2]
+		cand := stem[i+1+loc[2] : i+1+loc[3]]
+		// 多个候选时取文件里更靠前的那个；同一位置保留更长的名字。
+		if abs < bestAt || (abs == bestAt && len(cand) > len(best)) {
+			best, bestAt = cand, abs
+		}
+	}
+	if best != "" {
+		if g := knownGroup(best); g != "" {
 			return g
 		}
 	}
+
 	matches := reBracketTag.FindAllStringSubmatch(stem, -1)
 	for _, loc := range matches {
 		cand := loc[1]
@@ -329,15 +353,6 @@ func knownGroup(cand string) string {
 		return ""
 	}
 	return releaseGroupCanonical[strings.ToLower(cand)]
-}
-
-func isGroupSeparator(b byte) bool {
-	switch b {
-	case '.', ' ', '_', '-', '[', ']', '(', ')':
-		return true
-	}
-	// 中文标点是多字节，按字节扫描时不会命中；候选内容里的中文会被完整保留。
-	return false
 }
 
 func hasTechnicalMarker(s string) bool {

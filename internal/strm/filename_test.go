@@ -228,14 +228,15 @@ func TestParsePlatformPatterns(t *testing.T) {
 // 发布组可能带空格、@、中英文混排，也可能在方括号里。
 func TestParseReleaseGroupPatterns(t *testing.T) {
 	cases := map[string]string{
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Amor压制组.mkv":     "Amor压制组",
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-7³ACG.mkv":       "7³ACG",
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Mo Cuishle.mkv":  "Mo Cuishle",
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Nest@ADWeb.mkv":  "Nest@ADWeb",
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Pure@HDSWEB.mkv": "Pure@HDSWEB",
-		"[VCB-Studio] 剧名 2024 1080p.mkv":                     "VCB-Studio",
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-MWeb.mkv":        "MWeb",
-		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-HHWEB.mkv":       "HHWEB",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Amor压制组.mkv":                           "Amor压制组",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-7³ACG.mkv":                             "7³ACG",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Mo Cuishle.mkv":                        "Mo Cuishle",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Nest@ADWeb.mkv":                        "Nest@ADWeb",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Pure@HDSWEB.mkv":                       "Pure@HDSWEB",
+		"[VCB-Studio] 剧名 2024 1080p.mkv":                                           "VCB-Studio",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-MWeb.mkv":                              "MWeb",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-HHWEB.mkv":                             "HHWEB",
+		"若能与你共乘海浪之上.2019.1080p.内封字幕.中文字幕-Nekomoe.kissaten&VCB-Studio. .HDHIVE.mkv": "VCB-Studio",
 	}
 	for in, want := range cases {
 		if got := Parse(in).ReleaseGroup; got != want {
