@@ -309,8 +309,9 @@ func detectReleaseGroup(stem string) string {
 		}
 		abs := i + 1 + loc[2]
 		cand := stem[i+1+loc[2] : i+1+loc[3]]
-		// 多个候选时取文件里更靠前的那个；同一位置保留更长的名字。
-		if abs < bestAt || (abs == bestAt && len(cand) > len(best)) {
+		// 多个候选时优先保留更完整的名字（QHstudIo 优于 bit），
+		// 长度相同再取文件里更靠前的。
+		if len(cand) > len(best) || (len(cand) == len(best) && abs < bestAt) {
 			best, bestAt = cand, abs
 		}
 	}

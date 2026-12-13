@@ -241,6 +241,7 @@ func TestParseReleaseGroupPatterns(t *testing.T) {
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-nowys.liubin.mkv":                      "NowYS",
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Grym@BTNET.mkv":                        "Grym@BTNET",
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-QHstudIo.mkv":                          "QHstudIo",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-bit-QHstudIo.mkv":                      "QHstudIo",
 	}
 	for in, want := range cases {
 		if got := Parse(in).ReleaseGroup; got != want {
