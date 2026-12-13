@@ -234,6 +234,7 @@ func TestParseReleaseGroupPatterns(t *testing.T) {
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Nest@ADWeb.mkv":                        "Nest@ADWeb",
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Pure@HDSWEB.mkv":                       "Pure@HDSWEB",
 		"[VCB-Studio] 剧名 2024 1080p.mkv":                                           "VCB-Studio",
+		"[VCB] 剧名 2024 [1080p][x264][AAC].mkv":                                     "VCB",
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-MWeb.mkv":                              "MWeb",
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-HHWEB.mkv":                             "HHWEB",
 		"若能与你共乘海浪之上.2019.1080p.内封字幕.中文字幕-Nekomoe.kissaten&VCB-Studio. .HDHIVE.mkv": "VCB-Studio",

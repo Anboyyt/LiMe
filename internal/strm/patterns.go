@@ -331,6 +331,17 @@ func detectReleaseGroup(stem string) string {
 			return g
 		}
 	}
+	// 开头方括号通常是组名，例如 "[VCB] 剧名 [1080p]"。
+	// 后面的方括号多是分辨率/编码，缩写组名不能因为最后一个是技术标签就丢掉。
+	if strings.HasPrefix(strings.TrimSpace(stem), "[") && len(matches) > 0 {
+		cand := strings.TrimSpace(matches[0][1])
+		if cand == "" {
+			cand = strings.TrimSpace(matches[0][2])
+		}
+		if cand != "" && len(cand) <= 40 && !isTechnicalTag(cand) {
+			return cand
+		}
+	}
 	if len(matches) > 0 {
 		last := matches[len(matches)-1]
 		cand := strings.TrimSpace(last[1])
