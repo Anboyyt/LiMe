@@ -1167,14 +1167,12 @@
     }
 
     const rows = (libs || []).map((l) => `
-      <tr draggable="true" data-id="${esc(l.ID)}">
-        <td>${esc(l.Name)}</td>
+      <tr data-id="${esc(l.ID)}" data-sort-row>
+        <td><span class="drag-handle" title="拖动排序">⋮⋮</span>${esc(l.Name)}</td>
         <td>${esc(KIND_LABEL[l.Kind] || l.Kind)}</td>
         <td class="muted" style="word-break:break-all">${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}</td>
         <td>${l.Items || 0}</td>
         ${admin ? `<td style="white-space:nowrap">
-          <button data-action="move-lib" data-id="${esc(l.ID)}" data-dir="up" title="上移">↑</button>
-          <button data-action="move-lib" data-id="${esc(l.ID)}" data-dir="down" title="下移">↓</button>
           <button data-action="scan-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">扫描</button>
           <button data-action="edit-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}" data-path="${esc(l.Path)}" data-kind="${esc(l.Kind)}">编辑</button>
           <button class="danger" data-action="delete-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">删除</button>
@@ -1256,58 +1254,98 @@
       </div>`;
 
     renderLibPathList();
-    setupLibDrag();
   }
 
-  // ---------- 媒体库拖拽排序 ----------
-  let libDragID = null;
+  // ---------- 通用拖动排序（鼠标 / 触摸 / 触控笔） ----------
+  // 只从 .drag-handle 起拖，避免和复选框、按钮、输入框抢事件；
+  // 手机上给 handle 设 touch-action:none，拖动时页面不会跟着滚动。
+  let sortDrag = null;
 
-  function setupLibDrag() {
-    const tbody = $('#libTableBody');
-    if (!tbody) return;
-    tbody.querySelectorAll('tr[data-id]').forEach((tr) => {
-      tr.addEventListener('dragstart', (e) => {
-        libDragID = tr.dataset.id;
-        tr.classList.add('dragging');
-        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-      });
-      tr.addEventListener('dragend', () => {
-        tr.classList.remove('dragging');
-        tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('drop-target'));
-        libDragID = null;
-      });
-      tr.addEventListener('dragover', (e) => {
-        if (!libDragID || tr.dataset.id === libDragID) return;
-        e.preventDefault();
-        tr.classList.add('drop-target');
-      });
-      tr.addEventListener('dragleave', () => tr.classList.remove('drop-target'));
-      tr.addEventListener('drop', async (e) => {
-        e.preventDefault();
-        tr.classList.remove('drop-target');
-        const fromID = libDragID;
-        const toID = tr.dataset.id;
-        if (!fromID || fromID === toID) return;
-        const ids = (state.libCache || []).map((l) => l.ID);
-        const from = ids.indexOf(fromID);
-        const to = ids.indexOf(toID);
-        if (from < 0 || to < 0) return;
-        ids.splice(from, 1);
-        ids.splice(to, 0, fromID);
-        try {
-          await api('/web/api/libraries/reorder', {
-            method: 'POST',
-            body: JSON.stringify({ Ids: ids }),
-          });
-          await ensureStats(true);
-          await renderLibraries();
-          toast('顺序已保存');
-        } catch (err) {
-          toast(err.message || '排序失败', true);
-        }
-      });
-    });
+  function finishSortDrag(e) {
+    if (!sortDrag || (e && e.pointerId !== sortDrag.pointerId)) return;
+    const state = sortDrag;
+    sortDrag = null;
+    state.row.classList.remove('sort-dragging');
+    document.body.classList.remove('sorting');
+    try { state.handle.releasePointerCapture(state.pointerId); } catch (err) {}
+    if (state.moved) {
+      state.container.dispatchEvent(new CustomEvent('sortchange', { bubbles: true }));
+    }
   }
+
+  document.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.drag-handle');
+    if (!handle || e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const row = handle.closest('[data-sort-row]');
+    const container = row && row.parentElement;
+    if (!row || !container) return;
+    e.preventDefault();
+    sortDrag = {
+      pointerId: e.pointerId,
+      row,
+      container,
+      handle,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+    };
+    try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+    row.classList.add('sort-dragging');
+    document.body.classList.add('sorting');
+  });
+
+  document.addEventListener('pointermove', (e) => {
+    if (!sortDrag || e.pointerId !== sortDrag.pointerId) return;
+    if (!sortDrag.moved &&
+      (Math.abs(e.clientX - sortDrag.startX) > 4 || Math.abs(e.clientY - sortDrag.startY) > 4)) {
+      sortDrag.moved = true;
+    }
+    if (!sortDrag.moved) return;
+    e.preventDefault();
+    // 靠近视口上下边缘时自动滚动，长列表在手机上也能拖到屏幕外。
+    const edge = 48;
+    if (e.clientY < edge) window.scrollBy(0, -12);
+    else if (e.clientY > window.innerHeight - edge) window.scrollBy(0, 12);
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const target = under && under.closest('[data-sort-row]');
+    if (!target || target === sortDrag.row || target.parentElement !== sortDrag.container) return;
+    const rect = target.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    sortDrag.container.insertBefore(sortDrag.row, before ? target : target.nextSibling);
+  });
+
+  document.addEventListener('pointerup', finishSortDrag);
+  document.addEventListener('pointercancel', finishSortDrag);
+
+  async function saveLibraryOrder(container) {
+    const ids = Array.prototype.map.call(
+      container.querySelectorAll('tr[data-id]'),
+      (tr) => tr.dataset.id,
+    );
+    if (!ids.length) return;
+    try {
+      await api('/web/api/libraries/reorder', {
+        method: 'POST',
+        body: JSON.stringify({ Ids: ids }),
+      });
+      await ensureStats(true);
+      await renderLibraries();
+      toast('顺序已保存');
+    } catch (err) {
+      toast(err.message || '排序失败', true);
+      await renderLibraries();
+    }
+  }
+
+  document.addEventListener('sortchange', (e) => {
+    const el = e.target;
+    if (el.id === 'libTableBody') {
+      saveLibraryOrder(el);
+      return;
+    }
+    if (el.id === 'snFields') paintSourceNamePreview();
+  });
 
   // ---------- 文件夹选择弹窗（Emby 式） ----------
   let dirState = null;
@@ -2421,11 +2459,10 @@
   }
 
   function sourceOrderRowsHTML(order) {
-    return normalizeSourceOrder(order).map((tier, i, list) => `
-      <div class="pref-row" data-pref-tier="${esc(tier)}">
+    return normalizeSourceOrder(order).map((tier) => `
+      <div class="pref-row" data-pref-tier="${esc(tier)}" data-sort-row>
+        <span class="drag-handle" title="拖动排序">⋮⋮</span>
         <span class="pref-name">${esc(SOURCE_RANGE_LABELS[tier] || tier)}</span>
-        <button type="button" data-pref-move="up" ${i === 0 ? 'disabled' : ''}>↑</button>
-        <button type="button" data-pref-move="down" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
       </div>`).join('');
   }
 
@@ -2438,7 +2475,7 @@
     return `
       <div class="source-pref" data-prefix="${esc(prefix)}">
         <div class="row" style="margin-bottom:8px">
-          <span class="muted" style="margin-right:4px">动态范围顺序（上优先）</span>
+          <span class="muted" style="margin-right:4px">拖动排序（上优先）</span>
           <button type="button" data-pref-preset="quality">画质优先</button>
           <button type="button" data-pref-preset="dv">DV 优先</button>
           <button type="button" data-pref-preset="hdr">HDR 优先</button>
@@ -2483,29 +2520,6 @@
       Resolution: res === 'range' ? 'range' : 'first',
       MaxHeight: isFinite(mh) ? mh : 0,
     };
-  }
-
-  function refreshPrefMoveButtons(box) {
-    if (!box) return;
-    const rows = box.querySelectorAll('.pref-row');
-    Array.prototype.forEach.call(rows, (row, i) => {
-      const up = row.querySelector('[data-pref-move="up"]');
-      const down = row.querySelector('[data-pref-move="down"]');
-      if (up) up.disabled = i === 0;
-      if (down) down.disabled = i === rows.length - 1;
-    });
-  }
-
-  function moveSourceTier(btn, dir) {
-    const box = btn.closest('.pref-order');
-    const row = btn.closest('.pref-row');
-    if (!box || !row) return;
-    if (dir === 'up' && row.previousElementSibling) {
-      box.insertBefore(row, row.previousElementSibling);
-    } else if (dir === 'down' && row.nextElementSibling) {
-      box.insertBefore(row.nextElementSibling, row);
-    }
-    refreshPrefMoveButtons(box);
   }
 
   function applySourcePreset(root, name) {
@@ -2567,14 +2581,13 @@
     return hit ? hit[1] : key;
   }
 
-  function sourceNameRowHTML(key, index, total, checked) {
-    return `<div class="pref-row" data-sn-field-row="${esc(key)}">
+  function sourceNameRowHTML(key, checked) {
+    return `<div class="pref-row" data-sn-field-row="${esc(key)}" data-sort-row>
+      <span class="drag-handle" title="拖动排序">⋮⋮</span>
       <label class="check-field" style="flex:1;margin:0">
         <input type="checkbox" data-sn-field="${esc(key)}" ${checked ? 'checked' : ''}>
         <span>${esc(sourceNameFieldLabel(key))}</span>
       </label>
-      <button type="button" data-sn-move="up" ${index === 0 ? 'disabled' : ''}>↑</button>
-      <button type="button" data-sn-move="down" ${index === total - 1 ? 'disabled' : ''}>↓</button>
     </div>`;
   }
 
@@ -2593,7 +2606,7 @@
       if (SOURCE_NAME_FIELDS.some(([f]) => f === k) && order.indexOf(k) < 0) order.push(k);
     });
     SOURCE_NAME_FIELDS.forEach(([k]) => { if (order.indexOf(k) < 0) order.push(k); });
-    const rows = order.map((k, i) => sourceNameRowHTML(k, i, order.length, !!selected[k])).join('');
+    const rows = order.map((k) => sourceNameRowHTML(k, !!selected[k])).join('');
     const sep = fmt.Separator || ' · ';
     const sepOptions = [[' · ', '·'], [' | ', '|'], [' / ', '/'], [' ', '空格']];
     return `
@@ -2644,26 +2657,6 @@
     out.textContent = parts.length ? parts.join(sep) : '默认（文件名）';
   }
 
-  function refreshSourceNameMoveButtons() {
-    const rows = Array.prototype.slice.call(document.querySelectorAll('#snFields .pref-row'));
-    rows.forEach((row, i) => {
-      const up = row.querySelector('[data-sn-move="up"]');
-      const down = row.querySelector('[data-sn-move="down"]');
-      if (up) up.disabled = i === 0;
-      if (down) down.disabled = i === rows.length - 1;
-    });
-  }
-
-  function moveSourceNameField(btn, dir) {
-    const row = btn.closest('[data-sn-field-row]');
-    const box = document.getElementById('snFields');
-    if (!row || !box) return;
-    if (dir === 'up' && row.previousElementSibling) box.insertBefore(row, row.previousElementSibling);
-    if (dir === 'down' && row.nextElementSibling) box.insertBefore(row.nextElementSibling, row);
-    refreshSourceNameMoveButtons();
-    paintSourceNamePreview();
-  }
-
   function applySourceNamePreset(name) {
     const preset = sourceNamePresets[name];
     const box = document.getElementById('snFields');
@@ -2675,7 +2668,7 @@
       if (SOURCE_NAME_FIELDS.some(([f]) => f === k) && order.indexOf(k) < 0) order.push(k);
     });
     SOURCE_NAME_FIELDS.forEach(([k]) => { if (order.indexOf(k) < 0) order.push(k); });
-    box.innerHTML = order.map((k, i) => sourceNameRowHTML(k, i, order.length, !!selected[k])).join('');
+    box.innerHTML = order.map((k) => sourceNameRowHTML(k, !!selected[k])).join('');
     const sep = document.getElementById('snSeparator');
     if (sep) sep.value = preset.Separator || ' · ';
     const compact = document.getElementById('snCompact');
@@ -2914,7 +2907,7 @@
         <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源优先</h3>
-        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。用户可以在「用户 → 播放」里单独覆盖；这里是没有单独配置时的全局默认。</p>
+        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。直接拖动左侧 ⋮⋮ 调整顺序；用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>
         ${sourcePrefEditorHTML('gp', sourcePref && (sourcePref.Global || sourcePref.Default))}
         <div class="row" style="margin-top:10px">
           <button class="primary" data-action="save-source-pref-global">保存片源优先</button>
@@ -2922,7 +2915,7 @@
         <p class="muted" style="margin:8px 0 0">只影响客户端自动选第一个版本；手动选版本的客户端仍以用户选择为准。服务端不做转码。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源名称</h3>
-        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。播放器放不下时用「紧凑」或「极简」；发布组默认放最后。</p>
+        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。直接拖动左侧 ⋮⋮ 调整顺序；播放器放不下时用「紧凑」或「极简」，发布组默认放最后。</p>
         ${sourceNameEditorHTML(sourceName)}
         <div class="row" style="margin-top:10px">
           <button class="primary" data-action="save-source-name-format">保存片源名称</button>
@@ -4120,12 +4113,6 @@
         state.libPaths = null;
         await renderLibraries();
         break;
-      case 'move-lib':
-        await api(`/web/api/libraries/${encodeURIComponent(el.dataset.id)}/move?dir=${el.dataset.dir}`,
-          { method: 'POST' });
-        await ensureStats(true);
-        await renderLibraries();
-        break;
       case 'scan-lib':
         await api(`/web/api/libraries/${encodeURIComponent(el.dataset.id)}/scan`, { method: 'POST' });
         toast(`开始扫描：${el.dataset.name}`);
@@ -4900,22 +4887,10 @@
       applyTemplate(tpl.dataset.template);
       return;
     }
-    const prefMove = e.target.closest('[data-pref-move]');
-    if (prefMove) {
-      e.preventDefault();
-      moveSourceTier(prefMove, prefMove.getAttribute('data-pref-move'));
-      return;
-    }
     const prefPreset = e.target.closest('[data-pref-preset]');
     if (prefPreset) {
       e.preventDefault();
       applySourcePreset(prefPreset.closest('.source-pref'), prefPreset.getAttribute('data-pref-preset'));
-      return;
-    }
-    const snMove = e.target.closest('[data-sn-move]');
-    if (snMove) {
-      e.preventDefault();
-      moveSourceNameField(snMove, snMove.getAttribute('data-sn-move'));
       return;
     }
     const snPreset = e.target.closest('[data-sn-preset]');

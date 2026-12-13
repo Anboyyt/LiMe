@@ -181,6 +181,84 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// media_patterns.yaml 里的平台写法很多带空格、连字符和加号，必须能识别。
+func TestParsePlatformPatterns(t *testing.T) {
+	cases := map[string]string{
+		"剧名.2024.S01E01.1080p.B-Global.WEB-DL.mkv":           "B-Global",
+		"剧名.2024.S01E01.1080p.Hami Video.WEB-DL.mkv":         "Hami",
+		"剧名.2024.S01E01.1080p.LINE TV.WEB-DL.mkv":            "LINETV",
+		"剧名.2024.S01E01.2160p.AppleTV+.WEB-DL.mkv":           "AppleTV+",
+		"剧名.2024.S01E01.2160p.Disney+.WEB-DL.mkv":            "Disney+",
+		"剧名.2024.S01E01.1080p.Paramount+.WEB-DL.mkv":         "Paramount+",
+		"剧名.2024.S01E01.1080p.playWEB.WEB-DL.mkv":            "playWEB",
+		"剧名.2024.S01E01.1080p.YouTube.WEB-DL.mkv":            "YouTube",
+		"剧名.2024.S01E01.1080p.TVING.WEB-DL.mkv":              "TVING",
+		"剧名.2024.S01E01.2160p.HMAX.WEB-DL.mkv":               "MAX",
+		"剧名.2024.S01E01.1080p.IQiyi.WEB-DL.mkv":              "iQIYI",
+		"剧名.2024.S01E01.2160p.Amazon Prime Video.WEB-DL.mkv": "Amazon Prime",
+		"剧名.2024.S01E01.1080p.U-NEXT.WEB-DL.mkv":             "U-NEXT",
+		"剧名.2024.S01E01.1080p.MyTVSuper.WEB-DL.mkv":          "MyTVSuper",
+		"剧名.2024.S01E01.1080p.Crunchyroll.WEB-DL.mkv":        "Crunchyroll",
+		"剧名.2024.S01E01.1080p.CatchPlay.WEB-DL.mkv":          "CATCHPLAY+",
+		"剧名.2024.S01E01.1080p.MyVideo.WEB-DL.mkv":            "MyVideo",
+		"剧名.2024.S01E01.1080p.Netflix.WEB-DL.mkv":            "Netflix",
+		"剧名.2024.S01E01.1080p.Amazon.WEB-DL.mkv":             "Amazon",
+		"剧名.2024.S01E01.1080p.iTunes.WEB-DL.mkv":             "iTunes",
+		"剧名.2024.S01E01.1080p.Bilibili.WEB-DL.mkv":           "Bilibili",
+		"剧名.2024.S01E01.1080p.WOWOW.WEB-DL.mkv":              "WOWOW",
+		"剧名.2024.S01E01.1080p.Abema.WEB-DL.mkv":              "Abema",
+		"剧名.2024.S01E01.1080p.KKTV.WEB-DL.mkv":               "KKTV",
+		"剧名.2024.S01E01.1080p.Baha.WEB-DL.mkv":               "Baha",
+		"剧名.2024.S01E01.1080p.Hulu.WEB-DL.mkv":               "Hulu",
+		"剧名.2024.S01E01.1080p.Viu.WEB-DL.mkv":                "Viu",
+		"剧名.2024.S01E01.1080p.FriDay.WEB-DL.mkv":             "friDay",
+	}
+	for in, want := range cases {
+		if got := Parse(in).Platform; got != want {
+			t.Errorf("%s: Platform = %q, want %q", in, got, want)
+		}
+	}
+
+	// MAX 只认大写平台标记，不能把片名 Mad Max 当成平台。
+	if got := Parse("Mad.Max.2015.1080p.BluRay.x264.mkv").Platform; got != "" {
+		t.Errorf("Mad Max Platform = %q, want empty", got)
+	}
+}
+
+// 发布组可能带空格、@、中英文混排，也可能在方括号里。
+func TestParseReleaseGroupPatterns(t *testing.T) {
+	cases := map[string]string{
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Amor压制组.mkv":     "Amor压制组",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-7³ACG.mkv":       "7³ACG",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Mo Cuishle.mkv":  "Mo Cuishle",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Nest@ADWeb.mkv":  "Nest@ADWeb",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Pure@HDSWEB.mkv": "Pure@HDSWEB",
+		"[VCB-Studio] 剧名 2024 1080p.mkv":                     "VCB-Studio",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-MWeb.mkv":        "MWeb",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-HHWEB.mkv":       "HHWEB",
+	}
+	for in, want := range cases {
+		if got := Parse(in).ReleaseGroup; got != want {
+			t.Errorf("%s: ReleaseGroup = %q, want %q", in, got, want)
+		}
+	}
+
+	// 没有技术标记时，标题末尾的连字符不能当发布组。
+	if got := Parse("Spider-Man").ReleaseGroup; got != "" {
+		t.Errorf("Spider-Man ReleaseGroup = %q, want empty", got)
+	}
+}
+
+// 配置表里的每个发布组/字幕组都要能从末尾识别，避免只覆盖了常见样本。
+func TestAllKnownReleaseGroups(t *testing.T) {
+	for _, group := range knownReleaseGroups {
+		in := "剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-" + group + ".mkv"
+		if got := Parse(in).ReleaseGroup; got != group {
+			t.Errorf("%q: ReleaseGroup = %q, want %q", group, got, group)
+		}
+	}
+}
+
 func checkStr(t *testing.T, field, got, want string) {
 	t.Helper()
 	if got != want {

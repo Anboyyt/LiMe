@@ -57,7 +57,6 @@ var (
 	reFPS      = regexp.MustCompile(`(?i)(\d{1,3}(?:\.\d+)?)\s?fps`)
 	reRange    = regexp.MustCompile(`(?i)(?:^|[.\s_\-])(SDR|HDR10\+|HDR10|HDR|DoVi|DV)(?:[.\s_\-]|$)`)
 	reSource   = regexp.MustCompile(`(?i)(?:^|[.\s_\-])(WEB-?DL|WEBRip|BluRay|BDRip|HDTV|Remux|WEB)(?:[.\s_\-]|$)`)
-	reGroup    = regexp.MustCompile(`-([A-Za-z0-9]+)$`)
 	// 分盘后缀，只认结尾：-cd1 / -cd-2 / _CD3 / .cd4。
 	rePart = regexp.MustCompile(`(?i)[-_.\s]cd[-_.\s]?(\d{1,2})$`)
 	// 番号：整个名字以「字母前缀-数字」开头，后面可以跟 -C / .1080p 等后缀。
@@ -232,10 +231,7 @@ func Parse(name string) Metadata {
 		m.Source = strings.ToUpper(loc[1])
 	}
 
-	if loc := reGroup.FindStringSubmatch(stem); loc != nil {
-		m.ReleaseGroup = loc[1]
-	}
-
+	m.ReleaseGroup = detectReleaseGroup(stem)
 	m.Platform = detectPlatform(stem)
 	m.AudioLang, m.AudioLangName = detectAudioLang(stem)
 
@@ -259,6 +255,13 @@ var platformNames = []string{
 // detectPlatform 在整个文件名上找已知平台 token。
 // 返回空串表示识别不到，通知里直接省略这一行。
 func detectPlatform(stem string) string {
+	// 先走高特异规则，支持 B-Global、Hami Video、Amazon Prime 这类多词平台。
+	for _, m := range platformMatchers {
+		if m.re.MatchString(stem) {
+			return m.name
+		}
+	}
+	// 再走原有的单 token 匹配，覆盖规则表里没列出的平台。
 	tokens := strings.FieldsFunc(stem, func(r rune) bool {
 		switch r {
 		case '.', ' ', '_', '-', '[', ']', '(', ')':

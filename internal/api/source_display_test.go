@@ -42,6 +42,20 @@ func TestSourceDisplayNameWithoutLabelsKeepsOldFormat(t *testing.T) {
 	}
 }
 
+func TestSourceDisplayNameUsesYAMLPatterns(t *testing.T) {
+	s := &store.MediaSource{
+		FileName: "剧名.2024.S01E01.1080p.WEB-DL.B-Global.H.264.AAC2.0-Amor压制组.mkv",
+		Size:     598_000_000,
+	}
+	streams := []*store.MediaStream{{
+		Type: "Video", Height: 1080, VideoRange: "SDR",
+	}}
+	got := sourceDisplayName(s, streams, 5_119_000)
+	if !strings.Contains(got, "B-Global") || !strings.HasSuffix(got, " · B-Global · Amor压制组") {
+		t.Fatalf("name = %q", got)
+	}
+}
+
 func TestSourceDisplayNameWithoutProbeKeepsFileName(t *testing.T) {
 	s := &store.MediaSource{
 		FileName: "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv",
