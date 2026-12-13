@@ -267,6 +267,13 @@ var knownReleaseGroups = []string{
 	"那你来做做看啊字幕组",
 	"Ne",
 	"幻月&FSD字幕组",
+	// 生产库常见、yaml 里没列出的组名。
+	"HiveWeb", "HHWEB", "MWeb", "Cxuan", "Taengoo", "PigGoWEB", "PigoWeb",
+	"AY", "NowYS", "BlackTV", "FROGWeb", "QHstudIo", "OurTV", "RCVR",
+	"PTerWEB", "JKCT", "NGB", "CMCT", "DreamHD", "LAZY", "BIGDOC", "ZeroTV",
+	"LelveTV", "TJUPT", "BTN1", "WADU", "CKOne", "MARK", "ECLiPSE", "OPS",
+	"beAst", "MOMOWEB", "Ftang", "QuickIO", "BLAZE", "Xunlei", "HDVWEB",
+	"BATWEB", "LongWeb", "ParkHD", "DBD-Raws", "bit",
 }
 
 var releaseGroupCanonical = func() map[string]string {
@@ -333,18 +340,59 @@ func detectReleaseGroup(stem string) string {
 			return cand
 		}
 	}
-	if loc := reGroupTail.FindStringSubmatchIndex(stem); loc != nil {
-		cand := stem[loc[2]:loc[3]]
-		if hasTechnicalMarker(stem[:loc[0]]) && !isTechnicalTag(cand) {
-			return cand
+	return genericReleaseGroup(stem)
+}
+
+// genericReleaseGroup 从文件名末尾的连字符片段里猜发布组。
+// 允许组名自带连字符（DBD-Raws），所以不能只取最后一个 - 后面那段；
+// 对每个 - 后面的候选都判断一次，取最长的非技术候选。
+func genericReleaseGroup(stem string) string {
+	best := ""
+	for i := 0; i < len(stem); i++ {
+		if stem[i] != '-' {
+			continue
+		}
+		cand := strings.TrimSpace(stem[i+1:])
+		cand = trimMediaSuffix(cand)
+		if cand == "" || len(cand) > 80 {
+			continue
+		}
+		if !hasTechnicalMarker(stem[:i]) || isTechnicalTag(cand) {
+			continue
+		}
+		if len(cand) > len(best) {
+			best = cand
 		}
 	}
-	return ""
+	return best
+}
+
+func trimMediaSuffix(s string) string {
+	for _, ext := range []string{".mkv", ".mp4", ".ts", ".m2ts", ".avi", ".mov", ".webm", ".rmvb"} {
+		if strings.HasSuffix(strings.ToLower(s), ext) {
+			return s[:len(s)-len(ext)]
+		}
+	}
+	return s
 }
 
 var (
 	reBracketTag = regexp.MustCompile(`\[([^\[\]]+)\]|【([^【】]+)】`)
-	reGroupTail  = regexp.MustCompile(`-([A-Za-z0-9]+)$`)
+	// 整个候选都是技术标签时才跳过；DDHDTV 这类组名不能被 DD 音频规则误杀。
+	reTechnicalTag = regexp.MustCompile(`(?i)^(?:` +
+		`(?:2160p|1080p|720p|480p|4k|8k)` +
+		`|(?:WEB-?DL|WEBRip|BluRay|BDRip|HDTV|Remux|WEB|DL)` +
+		`|(?:H\.?264|H\.?265|HEVC|x264|x265|AVC|AV1|VP9)` +
+		`|(?:DDP[\d.]*|DD\+[\d.]*|E-?AC3|AC3|DD[\d.]*|AAC[\d.]*|DTS(?:[.\s-]?(?:HD(?:[.\s-]?MA)?|X))?[\d.]*|TrueHD[\d.]*|FLAC|OPUS[\d.]*|MP3|LPCM|PCM)` +
+		`|(?:SDR|HDR10\+|HDR10|HDR|DoVi|DV)` +
+		`|(?:HD|MA|HDMA)[\d.]*|(?:HD[.]?MA)[\d.]*` +
+		`|\d+(?:\.\d+)?bit|\d+(?:\.\d+)?fps|\d+Audios?|Atmos|Vivid|UHD|HQ|P[57]` +
+		`)$`)
+	// 候选里夹着明确技术词（ray.REMUX.SDR）时也跳过。
+	reTechnicalAnywhere = regexp.MustCompile(`(?i)(?:^|[.\s_\-])(?:SDR|HDR10\+|HDR10|HDR|DoVi|DV|WEB-?DL|WEBRip|Blu-?Ray|BDRip|HDTV|Remux|DL|H\.?264|H\.?265|HEVC|x264|x265|DDP[\d.]*|DD[\d.]*|AC3|EAC3|AAC[\d.]*|DTS|TrueHD|FLAC|PCM|MP3|OPUS|LPCM|Atmos|Vivid|UHD|中文字幕|内封字幕|简繁字幕|中英字幕|特效字幕|国语配音|粤语配音|国语|粤语|中字)(?:[.\s_\-]|$)`)
+	// 真正的技术尾巴：HD.MA5.1 / 2.8bit.DD5.1 / DD5.1 / MP32.0。
+	// DDHDTV、HDSWEB、HDChina 这类发布组虽然也以 DD/HD 开头，但后面跟的是字母，不会命中。
+	reTechnicalPrefix = regexp.MustCompile(`(?i)^(?:\d|HDMA[\d.]|(?:HD|MA|DDP|DD\+?|AAC|DTS|AC3|EAC3|TrueHD|FLAC|PCM|MP3|OPUS)(?:[\d.]|$))`)
 )
 
 func knownGroup(cand string) string {
@@ -366,15 +414,19 @@ func isTechnicalTag(s string) bool {
 	if ls == "" {
 		return true
 	}
-	switch {
-	case reRes.MatchString(ls), reSource.MatchString(ls), reCodec.MatchString(ls),
-		reAudio.MatchString(ls), reRange.MatchString(ls), reFPS.MatchString(ls),
-		reBitDepth.MatchString(ls):
+	if reTechnicalTag.MatchString(ls) || reTechnicalAnywhere.MatchString(ls) || reTechnicalPrefix.MatchString(ls) {
+		return true
+	}
+	// 只有纯数字/点号的候选也不是组名（2.0、5.1）。
+	if strings.Trim(ls, "0123456789.") == "" {
 		return true
 	}
 	switch ls {
 	case "中文字幕", "内封字幕", "简繁字幕", "简中", "繁中", "字幕", "国语", "粤语", "日语",
-		"双语", "中英字幕", "特效字幕":
+		"英语", "韩语", "双语", "中字", "中英字幕", "特效字幕":
+		return true
+	}
+	if strings.HasSuffix(ls, "字幕") || strings.HasSuffix(ls, "配音") {
 		return true
 	}
 	return false

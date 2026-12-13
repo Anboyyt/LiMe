@@ -237,6 +237,10 @@ func TestParseReleaseGroupPatterns(t *testing.T) {
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-MWeb.mkv":                              "MWeb",
 		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-HHWEB.mkv":                             "HHWEB",
 		"若能与你共乘海浪之上.2019.1080p.内封字幕.中文字幕-Nekomoe.kissaten&VCB-Studio. .HDHIVE.mkv": "VCB-Studio",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-DBD-Raws.mkv":                          "DBD-Raws",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-nowys.liubin.mkv":                      "NowYS",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-Grym@BTNET.mkv":                        "Grym@BTNET",
+		"剧名.2024.S01E01.1080p.WEB-DL.AAC2.0-QHstudIo.mkv":                          "QHstudIo",
 	}
 	for in, want := range cases {
 		if got := Parse(in).ReleaseGroup; got != want {
@@ -247,6 +251,18 @@ func TestParseReleaseGroupPatterns(t *testing.T) {
 	// 没有技术标记时，标题末尾的连字符不能当发布组。
 	if got := Parse("Spider-Man").ReleaseGroup; got != "" {
 		t.Errorf("Spider-Man ReleaseGroup = %q, want empty", got)
+	}
+
+	// 技术尾巴不能被当成组名。
+	for _, in := range []string{
+		"剧名.2024.S01E01.1080p.Blu-ray.REMUX.SDR.H.264.8bit.DTS-HD.MA5.1.2Audios.mkv",
+		"剧名.2013.S01E01.1080i.25fps.HDTV.SDR.MPEG-2.8bit.DD5.1.ts",
+		"剧名.2024.1080p.WEB-DL.AAC2.0-1988.mp4",
+		"剧名.2024.1080p.WEB-DL.AAC2.0-中文字幕.mkv",
+	} {
+		if got := Parse(in).ReleaseGroup; got != "" {
+			t.Errorf("%s: ReleaseGroup = %q, want empty", in, got)
+		}
 	}
 }
 
