@@ -1245,6 +1245,164 @@
   }
 
   // ---------- 详情 ----------
+  // ---------- 媒体信息卡片 ----------
+  const STREAM_LANG = {
+    chi: '中文', zho: '中文', eng: '英语', jpn: '日语', kor: '韩语', yue: '粤语',
+    fre: '法语', fra: '法语', ger: '德语', deu: '德语', spa: '西班牙语',
+    ita: '意大利语', por: '葡萄牙语', rus: '俄语', tha: '泰语', vie: '越南语',
+    ara: '阿拉伯语', hin: '印地语', und: '未标注',
+  };
+
+  function streamCodec(codec) {
+    const c = String(codec || '').toLowerCase();
+    const map = {
+      h264: 'H.264', avc: 'H.264', h265: 'HEVC', hevc: 'HEVC',
+      av1: 'AV1', vp9: 'VP9', mpeg2: 'MPEG-2', vc1: 'VC-1',
+      eac3: 'EAC3', ac3: 'AC3', aac: 'AAC', dts: 'DTS', truehd: 'TrueHD',
+      flac: 'FLAC', opus: 'OPUS', mp3: 'MP3', pcm: 'PCM', lpcm: 'LPCM',
+      subrip: 'SUBRIP', srt: 'SUBRIP', ass: 'ASS', ssa: 'SSA',
+      pgs: 'PGS', vobsub: 'VOBSUB', mov_text: 'MOV_TEXT', webvtt: 'WEBVTT',
+    };
+    return map[c] || (c ? c.toUpperCase() : '');
+  }
+
+  function streamRange(st) {
+    const t = String(st.VideoRangeType || '').toUpperCase();
+    if (t === 'DOVI' || t === 'DOLBYVISION') return 'Dolby Vision';
+    if (t === 'HDR10+') return 'HDR10+';
+    if (t === 'HDR10') return 'HDR10';
+    if (t === 'HLG') return 'HLG';
+    const r = String(st.VideoRange || '').toUpperCase();
+    if (r === 'DOVI' || r === 'DV') return 'Dolby Vision';
+    return r || '';
+  }
+
+  function streamLang(code) {
+    const c = String(code || '').toLowerCase();
+    return STREAM_LANG[c] || code || '';
+  }
+
+  function streamBool(v) { return v ? '是' : '否'; }
+
+  function streamBitrate(n) {
+    if (!n) return '';
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + ' mbps';
+    return Math.round(n / 1e3) + ' kbps';
+  }
+
+  function streamFrameRate(n) {
+    if (!n) return '';
+    return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)));
+  }
+
+  function streamSampleRate(n) {
+    if (!n) return '';
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' Hz';
+  }
+
+  function streamRows(pairs) {
+    return pairs.filter(([, v]) => v !== '' && v !== null && v !== undefined)
+      .map(([k, v]) => `<div class="stream-row"><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`)
+      .join('');
+  }
+
+  const STREAM_ICON = {
+    Video: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>',
+    Audio: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 5v14M16 8v8M20 10v4"/></svg>',
+    Subtitle: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6 14h5M13 14h5M6 17h8"/></svg>',
+  };
+
+  function streamCard(st) {
+    const type = st.Type === 'Audio' ? 'Audio' : (st.Type === 'Subtitle' ? 'Subtitle' : 'Video');
+    const label = { Video: '视频', Audio: '音频', Subtitle: '字幕' }[type];
+    const title = st.DisplayTitle || st.Title || '';
+    let pairs;
+    if (type === 'Video') {
+      pairs = [
+        ['标题', title],
+        ['编码器', streamCodec(st.Codec)],
+        ['用户配置', st.Profile],
+        ['等级', st.Level ? Math.round(st.Level) : ''],
+        ['分辨率', st.Width && st.Height ? `${st.Width}×${st.Height}` : ''],
+        ['长宽比', st.AspectRatio],
+        ['交错', streamBool(st.IsInterlaced)],
+        ['帧率', streamFrameRate(st.AverageFrameRate || st.RealFrameRate)],
+        ['比特率', streamBitrate(st.BitRate)],
+        ['视频范围', streamRange(st)],
+        ['位深度', st.BitDepth ? `${st.BitDepth} bit` : ''],
+        ['像素格式', st.PixelFormat],
+        ['色彩原色', st.ColorPrimaries],
+        ['色彩传输', st.ColorTransfer],
+      ];
+    } else if (type === 'Audio') {
+      pairs = [
+        ['标题', title],
+        ['内嵌标题', st.Title && st.Title !== title ? st.Title : ''],
+        ['语言', streamLang(st.Language)],
+        ['编码器', streamCodec(st.Codec)],
+        ['配置', st.Profile],
+        ['布局', st.ChannelLayout],
+        ['频道', st.Channels ? `${st.Channels} ch` : ''],
+        ['比特率', streamBitrate(st.BitRate)],
+        ['采样率', streamSampleRate(st.SampleRate)],
+        ['默认', streamBool(st.IsDefault)],
+      ];
+    } else {
+      pairs = [
+        ['标题', title],
+        ['内嵌标题', st.Title && st.Title !== title ? st.Title : ''],
+        ['语言', streamLang(st.Language)],
+        ['编码器', streamCodec(st.Codec)],
+        ['默认', streamBool(st.IsDefault)],
+        ['强制', streamBool(st.IsForced)],
+        ['听力障碍', streamBool(st.IsHearingImpaired)],
+        ['外部', streamBool(st.IsExternal)],
+      ];
+    }
+    return `<div class="stream-card">
+      <div class="stream-card-head"><span class="stream-card-icon">${STREAM_ICON[type]}</span><span>${label}</span></div>
+      ${streamRows(pairs)}
+    </div>`;
+  }
+
+  function mediaStreamCardsHTML(source) {
+    if (!source) return '';
+    const streams = source.MediaStreams || [];
+    const cards = [];
+    ['Video', 'Audio', 'Subtitle'].forEach((type) => {
+      streams.forEach((st) => { if (st.Type === type) cards.push(streamCard(st)); });
+    });
+    return cards.length
+      ? `<div class="stream-cards">${cards.join('')}</div>`
+      : '<p class="muted">这个片源还没有探测到媒体信息，稍后刷新再看。</p>';
+  }
+
+  function mediaInfoSectionHTML(sources) {
+    const list = (sources || []).filter((s) => (s.MediaStreams || []).length);
+    if (!list.length) return '';
+    const picker = list.length > 1 ? `<div class="stream-toolbar">
+      <span class="muted">片源</span>
+      <select id="mediaInfoSource">${list.map((s, i) =>
+        `<option value="${i}">${esc(s.Name || ('片源 ' + (i + 1)))}</option>`).join('')}</select>
+    </div>` : '';
+    return `<section class="detail-section" id="mediaInfoSection">
+      <h2>媒体信息</h2>
+      ${picker}
+      <div id="streamCards">${mediaStreamCardsHTML(list[0])}</div>
+    </section>`;
+  }
+
+  function setupMediaInfo(sources) {
+    const sel = $('#mediaInfoSource');
+    const box = $('#streamCards');
+    if (!sel || !box) return;
+    const list = (sources || []).filter((s) => (s.MediaStreams || []).length);
+    sel.onchange = () => {
+      const s = list[parseInt(sel.value, 10)] || list[0];
+      box.innerHTML = mediaStreamCardsHTML(s);
+    };
+  }
+
   async function renderItem(id, seq) {
     const it = await api('/Items/' + encodeURIComponent(id));
     const ud = it.UserData || {};
@@ -1404,6 +1562,7 @@
         </section>` : ''}
         ${cast ? `<section class="detail-section"><h2>演员</h2><ul class="cast">${cast}</ul></section>` : ''}
         ${sourceHTML}
+        ${mediaInfoSectionHTML(sources)}
         ${childrenHTML}
         ${similarItems.length ? `<section class="detail-section">
           <h2>相似推荐</h2>
@@ -1411,6 +1570,7 @@
         </section>` : ''}
       </div>`;
 
+    setupMediaInfo(sources);
     if (playable) $('#playBtn').onclick = () => playItem(it);
     if (nextItem) $('#nextBtn').onclick = () => playById(nextItem.Id);
     const ovBtn = $('#overviewToggle');

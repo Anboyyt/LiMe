@@ -1287,6 +1287,61 @@ a.cast-name:hover { color: var(--accent); }
 .source-row .path-url { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .source-row .btn { height: 36px; padding: 0 16px; font-size: 12px; }
 
+/* ---------- 媒体信息卡片 ---------- */
+.stream-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -4px 0 16px;
+}
+.stream-toolbar select { max-width: 420px; }
+.stream-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+.stream-card {
+  padding: 14px 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.stream-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 13px;
+  letter-spacing: .08em;
+}
+.stream-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--accent);
+}
+.stream-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 3px 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.stream-row span { color: var(--muted); flex: 0 0 auto; }
+.stream-row b {
+  min-width: 0;
+  color: var(--ink-2);
+  font-weight: 400;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- 播放器 ---------- */
 .player {
   position: fixed;
@@ -1634,6 +1689,8 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .source-row { padding: 12px 2px; gap: 8px; }
   .source-row .path { min-width: 100%; }
   .source-row .btn { flex: 1 1 auto; padding: 0 12px; }
+  .stream-cards { grid-template-columns: 1fr; gap: 10px; }
+  .stream-toolbar select { flex: 1; max-width: none; min-width: 0; }
 
   .player { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
   .player-box { width: 100%; }
