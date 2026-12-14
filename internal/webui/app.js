@@ -40,6 +40,7 @@
     libDraft: null,
     libCache: [],
     libRoots: [],
+    coverPreviewOpen: false,
     apiKeys: [],
     keyUsers: [],
     newKey: null,
@@ -1226,14 +1227,17 @@
           </label>
           <button data-action="save-cover-text">保存</button>
         </div>
-        <div class="cover-grid">
-          ${(covers.Libraries || []).map((l) => `
-            <figure class="cover-tile">
-              <img loading="lazy" alt="${esc(l.Name)}" src="/Items/${encodeURIComponent(l.ID)}/Images/Primary?tag=${encodeURIComponent(l.Tag || covers.Style)}&v=${encodeURIComponent(covers.Style)}&still=1&maxWidth=480"
-                decoding="async" onerror="this.style.display='none'">
-              <figcaption><span>${esc(l.Name)}</span><em>${l.Custom ? '自定义' : (COVER_STYLE_LABEL[covers.Style] || '')}</em></figcaption>
-            </figure>`).join('') || '<p class="muted">还没有媒体库</p>'}
-        </div>
+        <details class="cover-preview" ${state.coverPreviewOpen ? 'open' : ''}>
+          <summary>封面预览 <span class="muted">${(covers.Libraries || []).length} 个</span></summary>
+          <div class="cover-grid">
+            ${(covers.Libraries || []).map((l) => `
+              <figure class="cover-tile">
+                <img loading="lazy" alt="${esc(l.Name)}" src="/Items/${encodeURIComponent(l.ID)}/Images/Primary?tag=${encodeURIComponent(l.Tag || covers.Style)}&v=${encodeURIComponent(covers.Style)}&still=1&maxWidth=480"
+                  decoding="async" onerror="this.style.display='none'">
+                <figcaption><span>${esc(l.Name)}</span><em>${l.Custom ? '自定义' : (COVER_STYLE_LABEL[covers.Style] || '')}</em></figcaption>
+              </figure>`).join('') || '<p class="muted">还没有媒体库</p>'}
+          </div>
+        </details>
         <p class="muted" style="margin:8px 0 0">
           默认生成纯图封面，不再把库名烧进图片；库名由客户端和网页自行显示。
           勾选「封面上烧录库名文字」可恢复旧效果（标题 + 英文副标题 + 背景色）。
@@ -1241,7 +1245,7 @@
         </p>
       </div>` : '';
 
-    $('#view').innerHTML = `${form}${coverPanel}
+    $('#view').innerHTML = `${form}
       <div class="panel">
         <h3>媒体库</h3>
         <table>
@@ -1249,9 +1253,16 @@
           <tbody id="libTableBody">${rows}</tbody>
         </table>
         <p class="muted" style="margin:8px 0 0">按住任意一行拖动可调整顺序（手机长按），松手自动保存。</p>
-      </div>`;
+      </div>${coverPanel}`;
 
     renderLibPathList();
+    // 保存样式/文字会整块重渲染，折叠状态放 state 里，重渲染后还能保持。
+    const coverPreview = $('.cover-preview');
+    if (coverPreview) {
+      coverPreview.addEventListener('toggle', () => {
+        state.coverPreviewOpen = coverPreview.open;
+      });
+    }
   }
 
   // ---------- 通用拖动排序（整行按住拖：鼠标 / 触摸长按 / 触控笔） ----------

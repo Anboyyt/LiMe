@@ -1106,6 +1106,26 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   flex: none;
 }
 
+/* 封面预览默认折叠：收起时图片不渲染，避免一次拉几十张自定义封面 */
+.cover-preview {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.cover-preview > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cover-preview > summary::-webkit-details-marker { display: none; }
+.cover-preview > summary::before { content: "▸"; font-size: 10px; color: var(--muted); }
+.cover-preview[open] > summary::before { content: "▾"; }
+.cover-preview .cover-grid { margin-top: 4px; }
+
 /* 标题文字开关：单独一行，和上面的样式选择隔开；窄屏也不把标签挤成竖排 */
 .cover-text-row {
   margin-top: 12px;
