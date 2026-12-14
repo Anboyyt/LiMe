@@ -1882,20 +1882,46 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .boot-spinner{width:18px;height:18px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:boot-spin .8s linear infinite}
 @keyframes boot-spin{to{transform:rotate(360deg)}}
 
-/* 片源优先 / 片源名称：拖动排序 */
-.pref-order { display: flex; flex-direction: column; gap: 6px; max-width: 420px; }
-.pref-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 10px; border: 1px solid var(--line);
-  border-radius: 8px; background: var(--panel2);
+/* 片源优先 / 片源名称：横向标签流 + 拖动排序。
+   原来每项占一整行 46px，6 + 11 项把面板撑得很高、右边全是空的；
+   改成可换行的 30px 标签，桌面一行能放好几项，面板高度降到原来的三分之一。 */
+.pref-order {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.pref-row .pref-name { flex: 1; font-weight: 600; }
+.pref-row {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 30px; padding: 0 11px 0 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel2);
+  font-size: 13px; line-height: 1; white-space: nowrap;
+}
+.pref-row:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.pref-row .pref-name { font-weight: 600; }
+.pref-rank {
+  flex: none; min-width: 15px;
+  color: var(--muted); font-size: 11px;
+  font-variant-numeric: tabular-nums; text-align: center;
+}
+.pref-row .check-field { gap: 6px; font-size: 13px; }
+.pref-row .check-field input[type="checkbox"] { width: 14px; height: 14px; }
+.pref-row .check-field span { color: var(--muted); }
+.pref-row .check-field input:checked + span { color: var(--text); font-weight: 600; }
+
+.pref-toolbar { gap: 6px; margin: 0 0 8px; }
+.pref-toolbar .muted { font-size: 12px; }
+.pref-toolbar button { padding: 4px 11px; font-size: 12px; border-radius: 999px; }
+.pref-options { gap: 14px; margin-top: 8px; }
+.pref-options select { width: auto; min-width: 72px; padding: 5px 8px; font-size: 12.5px; }
+.pref-preview { margin: 8px 0 0; font-size: 12px; }
+.pref-preview b { color: var(--text); }
 
 .drag-handle {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border-radius: 6px;
+  width: 22px; height: 22px; border-radius: 6px;
   color: var(--muted); cursor: grab; user-select: none; touch-action: none;
-  font-size: 14px; letter-spacing: -3px; line-height: 1;
+  font-size: 12px; letter-spacing: -3px; line-height: 1;
 }
 .drag-handle:hover { background: var(--line); color: var(--text); }
 .drag-handle:active { cursor: grabbing; }

@@ -1281,12 +1281,16 @@
     const container = row && row.parentElement;
     if (!row || !container) return;
     e.preventDefault();
+    // 横向标签流（片源优先 / 片源名称）按左右判定插入位置，纵向列表/表格仍按上下。
+    const cs = getComputedStyle(container);
     sortDrag = {
       pointerId: e.pointerId,
       row,
       container,
       handle,
       moved: false,
+      horizontal: cs.display.indexOf('flex') >= 0 && cs.flexWrap !== 'nowrap' &&
+        cs.flexDirection.indexOf('column') < 0,
       startX: e.clientX,
       startY: e.clientY,
     };
@@ -1311,8 +1315,17 @@
     const target = under && under.closest('[data-sort-row]');
     if (!target || target === sortDrag.row || target.parentElement !== sortDrag.container) return;
     const rect = target.getBoundingClientRect();
-    const before = e.clientY < rect.top + rect.height / 2;
+    let before;
+    if (sortDrag.horizontal) {
+      // 同一行内按左右；跨到其他行按上下。
+      before = e.clientY < rect.top ? true
+        : e.clientY > rect.bottom ? false
+          : e.clientX < rect.left + rect.width / 2;
+    } else {
+      before = e.clientY < rect.top + rect.height / 2;
+    }
     sortDrag.container.insertBefore(sortDrag.row, before ? target : target.nextSibling);
+    renumberPrefRanks(sortDrag.container);
   });
 
   document.addEventListener('pointerup', finishSortDrag);
@@ -1352,6 +1365,7 @@
     }
     const prefRoot = el.closest && el.closest('.source-pref');
     if (prefRoot && el.classList.contains('pref-order')) {
+      renumberPrefRanks(el);
       const prefix = prefRoot.getAttribute('data-prefix');
       if (prefix === 'gp') {
         saveSourcePreference('global', '').catch((err) => toast(err.message || '保存失败', true));
@@ -2480,11 +2494,21 @@
   }
 
   function sourceOrderRowsHTML(order) {
-    return normalizeSourceOrder(order).map((tier) => `
+    return normalizeSourceOrder(order).map((tier, i) => `
       <div class="pref-row" data-pref-tier="${esc(tier)}" data-sort-row>
         <span class="drag-handle" title="拖动排序">⋮⋮</span>
+        <span class="pref-rank">${i + 1}</span>
         <span class="pref-name">${esc(SOURCE_RANGE_LABELS[tier] || tier)}</span>
       </div>`).join('');
+  }
+
+  // 横向标签流里序号只表示先后，拖完按当前顺序重排。
+  function renumberPrefRanks(container) {
+    if (!container) return;
+    Array.prototype.forEach.call(container.querySelectorAll('[data-pref-tier]'), (row, i) => {
+      const rank = row.querySelector('.pref-rank');
+      if (rank) rank.textContent = String(i + 1);
+    });
   }
 
   function sourcePrefEditorHTML(prefix, pref, opts) {
@@ -2495,25 +2519,25 @@
     const maxOptions = [[0, '不限'], [2160, '2160p'], [1080, '1080p'], [720, '720p']];
     return `
       <div class="source-pref" data-prefix="${esc(prefix)}">
-        <div class="row" style="margin-bottom:8px">
-          <span class="muted" style="margin-right:4px">拖动排序，松手自动保存（上优先）</span>
+        <div class="row pref-toolbar">
+          <span class="muted">拖动排序，松手自动保存，越靠前越优先</span>
           <button type="button" data-pref-preset="quality">画质优先</button>
           <button type="button" data-pref-preset="dv">DV 优先</button>
           <button type="button" data-pref-preset="hdr">HDR 优先</button>
           <button type="button" data-pref-preset="sdr">SDR 优先</button>
         </div>
         <div class="pref-order" id="${esc(prefix)}Order">${sourceOrderRowsHTML(order)}</div>
-        <div class="row" style="margin-top:10px">
+        <div class="row pref-options">
           <label class="check-field">
             <span>分辨率与动态范围</span>
-            <select id="${esc(prefix)}Resolution" style="max-width:180px">
+            <select id="${esc(prefix)}Resolution">
               <option value="first" ${resolution === 'first' ? 'selected' : ''}>先比分辨率</option>
               <option value="range" ${resolution === 'range' ? 'selected' : ''}>先比动态范围</option>
             </select>
           </label>
           <label class="check-field">
             <span>最高分辨率</span>
-            <select id="${esc(prefix)}MaxHeight" style="max-width:130px">
+            <select id="${esc(prefix)}MaxHeight">
               ${maxOptions.map(([v, label]) =>
                 `<option value="${v}" ${maxHeight === v ? 'selected' : ''}>${label}</option>`).join('')}
             </select>
@@ -2605,7 +2629,7 @@
   function sourceNameRowHTML(key, checked) {
     return `<div class="pref-row" data-sn-field-row="${esc(key)}" data-sort-row>
       <span class="drag-handle" title="拖动排序">⋮⋮</span>
-      <label class="check-field" style="flex:1;margin:0">
+      <label class="check-field">
         <input type="checkbox" data-sn-field="${esc(key)}" ${checked ? 'checked' : ''}>
         <span>${esc(sourceNameFieldLabel(key))}</span>
       </label>
@@ -2632,18 +2656,18 @@
     const sepOptions = [[' · ', '·'], [' | ', '|'], [' / ', '/'], [' ', '空格']];
     return `
       <div class="source-name-editor">
-        <div class="row" style="margin-bottom:8px">
-          <span class="muted" style="margin-right:4px">预设</span>
+        <div class="row pref-toolbar">
+          <span class="muted">预设</span>
           <button type="button" data-sn-preset="full">完整</button>
           <button type="button" data-sn-preset="standard">标准</button>
           <button type="button" data-sn-preset="compact">紧凑</button>
           <button type="button" data-sn-preset="minimal">极简</button>
         </div>
         <div class="pref-order" id="snFields">${rows}</div>
-        <div class="row" style="margin-top:10px">
+        <div class="row pref-options">
           <label class="check-field">
             <span>分隔符</span>
-            <select id="snSeparator" style="max-width:120px">
+            <select id="snSeparator">
               ${sepOptions.map(([v, label]) =>
                 `<option value="${esc(v)}" ${sep === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}
             </select>
@@ -2653,7 +2677,7 @@
             <span>紧凑单位（638M / 5.9M）</span>
           </label>
         </div>
-        <p class="muted" style="margin:8px 0 0">预览：<b id="snPreview"></b></p>
+        <p class="muted pref-preview">预览：<b id="snPreview"></b></p>
       </div>`;
   }
 
