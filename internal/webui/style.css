@@ -441,6 +441,72 @@ main {
   gap: 10px;
   flex-wrap: wrap;
 }
+/* 行内表单控件默认 width:100%，会让每个下拉独占一行、后面的按钮被挤到下一行，
+   表单面板因此高出一倍。行内改用内容宽度：下拉按选项宽，输入框按 180px 起步再分剩余空间。
+   标了 max-width / min-width 的控件仍然以行内样式为准。 */
+.row > select { width: auto; min-width: 120px; max-width: 100%; }
+.row > input:not([type="checkbox"]):not([type="radio"]) {
+  width: auto;
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 系统页的设置面板统一版式：状态 kv → 设置 .sys-form（宽屏两列、标签对齐）
+   → .sys-actions 操作按钮 → 折叠说明。避免每个面板各用一套行内表单。 */
+.sys-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 10px 18px;
+  margin-top: 12px;
+}
+.sys-form .field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+.sys-form .field > span:first-child {
+  flex: 0 0 88px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sys-form .field > input:not([type="checkbox"]):not([type="radio"]),
+.sys-form .field > select {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sys-form .field.check { gap: 8px; }
+.sys-form .field.check > span { flex: 0 0 auto; color: var(--text); font-size: 13px; }
+.sys-form .field input[type="checkbox"],
+.sys-form .field input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.sys-form .field input[type="number"] { max-width: 120px; }
+.sys-form .field.short > input { max-width: 170px; }
+.sys-form .field > button { flex: none; white-space: nowrap; }
+.sys-form .field.wide { grid-column: 1 / -1; }
+/* 纯数字/短标签面板可以更密：宽屏一行放 4 项 */
+.sys-form.compact { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+@media (max-width: 640px) {
+  .sys-form { grid-template-columns: 1fr; gap: 10px; }
+  .sys-form .field > span:first-child { flex: 0 0 80px; }
+}
+.sys-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
 
 .check-field {
   display: flex;

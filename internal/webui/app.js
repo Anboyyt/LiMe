@@ -118,9 +118,6 @@
     not_found: 'TMDB ID 失效', api_error: '接口错误',
     poster: '海报下载失败', backdrop: '背景图下载失败', logo: '标题图下载失败',
   };
-  const PLAYBACK_MODE = { auto: '自动（失败回退）', strict: '强制解析', off: '关闭' };
-  const playbackModeLabel = (m) => PLAYBACK_MODE[m] || m || '—';
-  const sameStreamLabel = (m) => (m === 'on' ? '强制开启' : m === 'off' ? '关闭' : '自动');
   // 与后端 localPlayers 保持一致；新增播放器两边都要改。
   const LOCAL_PLAYERS = [
     ['vlc', 'VLC'],
@@ -2839,12 +2836,12 @@
           <input id="tmdbKey" placeholder="添加一个 API Key（留空不改）" style="max-width:320px">
           <input id="tmdbProxy" placeholder="代理，如 http://192.0.2.10:7890"
             style="max-width:320px" value="${esc(settings.TMDBProxy || '')}">
-          <button class="primary" data-action="save-settings">保存 TMDB 设置</button>
+          <button class="primary" data-action="save-settings" data-save-group="scrape">保存 TMDB 设置</button>
           ${settings.TMDBKeyCount ? '<button data-action="clear-tmdb-keys">清空 Key</button>' : ''}
         </div>
         <div class="row" style="margin-top:12px">
           <select id="scrapeTimeout" style="max-width:160px">${timeoutOptions.join('')}</select>
-          <button class="primary" data-action="save-settings">保存上限</button>
+          <button class="primary" data-action="save-settings" data-save-group="scrape">保存上限</button>
           <span class="muted">单次刮削上限，到点自动暂停，剩余条目下次继续；选「不限」则一次跑完</span>
         </div>
         <p class="muted" style="margin:8px 0 0">支持多个 Key，刮削时自动轮询；遇到 429 会换下一个。</p>
@@ -2855,7 +2852,7 @@
             <input type="checkbox" id="realtimeMonitor" ${settings.RealtimeMonitor ? 'checked' : ''}>
             <span>实时监控媒体库目录</span>
           </label>
-          <button class="primary" data-action="save-settings">保存监控</button>
+          <button class="primary" data-action="save-settings" data-save-group="basic">保存监控</button>
         </div>
         <p class="muted" style="margin:8px 0 0">新 .strm 出现后立即增量解析并补刮削，等价于 Emby 的实时监控；关闭后只靠定时或手动扫描。</p>
       </div>
@@ -2871,7 +2868,7 @@
             <option value="title" ${settings.SearchMatchOrder === 'person' ? '' : 'selected'}>片名优先（推荐）</option>
             <option value="person" ${settings.SearchMatchOrder === 'person' ? 'selected' : ''}>演员作品优先</option>
           </select>
-          <button class="primary" data-action="save-settings">保存搜索</button>
+          <button class="primary" data-action="save-settings" data-save-group="basic">保存搜索</button>
         </div>
         <div class="row" style="margin-top:10px">
           <label class="check-field">
@@ -2888,7 +2885,7 @@
             ${[[365, '最近 365 天'], [90, '最近 90 天'], [30, '最近 30 天'], [0, '不限']].map(([v, label]) =>
               `<option value="${v}" ${Number(settings.NextUpLookbackDays) === v ? 'selected' : ''}>${label}</option>`).join('')}
           </select>
-          <button class="primary" data-action="save-settings">保存接下来观看</button>
+          <button class="primary" data-action="save-settings" data-save-group="basic">保存接下来观看</button>
         </div>
         <div class="row" style="margin-top:10px">
           <label class="check-field">
@@ -2907,7 +2904,7 @@
             <option value="seasons" ${settings.SeriesView === 'episodes' ? '' : 'selected'}>按季显示（先列季，点进去看集）</option>
             <option value="episodes" ${settings.SeriesView === 'episodes' ? 'selected' : ''}>显示全部集数（按季分组）</option>
           </select>
-          <button class="primary" data-action="save-settings">保存显示</button>
+          <button class="primary" data-action="save-settings" data-save-group="basic">保存显示</button>
         </div>
         <p class="muted" style="margin:8px 0 0">只影响 LiMe 自带 WebUI 的剧集详情页，保存后刷新页面生效。Jellyfin 客户端（SenPlayer / VidHub / Infuse / Flow）的界面由客户端自己渲染，服务端只提供总集数和未看集数字段。</p>
       </div>
@@ -2928,7 +2925,7 @@
             value="${settings.BackupKeep || 3}">
           <input id="backupDir" placeholder="备份目录（默认 ${esc(settings.BackupDirEffective || '')}）" style="min-width:260px"
             value="${esc(settings.BackupDir || '')}">
-          <button class="primary" data-action="save-settings">保存定时</button>
+          <button class="primary" data-action="save-settings" data-save-group="basic">保存定时</button>
         </div>
         <div class="row" style="margin-top:12px">
           <button data-action="backup-now">立即备份</button>
@@ -2943,34 +2940,37 @@
         <p class="muted" style="margin:8px 0 0">扫描、刮削和备份完成后自动记录，保留最近 200 条。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>起播加速</h3>
-        <div class="kv">
-          <div><b>服务端跟跳</b><span>${esc(playbackModeLabel(settings.ResolveMode))}</span></div>
-          <div><b>DirectStreamUrl</b><span>${esc(playbackModeLabel(settings.PlaybackDirectMode))}</span></div>
-          <div><b>播放鉴权</b><span>${settings.StreamRequireAuth ? '需要 token' : '不校验'}</span></div>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <select id="resolveMode">
-            <option value="auto" ${settings.ResolveMode === 'auto' ? 'selected' : ''}>跟跳：自动（推荐）</option>
-            <option value="strict" ${settings.ResolveMode === 'strict' ? 'selected' : ''}>跟跳：强制解析</option>
-            <option value="off" ${settings.ResolveMode === 'off' ? 'selected' : ''}>跟跳：关闭</option>
-          </select>
-          <select id="directMode">
-            <option value="auto" ${settings.PlaybackDirectMode === 'auto' ? 'selected' : ''}>DirectStreamUrl：自动</option>
-            <option value="strict" ${settings.PlaybackDirectMode === 'strict' ? 'selected' : ''}>DirectStreamUrl：强制</option>
-            <option value="off" ${settings.PlaybackDirectMode === 'off' ? 'selected' : ''}>DirectStreamUrl：关闭</option>
-          </select>
-          <label class="check-field">
+        <div class="sys-form">
+          <label class="field">
+            <span>服务端跟跳</span>
+            <select id="resolveMode">
+              <option value="auto" ${settings.ResolveMode === 'auto' ? 'selected' : ''}>自动（推荐）</option>
+              <option value="strict" ${settings.ResolveMode === 'strict' ? 'selected' : ''}>强制解析</option>
+              <option value="off" ${settings.ResolveMode === 'off' ? 'selected' : ''}>关闭</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>DirectStreamUrl</span>
+            <select id="directMode">
+              <option value="auto" ${settings.PlaybackDirectMode === 'auto' ? 'selected' : ''}>自动</option>
+              <option value="strict" ${settings.PlaybackDirectMode === 'strict' ? 'selected' : ''}>强制</option>
+              <option value="off" ${settings.PlaybackDirectMode === 'off' ? 'selected' : ''}>关闭</option>
+            </select>
+          </label>
+          <label class="field check">
             <input type="checkbox" id="streamRequireAuth" ${settings.StreamRequireAuth ? 'checked' : ''}>
             <span>播放端点校验 token</span>
           </label>
-          <button class="primary" data-action="save-settings">保存起播</button>
+        </div>
+        <div class="sys-actions">
+          <button class="primary" data-action="save-settings" data-save-group="playback">保存起播</button>
         </div>
         <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源优先</h3>
         <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。直接拖动左侧 ⋮⋮ 调整顺序，松手自动保存；用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>
         ${sourcePrefEditorHTML('gp', sourcePref && (sourcePref.Global || sourcePref.Default))}
-        <div class="row" style="margin-top:10px">
+        <div class="sys-actions">
           <button class="primary" data-action="save-source-pref-global">保存片源优先</button>
         </div>
         <p class="muted" style="margin:8px 0 0">只影响客户端自动选第一个版本；手动选版本的客户端仍以用户选择为准。服务端不做转码。</p>
@@ -2978,7 +2978,7 @@
       <div class="panel" data-sys="playback"><h3>片源名称</h3>
         <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。直接拖动左侧 ⋮⋮ 调整顺序，松手自动保存；播放器放不下时用「紧凑」或「极简」，发布组默认放最后。</p>
         ${sourceNameEditorHTML(sourceName)}
-        <div class="row" style="margin-top:10px">
+        <div class="sys-actions">
           <button class="primary" data-action="save-source-name-format">保存片源名称</button>
         </div>
       </div>
@@ -2986,57 +2986,61 @@
         <div class="kv">
           <div><b>当前状态</b><span>${settings.PlaybackActive ? '播放中，后台任务会降速' : '空闲，后台任务可全速'}</span></div>
           <div><b>115 上游占用</b><span>${settings.UpstreamActive || 0} / ${settings.UpstreamConcurrency || 6}${settings.UpstreamWaiting ? `，排队 ${settings.UpstreamWaiting}` : ''}</span></div>
-          <div><b>直链预热并发</b><span>${settings.DirectURLConcurrency || 4}</span></div>
-          <div><b>后台任务并发</b><span>${settings.BackgroundConcurrency || 4}，播放时保留 ${settings.PlaybackReserve == null ? 2 : settings.PlaybackReserve}</span></div>
         </div>
-        <div class="row" style="margin-top:12px">
-          <label class="check-field">
+        <div class="sys-form compact">
+          <label class="field">
             <span>115 总并发</span>
-            <input id="upstreamConcurrency" type="number" min="1" max="8" style="width:80px"
-              value="${settings.UpstreamConcurrency || 6}">
+            <input id="upstreamConcurrency" type="number" min="1" max="8" value="${settings.UpstreamConcurrency || 6}">
           </label>
-          <label class="check-field">
+          <label class="field">
             <span>直链预热并发</span>
-            <input id="directURLConcurrency" type="number" min="1" max="6" style="width:80px"
-              value="${settings.DirectURLConcurrency || 4}">
+            <input id="directURLConcurrency" type="number" min="1" max="6" value="${settings.DirectURLConcurrency || 4}">
           </label>
-          <label class="check-field">
+          <label class="field">
             <span>后台并发</span>
-            <input id="backgroundConcurrency" type="number" min="1" max="6" style="width:80px"
-              value="${settings.BackgroundConcurrency || 4}">
+            <input id="backgroundConcurrency" type="number" min="1" max="6" value="${settings.BackgroundConcurrency || 4}">
           </label>
-          <label class="check-field">
+          <label class="field">
             <span>播放预留</span>
-            <input id="playbackReserve" type="number" min="0" max="8" style="width:70px"
+            <input id="playbackReserve" type="number" min="0" max="8"
               value="${settings.PlaybackReserve == null ? 2 : settings.PlaybackReserve}">
           </label>
-          <button class="primary" data-action="save-settings">保存并发</button>
+        </div>
+        <div class="sys-actions">
+          <button class="primary" data-action="save-settings" data-save-group="concurrency">保存并发</button>
         </div>
         <p class="muted" style="margin:8px 0 0">115 总并发是所有直链预热、探测、片头片尾和播放解析共用的硬上限，建议 6，最多 8。直链/后台是分类子上限，实际不会超过总并发。播放中后台会再让出预留槽位，停止 90 秒后恢复。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>多人同播（115 复制）</h3>
-        <div class="kv">
-          <div><b>模式</b><span>${esc(sameStreamLabel(settings.SameStreamMode))}</span></div>
-          <div><b>PanSave 反代</b><span>${esc(settings.SameStreamEntry || '未配置（复制不生效）')}</span></div>
-          <div><b>对外域名</b><span>${esc(settings.SameStreamHosts || '未配置（仅内网可用）')}</span></div>
+        <div class="sys-form">
+          <label class="field">
+            <span>模式</span>
+            <select id="sameStreamMode">
+              <option value="auto" ${settings.SameStreamMode !== 'on' && settings.SameStreamMode !== 'off' ? 'selected' : ''}>自动（推荐）</option>
+              <option value="on" ${settings.SameStreamMode === 'on' ? 'selected' : ''}>强制开启</option>
+              <option value="off" ${settings.SameStreamMode === 'off' ? 'selected' : ''}>关闭</option>
+            </select>
+          </label>
+          <div class="field">
+            <span>PanSave 反代</span>
+            <input id="sameStreamEntries" placeholder="http://192.0.2.10:1886"
+              value="${esc(settings.SameStreamEntries || '')}">
+            <button data-action="test-same-entry">测试</button>
+          </div>
+          <label class="field">
+            <span>对外域名</span>
+            <input id="sameStreamHosts" placeholder="ps.example.com"
+              value="${esc(settings.SameStreamHosts || '')}">
+          </label>
+          <div class="field">
+            <span>公网测试地址</span>
+            <input id="sameStreamProbeUrl" placeholder="https://ps.example.com:50021"
+              value="${esc(settings.SameStreamProbeURL || '')}">
+            <button data-action="test-same-host">测试公网</button>
+          </div>
         </div>
-        <div class="row" style="margin-top:12px">
-          <select id="sameStreamMode">
-            <option value="auto" ${settings.SameStreamMode !== 'on' && settings.SameStreamMode !== 'off' ? 'selected' : ''}>自动（推荐）</option>
-            <option value="on" ${settings.SameStreamMode === 'on' ? 'selected' : ''}>强制开启</option>
-            <option value="off" ${settings.SameStreamMode === 'off' ? 'selected' : ''}>关闭</option>
-          </select>
-          <input id="sameStreamEntries" placeholder="PanSave 反代地址，如 http://192.0.2.10:1886" style="min-width:250px"
-            value="${esc(settings.SameStreamEntries || '')}">
-          <button data-action="test-same-entry">测试</button>
-          <input id="sameStreamHosts" placeholder="对外域名（外网才需要），如 ps.example.com" style="min-width:210px"
-            value="${esc(settings.SameStreamHosts || '')}">
-          <button class="primary" data-action="save-settings">保存同播</button>
-        </div>
-        <div class="row" style="margin-top:8px">
-          <input id="sameStreamProbeUrl" placeholder="公网测试地址（可带端口），如 https://ps.example.com:50021" style="min-width:320px"
-            value="${esc(settings.SameStreamProbeURL || '')}">
-          <button data-action="test-same-host">测试公网</button>
+        <div class="sys-actions">
+          <button class="primary" data-action="save-settings" data-save-group="same">保存同播</button>
         </div>
         <p class="muted" style="margin:10px 0 0;line-height:1.6">
           <b>复制不是在 LiMe 里做的。</b>LiMe 只负责把 <code>DirectStreamUrl</code> 指向 PanSave 的
@@ -3054,76 +3058,94 @@
       <div class="panel" data-sys="playback"><h3>片源探测</h3>
         <div class="kv">
           <div><b>夜间状态</b><span>${settings.ProbeWarmup ? '已启用' : '已关闭'}${settings.ProbeFull ? ' · 全量已登记' : ''}</span></div>
-          <div><b>夜间范围</b><span>${probeScopeLabel(settings.ProbeScope)}</span></div>
-          <div><b>时间窗</b><span>${settings.ProbeWindow === 'all' ? '全天' : esc(settings.ProbeWindow)}</span></div>
-          <div><b>单次最长</b><span>${settings.ProbeMaxRun === '0' ? '窗口内不限' : esc(settings.ProbeMaxRun)}</span></div>
-          <div><b>即时上限</b><span>${settings.ProbeIngestMax > 0 ? settings.ProbeIngestMax + ' 个片源/批' : '不限'}</span></div>
           <div><b>待探测</b><span>收藏 ${settings.ProbePendingFavorites || 0} / 收藏+在追 ${settings.ProbePendingWatching || 0} / 全部 ${settings.ProbePendingTotal || 0}</span></div>
         </div>
-        <div class="row" style="margin-top:12px">
-          <label class="check-field">
+        <div class="sys-form">
+          <label class="field check">
             <input type="checkbox" id="probeWarmup" ${settings.ProbeWarmup ? 'checked' : ''}>
             <span>启用夜间探测</span>
           </label>
-          <select id="probeScope">
-            <option value="watching" ${settings.ProbeScope === 'watching' ? 'selected' : ''}>收藏 + 在追</option>
-            <option value="favorites" ${settings.ProbeScope === 'favorites' ? 'selected' : ''}>只探测收藏</option>
-            <option value="recent" ${settings.ProbeScope === 'recent' ? 'selected' : ''}>最近 30 天 + 观看进度</option>
-            <option value="all" ${settings.ProbeScope === 'all' ? 'selected' : ''}>全库</option>
-          </select>
-          <input id="probeWindow" placeholder="03:00-09:00，all=全天" style="max-width:220px"
-            value="${esc(settings.ProbeWindow || '03:00-09:00')}">
-          <input id="probeMaxRun" placeholder="0=窗口内不限" style="max-width:160px"
-            value="${esc(settings.ProbeMaxRun || '0')}">
-          <input id="probeIngestMax" type="number" min="0" placeholder="即时上限，0=不限" style="max-width:160px"
-            value="${settings.ProbeIngestMax == null ? 0 : settings.ProbeIngestMax}">
-          <input id="probeRecentDays" type="number" min="1" placeholder="recent 天数" style="max-width:120px"
-            value="${settings.ProbeRecentDays || 30}">
-          <button class="primary" data-action="save-settings">保存探测设置</button>
+          <label class="field">
+            <span>范围</span>
+            <select id="probeScope">
+              <option value="watching" ${settings.ProbeScope === 'watching' ? 'selected' : ''}>收藏 + 在追</option>
+              <option value="favorites" ${settings.ProbeScope === 'favorites' ? 'selected' : ''}>只探测收藏</option>
+              <option value="recent" ${settings.ProbeScope === 'recent' ? 'selected' : ''}>最近 30 天 + 观看进度</option>
+              <option value="all" ${settings.ProbeScope === 'all' ? 'selected' : ''}>全库</option>
+            </select>
+          </label>
+          <label class="field short">
+            <span>时间窗</span>
+            <input id="probeWindow" placeholder="03:00-09:00 / all"
+              value="${esc(settings.ProbeWindow || '03:00-09:00')}">
+          </label>
+          <label class="field short">
+            <span>单次最长</span>
+            <input id="probeMaxRun" placeholder="0=不限" value="${esc(settings.ProbeMaxRun || '0')}">
+          </label>
+          <label class="field short">
+            <span>即时上限</span>
+            <input id="probeIngestMax" type="number" min="0" placeholder="0=不限"
+              value="${settings.ProbeIngestMax == null ? 0 : settings.ProbeIngestMax}">
+          </label>
+          <label class="field short">
+            <span>最近天数</span>
+            <input id="probeRecentDays" type="number" min="1" value="${settings.ProbeRecentDays || 30}">
+          </label>
+        </div>
+        <div class="sys-actions">
+          <button class="primary" data-action="save-settings" data-save-group="probe">保存探测设置</button>
         </div>
         <p class="muted" style="margin:8px 0 0">即时探测只处理播放、详情页和小批量入库；夜间探测在时间窗内批量补历史片源，09:00 停止并保留进度。全量探测也只会在夜间窗口运行。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片头片尾</h3>
         <div class="kv">
           <div><b>状态</b><span>${settings.SegmentExtract ? '已启用' : '已关闭'}</span></div>
-          <div><b>回填范围</b><span>${probeScopeLabel(settings.SegmentScope)}</span></div>
-          <div><b>自动触发</b><span>${settings.SegmentAutoAfter === '0' ? '关闭' : '单集观看 ' + esc(settings.SegmentAutoAfter) + ' 后补齐整剧'}</span></div>
           <div><b>待分析</b><span>${settings.SegmentPending || 0} 个条目</span></div>
-          <div><b>并发数</b><span>${settings.SegmentConcurrency || 2}（1-8）</span></div>
-          <div><b>片源选择</b><span>${settings.SegmentPreferLowBitrate ? '低码率优先' : '按默认排序'}</span></div>
           <div><b>精准队列</b><span id="segmentTargetSummary">${settings.SegmentTargetQueued || 0} 待跑 · ${settings.SegmentTargetDone || 0} 完成 · ${settings.SegmentTargetFailed || 0} 失败</span></div>
         </div>
-        <div class="row" style="margin-top:12px">
-          <label class="check-field">
+        <div class="sys-form">
+          <label class="field check">
             <input type="checkbox" id="segmentExtract" ${settings.SegmentExtract ? 'checked' : ''}>
             <span>启用提取</span>
           </label>
-          <select id="segmentScope">
-            <option value="active" ${settings.SegmentScope === 'active' ? 'selected' : ''}>最近在看 ≥10 分钟（推荐）</option>
-            <option value="watching" ${settings.SegmentScope === 'watching' ? 'selected' : ''}>收藏 + 在追</option>
-            <option value="favorites" ${settings.SegmentScope === 'favorites' ? 'selected' : ''}>只回填收藏</option>
-            <option value="recent" ${settings.SegmentScope === 'recent' ? 'selected' : ''}>最近 7 天 + 观看进度</option>
-            <option value="all" ${settings.SegmentScope === 'all' ? 'selected' : ''}>全库</option>
-          </select>
-          <input id="segmentAutoAfter" placeholder="自动触发，如 5m、0=关闭" style="max-width:200px"
-            value="${esc(settings.SegmentAutoAfter || '10m')}">
-          <label class="check-field" title="同时下载几集头尾音频；越小越省带宽">
+          <label class="field">
+            <span>回填范围</span>
+            <select id="segmentScope">
+              <option value="active" ${settings.SegmentScope === 'active' ? 'selected' : ''}>最近在看 ≥10 分钟（推荐）</option>
+              <option value="watching" ${settings.SegmentScope === 'watching' ? 'selected' : ''}>收藏 + 在追</option>
+              <option value="favorites" ${settings.SegmentScope === 'favorites' ? 'selected' : ''}>只回填收藏</option>
+              <option value="recent" ${settings.SegmentScope === 'recent' ? 'selected' : ''}>最近 7 天 + 观看进度</option>
+              <option value="all" ${settings.SegmentScope === 'all' ? 'selected' : ''}>全库</option>
+            </select>
+          </label>
+          <label class="field short" title="单集观看多久后自动补齐整剧；0=关闭">
+            <span>自动触发</span>
+            <input id="segmentAutoAfter" placeholder="5m / 0=关闭"
+              value="${esc(settings.SegmentAutoAfter || '10m')}">
+          </label>
+          <label class="field short" title="同时下载几集头尾音频；越小越省带宽">
             <span>并发</span>
-            <input type="number" id="segmentConcurrency" min="1" max="8" step="1" style="width:64px"
+            <input type="number" id="segmentConcurrency" min="1" max="8" step="1"
               value="${settings.SegmentConcurrency || 2}">
           </label>
-          <label class="check-field">
+          <label class="field check">
             <input type="checkbox" id="segmentPreferLowBitrate" ${settings.SegmentPreferLowBitrate ? 'checked' : ''}>
             <span>低码率优先</span>
           </label>
-          <button class="primary" data-action="save-settings">保存片头片尾</button>
+        </div>
+        <div class="sys-actions">
+          <button class="primary" data-action="save-settings" data-save-group="segment">保存片头片尾</button>
           <button data-action="scan-segments">立即提取一批</button>
           <button data-action="scan-fingerprints">补齐缺失指纹</button>
         </div>
-        <div class="row" style="margin-top:12px">
-          <input id="segmentSearch" placeholder="搜索剧名关键词，如 庆余年" style="max-width:280px">
-          <button data-action="segment-search">搜索剧集</button>
-          <button data-action="segment-add">加入提取</button>
+        <div class="sys-form">
+          <div class="field wide">
+            <span>搜索剧集</span>
+            <input id="segmentSearch" placeholder="剧名关键词，如 庆余年">
+            <button data-action="segment-search">搜索</button>
+            <button data-action="segment-add">加入提取</button>
+          </div>
         </div>
         <div id="segmentSearchResults" class="muted" style="margin-top:8px"></div>
         <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列。</p>
@@ -3133,22 +3155,20 @@
         <div id="segmentLibraryRules">${renderSegmentLibraryRules(segLibs)}</div>
       </div>
       <div class="panel" data-sys="playback"><h3>卡顿告警</h3>
-        <div class="kv">
-          <div><b>判定阈值</b><span>${Math.round((settings.StallAlertSeconds || 120) / 60)} 分钟</span></div>
-          <div><b>冷却时间</b><span>${Math.round((settings.StallCooldownSeconds || 600) / 60)} 分钟</span></div>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <label class="check-field">
-            <span>进度多久不动告警（分钟）</span>
-            <input id="stallAfterMin" type="number" min="1" max="60" style="width:80px"
+        <div class="sys-form">
+          <label class="field short">
+            <span>判定阈值</span>
+            <input id="stallAfterMin" type="number" min="1" max="60" title="进度多久不动告警（分钟）"
               value="${Math.max(1, Math.round((settings.StallAlertSeconds || 120) / 60))}">
           </label>
-          <label class="check-field">
-            <span>同一会话冷却（分钟）</span>
-            <input id="stallCooldownMin" type="number" min="1" max="1440" style="width:90px"
+          <label class="field short">
+            <span>冷却时间</span>
+            <input id="stallCooldownMin" type="number" min="1" max="1440" title="同一会话冷却（分钟）"
               value="${Math.max(1, Math.round((settings.StallCooldownSeconds || 600) / 60))}">
           </label>
-          <button class="primary" data-action="save-settings">保存告警</button>
+        </div>
+        <div class="sys-actions">
+          <button class="primary" data-action="save-settings" data-save-group="stall">保存告警</button>
         </div>
         <p class="muted" style="margin:8px 0 0">暂停、切后台或系统挂起期间客户端会停止上报，这段时间不会算作卡顿；只有持续收到进度心跳但位置不动才会告警。</p>
       </div>
@@ -3168,7 +3188,7 @@
             <option value="w1280" ${settings.BackdropSize === 'w1280' ? 'selected' : ''}>w1280 · 约 1920×1080</option>
             <option value="original" ${(settings.BackdropSize || 'original') === 'original' ? 'selected' : ''}>original · 原图</option>
           </select>
-          <button class="primary" data-action="save-settings">保存尺寸</button>
+          <button class="primary" data-action="save-settings" data-save-group="scrape">保存尺寸</button>
           <button data-action="refresh-backdrops" ${backdrops.Running ? 'disabled' : ''}>按当前尺寸重新下载</button>
         </div>
         <p class="muted" style="margin:8px 0 0">尺寸只影响之后的新刮削和下次重新下载，已有图不会自动替换。w780 省空间，w1280 在 1080p 屏上够用，original 最清晰。重新下载是小时级任务，期间可正常播放。</p>
@@ -3190,7 +3210,7 @@
             <option value="w780" ${(!settings.PosterSize || settings.PosterSize === 'w780') ? 'selected' : ''}>w780（大，推荐）</option>
             <option value="original" ${settings.PosterSize === 'original' ? 'selected' : ''}>original（原图，最大）</option>
           </select>
-          <button class="primary" data-action="save-settings">保存尺寸</button>
+          <button class="primary" data-action="save-settings" data-save-group="scrape">保存尺寸</button>
           <button data-action="refresh-posters" ${posters.Running ? 'disabled' : ''}>重新下载海报（${esc(settings.PosterSize || 'w780')}）</button>
         </div>
         <p class="muted" style="margin:8px 0 0">新刮削的电影/剧集/季海报按所选尺寸下载。改尺寸不会自动重下存量，点「重新下载海报」才会按新尺寸替换电影/剧集海报（季海报随整季刮削更新）；约 2.2 万张，w780 约 3GB，original 视原图大小可能几十 GB。不会覆盖面板里手工上传的封面。</p>
@@ -3217,7 +3237,7 @@
             <option value="w300" ${settings.StillSize === 'w300' ? 'selected' : ''}>w300（清晰）</option>
             <option value="original" ${settings.StillSize === 'original' ? 'selected' : ''}>original（原图）</option>
           </select>
-          <button class="primary" data-action="save-settings">保存封面</button>
+          <button class="primary" data-action="save-settings" data-save-group="scrape">保存封面</button>
         </div>
         <div class="row" style="margin-top:12px">
           <button data-action="refresh-stills" ${(!settings.EpisodeStills || stills.Running) ? 'disabled' : ''}>重新下载单集剧照（${esc(settings.StillSize || 'w185')}）</button>
@@ -3502,11 +3522,6 @@
     row.style.display = mode.value === 'custom' ? 'flex' : 'none';
   }
 
-  function probeScopeLabel(scope) {
-    const labels = { active: '最近在看（≥10 分钟）', watching: '收藏 + 在追', favorites: '只收藏', recent: '最近 30 天 + 观看进度', all: '全库' };
-    return labels[scope] || esc(scope || '—');
-  }
-
   function scrapeTimeoutLabel(sec) {
     if (!sec) return '不限';
     if (sec % 3600 === 0) return `${sec / 3600} 小时`;
@@ -3601,6 +3616,10 @@
           return el ? (el.value || '').trim() : undefined;
         };
         const body = {};
+        // 系统页每个保存按钮带 data-save-group，只提交自己面板的播放类设置。
+        // 否则在「并发」点保存会把「多人同播」一起带上，还会弹出无关的确认框。
+        const saveGroup = (el && el.dataset && el.dataset.saveGroup) || '';
+        const want = (g) => !saveGroup || saveGroup === g;
         const key = val('#tmdbKey');
         const proxy = val('#tmdbProxy');
         if (proxy !== undefined) body.Proxy = proxy;
@@ -3619,7 +3638,7 @@
         const stillSizeEl = $('#stillSize');
         if (stillSizeEl) body.StillSize = stillSizeEl.value;
         const stallAfterEl = $('#stallAfterMin');
-        if (stallAfterEl) {
+        if (want('stall') && stallAfterEl) {
           body.StallAlertSeconds = Math.max(1, parseInt(stallAfterEl.value || '2', 10)) * 60;
           const cooldownEl = $('#stallCooldownMin');
           body.StallCooldownSeconds = Math.max(1, parseInt((cooldownEl && cooldownEl.value) || '10', 10)) * 60;
@@ -3639,7 +3658,7 @@
         const seriesViewEl = $('#seriesView');
         if (seriesViewEl) body.SeriesView = seriesViewEl.value;
         const resolveModeEl = $('#resolveMode');
-        if (resolveModeEl) {
+        if (want('playback') && resolveModeEl) {
           body.ResolveMode = resolveModeEl.value;
           const directModeEl = $('#directMode');
           if (directModeEl) body.DirectMode = directModeEl.value;
@@ -3647,7 +3666,7 @@
           if (authEl) body.StreamRequireAuth = authEl.checked;
         }
         const sameModeEl = $('#sameStreamMode');
-        if (sameModeEl) {
+        if (want('same') && sameModeEl) {
           const mode = sameModeEl.value;
           const entry = ($('#sameStreamEntries').value || '').trim();
           body.SameStreamMode = mode;
@@ -3677,7 +3696,7 @@
           }
         }
         const probeWarmupEl = $('#probeWarmup');
-        if (probeWarmupEl) {
+        if (want('probe') && probeWarmupEl) {
           body.ProbeWarmup = probeWarmupEl.checked;
           body.ProbeScope = $('#probeScope').value;
           body.ProbeWindow = ($('#probeWindow').value || '').trim();
@@ -3688,15 +3707,15 @@
           if (recentEl) body.ProbeRecentDays = parseInt(recentEl.value || '30', 10);
         }
         const upstreamConcEl = $('#upstreamConcurrency');
-        if (upstreamConcEl) body.UpstreamConcurrency = parseInt(upstreamConcEl.value || '6', 10);
+        if (want('concurrency') && upstreamConcEl) body.UpstreamConcurrency = parseInt(upstreamConcEl.value || '6', 10);
         const directConcEl = $('#directURLConcurrency');
-        if (directConcEl) body.DirectURLConcurrency = parseInt(directConcEl.value || '4', 10);
+        if (want('concurrency') && directConcEl) body.DirectURLConcurrency = parseInt(directConcEl.value || '4', 10);
         const bgConcEl = $('#backgroundConcurrency');
-        if (bgConcEl) body.BackgroundConcurrency = parseInt(bgConcEl.value || '4', 10);
+        if (want('concurrency') && bgConcEl) body.BackgroundConcurrency = parseInt(bgConcEl.value || '4', 10);
         const reserveEl = $('#playbackReserve');
-        if (reserveEl) body.PlaybackReserve = parseInt(reserveEl.value || '2', 10);
+        if (want('concurrency') && reserveEl) body.PlaybackReserve = parseInt(reserveEl.value || '2', 10);
         const segmentExtractEl = $('#segmentExtract');
-        if (segmentExtractEl) {
+        if (want('segment') && segmentExtractEl) {
           body.SegmentExtract = segmentExtractEl.checked;
           body.SegmentScope = $('#segmentScope').value;
           body.SegmentAutoAfter = ($('#segmentAutoAfter').value || '0').trim();
@@ -3748,9 +3767,17 @@
           if (hookToken) body.WebhookToken = hookToken;
         }
         if (key) body.ApiKey = key;
+        // 保存后 route() 会整页重绘；长页面（系统 → 播放）在底部点保存时
+        // 不能把滚动位置弹回顶部，否则每改一项都要重新滚一遍。
+        const viewEl = $('#view');
+        const keepScroll = viewEl ? viewEl.scrollTop : 0;
         await api('/web/api/settings', { method: 'PUT', body: JSON.stringify(body) });
         toast('配置已保存');
         await route();
+        requestAnimationFrame(() => {
+          const v = $('#view');
+          if (v) v.scrollTop = keepScroll;
+        });
         break;
       }
       case 'clear-tmdb-keys': {
