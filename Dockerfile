@@ -25,10 +25,12 @@ COPY . .
 RUN sed -i \
       -e "s/app\.js?v=[0-9A-Za-z._-]*/app.js?v=${LIME_VERSION}/g" \
       -e "s/style\.css?v=[0-9A-Za-z._-]*/style.css?v=${LIME_VERSION}/g" \
+      -e "s/tokens\.css?v=[0-9A-Za-z._-]*/tokens.css?v=${LIME_VERSION}/g" \
       internal/webui/index.html \
  && sed -i \
       -e "s/app\.js?v=[0-9A-Za-z._-]*/app.js?v=${LIME_VERSION}/g" \
       -e "s/app\.css?v=[0-9A-Za-z._-]*/app.css?v=${LIME_VERSION}/g" \
+      -e "s/tokens\.css?v=[0-9A-Za-z._-]*/tokens.css?v=${LIME_VERSION}/g" \
       internal/webui/app/index.html
 
 RUN go build -trimpath -ldflags="-s -w -X lime/internal/version.Version=${LIME_VERSION}" -o /out/lime ./cmd/lime
