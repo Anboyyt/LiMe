@@ -1,102 +1,11 @@
 /* ============================================================
    LiMe · 媒体界面（杂志感 / Editorial）
    方向：衬线标题、暖黑底、低饱和点缀、海报优先、安静。
-   结构：令牌 → 基础 → 顶栏 → 首页 hero → 区块/栅格 → 详情 → 播放器 → 移动端
+   结构：基础 → 顶栏 → 首页 hero → 区块/栅格 → 详情 → 播放器 → 移动端
+   令牌见同目录 tokens.css，与运维面板共用。
    ============================================================ */
 
-/* ---------- 令牌 ---------- */
-:root {
-  --bg: #0b0a08;
-  --bg-soft: #100e0b;
-  --surface: #15120e;
-  --panel: #15120e;
-  --panel-2: #1b1712;
-  --ink: #ece6d9;
-  --ink-2: #c3bbaa;
-  --muted: #8a8170;
-  --text: var(--ink);
-  --text-soft: var(--ink-2);
-  --line: rgba(236, 230, 217, .09);
-  --line-strong: rgba(236, 230, 217, .18);
-  --accent: #bcc78f;
-  --accent-2: #c9d3a0;
-  --accent-ink: #14170c;
-  --hero-ink: #f4efe4;
-  --hero-muted: rgba(244, 239, 228, .66);
-  --hero-faint: rgba(244, 239, 228, .45);
-
-  --ok: #9fbf7a;
-  --warn: #d8b46a;
-  --danger: #d97a6c;
-
-  --poster-border: rgba(236, 230, 217, .10);
-  --chip-bg: rgba(236, 230, 217, .05);
-  --chip-border: rgba(236, 230, 217, .14);
-  --glass-bg: rgba(21, 18, 14, .72);
-  --glass-bg-strong: rgba(21, 18, 14, .88);
-  --glass-border: rgba(236, 230, 217, .12);
-  --glass-blur: blur(16px) saturate(120%);
-  --primary-bg: rgba(188, 199, 143, .14);
-  --primary-bg-hover: rgba(188, 199, 143, .22);
-  --primary-fg: #dfe6c2;
-  --primary-border: rgba(188, 199, 143, .42);
-  --bar-bg: rgba(11, 10, 8, .84);
-  --shadow: 0 30px 64px rgba(0, 0, 0, .48);
-  --poster-shadow: 0 10px 26px rgba(0, 0, 0, .30);
-  --hero-text-shadow: 0 2px 26px rgba(0, 0, 0, .45);
-  --hero-fade: rgba(11, 10, 8, .97);
-  --hero-fade-2: rgba(11, 10, 8, .1);
-
-  /* 底部化开遮罩：竖向渐变被湍流位移过，边缘是云絮状而不是直线 */
-  --fade-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1000' height='1000' viewBox='0 0 1000 1000'%3E%3Cdefs%3E%3ClinearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' y1='0' x2='0' y2='1000'%3E%3Cstop offset='0' stop-color='%23fff' stop-opacity='1'/%3E%3Cstop offset='.68' stop-color='%23fff' stop-opacity='1'/%3E%3Cstop offset='.8' stop-color='%23fff' stop-opacity='.93'/%3E%3Cstop offset='.88' stop-color='%23fff' stop-opacity='.64'/%3E%3Cstop offset='.95' stop-color='%23fff' stop-opacity='.26'/%3E%3Cstop offset='1' stop-color='%23fff' stop-opacity='0'/%3E%3C/linearGradient%3E%3Cfilter id='f' x='-40%25' y='-40%25' width='180%25' height='180%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.0045 .018' numOctaves='4' seed='9' result='t'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='t' scale='130' xChannelSelector='R' yChannelSelector='G'/%3E%3C/filter%3E%3C/defs%3E%3Crect x='-200' y='-200' width='1400' height='1400' fill='url(%23g)' filter='url(%23f)'/%3E%3C/svg%3E");
-
-  --serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, "Times New Roman", serif;
-  --sans: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --gutter: clamp(20px, 4.2vw, 60px);
-  --radius: 8px;
-  --radius-sm: 4px;
-  --card-w: 168px;
-  --ease: cubic-bezier(.22, .61, .36, 1);
-}
-
-/* 亮色 = 纸感主题（保留 data-theme="light" 以兼容现有切换逻辑） */
-[data-theme="light"] {
-  --bg: #f4f0e7;
-  --bg-soft: #ece7db;
-  --surface: #fbf8f1;
-  --panel: #fbf8f1;
-  --panel-2: #f0ebdf;
-  --ink: #191612;
-  --ink-2: #494337;
-  --muted: #7d7565;
-  --text: var(--ink);
-  --text-soft: var(--ink-2);
-  --line: rgba(25, 22, 18, .10);
-  --line-strong: rgba(25, 22, 18, .22);
-  --accent: #6f7c46;
-  --accent-2: #5d6a38;
-  --accent-ink: #f6f2e9;
-
-  --ok: #4f7a3c;
-  --warn: #9a7428;
-  --danger: #b34f42;
-
-  --poster-border: rgba(25, 22, 18, .10);
-  --chip-bg: rgba(25, 22, 18, .04);
-  --chip-border: rgba(25, 22, 18, .12);
-  --glass-bg: rgba(251, 248, 241, .72);
-  --glass-bg-strong: rgba(251, 248, 241, .90);
-  --glass-border: rgba(25, 22, 18, .10);
-  --primary-bg: #e6e4d2;
-  --primary-bg-hover: #dcdac2;
-  --primary-fg: #333d1c;
-  --primary-border: #c9c9a8;
-  --bar-bg: rgba(244, 240, 231, .86);
-  --shadow: 0 24px 54px rgba(40, 33, 22, .16);
-  --poster-shadow: 0 8px 20px rgba(40, 33, 22, .10);
-  --hero-fade: rgba(244, 240, 231, .97);
-  --hero-fade-2: rgba(244, 240, 231, .2);
-}
+/* 令牌统一在 tokens.css（同目录），页面先引 tokens.css 再引本文件。 */
 
 /* ---------- 基础 ---------- */
 * { box-sizing: border-box; }
