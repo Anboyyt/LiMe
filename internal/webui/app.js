@@ -1165,7 +1165,7 @@
 
     const rows = (libs || []).map((l) => `
       <tr data-id="${esc(l.ID)}" data-sort-row>
-        <td><span class="drag-handle" title="拖动排序">⋮⋮</span>${esc(l.Name)}</td>
+        <td>${esc(l.Name)}</td>
         <td>${esc(KIND_LABEL[l.Kind] || l.Kind)}</td>
         <td class="muted" style="word-break:break-all">${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}</td>
         <td>${l.Items || 0}</td>
@@ -1248,55 +1248,130 @@
           <thead><tr><th>名称</th><th>类型</th><th>路径</th><th>条目</th>${admin ? '<th></th>' : ''}</tr></thead>
           <tbody id="libTableBody">${rows}</tbody>
         </table>
+        <p class="muted" style="margin:8px 0 0">按住任意一行拖动可调整顺序（手机长按），松手自动保存。</p>
       </div>`;
 
     renderLibPathList();
   }
 
-  // ---------- 通用拖动排序（鼠标 / 触摸 / 触控笔） ----------
-  // 只从 .drag-handle 起拖，避免和复选框、按钮、输入框抢事件；
-  // 手机上给 handle 设 touch-action:none，拖动时页面不会跟着滚动。
-  let sortDrag = null;
+  // ---------- 通用拖动排序（整行按住拖：鼠标 / 触摸长按 / 触控笔） ----------
+  // 不再需要单独的拖动把手：鼠标按住行拖动，手机长按 450ms 后拖动。
+  // 按钮、勾选框、输入框、链接上的按下不做拖动，避免抢点击。
+  let sortDrag = null;    // 正在拖
+  let sortPending = null; // 已按下，等待鼠标移动阈值 / 手机长按
+  let sortLongPress = 0;
+  const SORT_SKIP = 'button, a, input, select, textarea, [data-action], [contenteditable="true"]';
 
-  function finishSortDrag(e) {
-    if (!sortDrag || (e && e.pointerId !== sortDrag.pointerId)) return;
-    const state = sortDrag;
-    sortDrag = null;
-    state.row.classList.remove('sort-dragging');
-    document.body.classList.remove('sorting');
-    try { state.handle.releasePointerCapture(state.pointerId); } catch (err) {}
-    if (state.moved) {
-      state.container.dispatchEvent(new CustomEvent('sortchange', { bubbles: true }));
+  function clearSortPending() {
+    if (sortLongPress) {
+      clearTimeout(sortLongPress);
+      sortLongPress = 0;
     }
+    sortPending = null;
   }
 
-  document.addEventListener('pointerdown', (e) => {
-    const handle = e.target.closest('.drag-handle');
-    if (!handle || e.isPrimary === false) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const row = handle.closest('[data-sort-row]');
-    const container = row && row.parentElement;
-    if (!row || !container) return;
-    e.preventDefault();
+  // 拖动时按最近的内部滚动容器（#view）自动滚动；window 本身通常不滚动。
+  function sortScroller(el) {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (/(auto|scroll)/.test(cs.overflowY) && p.scrollHeight > p.clientHeight) return p;
+    }
+    return null;
+  }
+
+  function beginSortDrag(pending) {
+    const row = pending.row;
+    const container = row.parentElement;
+    if (!container) return;
     // 横向标签流（片源优先 / 片源名称）按左右判定插入位置，纵向列表/表格仍按上下。
     const cs = getComputedStyle(container);
     sortDrag = {
-      pointerId: e.pointerId,
+      pointerId: pending.pointerId,
       row,
       container,
-      handle,
+      scroller: sortScroller(row),
       moved: false,
       horizontal: cs.display.indexOf('flex') >= 0 && cs.flexWrap !== 'nowrap' &&
         cs.flexDirection.indexOf('column') < 0,
+      startX: pending.startX,
+      startY: pending.startY,
+    };
+    try { row.setPointerCapture(pending.pointerId); } catch (err) {}
+    row.classList.add('sort-dragging');
+    document.body.classList.add('sorting');
+    const sel = window.getSelection && window.getSelection();
+    if (sel) sel.removeAllRanges();
+    // 拖动结束后浏览器会补一个 click，可能误触行内勾选框/链接，先吞掉。
+    const swallow = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      document.removeEventListener('click', swallow, true);
+    };
+    document.addEventListener('click', swallow, true);
+    setTimeout(() => document.removeEventListener('click', swallow, true), 400);
+  }
+
+  function finishSortDrag(e) {
+    if (!e) return;
+    if (sortDrag && e.pointerId === sortDrag.pointerId) {
+      const state = sortDrag;
+      sortDrag = null;
+      state.row.classList.remove('sort-dragging');
+      document.body.classList.remove('sorting');
+      try { state.row.releasePointerCapture(state.pointerId); } catch (err) {}
+      if (state.moved) {
+        state.container.dispatchEvent(new CustomEvent('sortchange', { bubbles: true }));
+      }
+    }
+    if (sortPending && e.pointerId === sortPending.pointerId) clearSortPending();
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    if (sortDrag || e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest(SORT_SKIP)) return;
+    const row = e.target.closest('[data-sort-row]');
+    if (!row || !row.parentElement) return;
+    const pointerType = e.pointerType || 'mouse';
+    sortPending = {
+      pointerId: e.pointerId,
+      pointerType,
+      row,
       startX: e.clientX,
       startY: e.clientY,
     };
-    try { handle.setPointerCapture(e.pointerId); } catch (err) {}
-    row.classList.add('sort-dragging');
-    document.body.classList.add('sorting');
+    clearTimeout(sortLongPress);
+    sortLongPress = 0;
+    if (pointerType !== 'mouse') {
+      // 手机/触控笔：按住不动 450ms 再进入拖动；先让页面正常滚动。
+      sortLongPress = setTimeout(() => {
+        sortLongPress = 0;
+        if (sortPending) {
+          const pending = sortPending;
+          sortPending = null;
+          beginSortDrag(pending);
+        }
+      }, 450);
+    }
   });
 
   document.addEventListener('pointermove', (e) => {
+    if (sortPending && !sortDrag && e.pointerId === sortPending.pointerId) {
+      const dist = Math.max(
+        Math.abs(e.clientX - sortPending.startX),
+        Math.abs(e.clientY - sortPending.startY),
+      );
+      if (sortPending.pointerType === 'mouse') {
+        if (dist > 4) {
+          const pending = sortPending;
+          clearSortPending();
+          beginSortDrag(pending);
+        }
+      } else if (dist > 10) {
+        // 长按前就滑动了：按页面滚动处理，放弃这次拖动。
+        clearSortPending();
+      }
+    }
     if (!sortDrag || e.pointerId !== sortDrag.pointerId) return;
     if (!sortDrag.moved &&
       (Math.abs(e.clientX - sortDrag.startX) > 4 || Math.abs(e.clientY - sortDrag.startY) > 4)) {
@@ -1304,10 +1379,16 @@
     }
     if (!sortDrag.moved) return;
     e.preventDefault();
-    // 靠近视口上下边缘时自动滚动，长列表在手机上也能拖到屏幕外。
+    // 靠近滚动容器上下边缘时自动滚动，长列表能拖到屏幕外。
     const edge = 48;
-    if (e.clientY < edge) window.scrollBy(0, -12);
-    else if (e.clientY > window.innerHeight - edge) window.scrollBy(0, 12);
+    const box = sortDrag.scroller
+      ? sortDrag.scroller.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight };
+    if (e.clientY < box.top + edge) {
+      (sortDrag.scroller || window).scrollBy(0, -12);
+    } else if (e.clientY > box.bottom - edge) {
+      (sortDrag.scroller || window).scrollBy(0, 12);
+    }
     const under = document.elementFromPoint(e.clientX, e.clientY);
     const target = under && under.closest('[data-sort-row]');
     if (!target || target === sortDrag.row || target.parentElement !== sortDrag.container) return;
@@ -1322,8 +1403,12 @@
       before = e.clientY < rect.top + rect.height / 2;
     }
     sortDrag.container.insertBefore(sortDrag.row, before ? target : target.nextSibling);
-    renumberPrefRanks(sortDrag.container);
   });
+
+  // 长按进入拖动后，touchmove 必须阻止默认行为，否则页面会跟着滚。
+  document.addEventListener('touchmove', (e) => {
+    if (sortDrag) e.preventDefault();
+  }, { passive: false });
 
   document.addEventListener('pointerup', finishSortDrag);
   document.addEventListener('pointercancel', finishSortDrag);
@@ -1362,7 +1447,6 @@
     }
     const prefRoot = el.closest && el.closest('.source-pref');
     if (prefRoot && el.classList.contains('pref-order')) {
-      renumberPrefRanks(el);
       const prefix = prefRoot.getAttribute('data-prefix');
       if (prefix === 'gp') {
         saveSourcePreference('global', '').catch((err) => toast(err.message || '保存失败', true));
@@ -2507,21 +2591,10 @@
   }
 
   function sourceOrderRowsHTML(order) {
-    return normalizeSourceOrder(order).map((tier, i) => `
+    return normalizeSourceOrder(order).map((tier) => `
       <div class="pref-row" data-pref-tier="${esc(tier)}" data-sort-row>
-        <span class="drag-handle" title="拖动排序">⋮⋮</span>
-        <span class="pref-rank">${i + 1}</span>
         <span class="pref-name">${esc(SOURCE_RANGE_LABELS[tier] || tier)}</span>
       </div>`).join('');
-  }
-
-  // 横向标签流里序号只表示先后，拖完按当前顺序重排。
-  function renumberPrefRanks(container) {
-    if (!container) return;
-    Array.prototype.forEach.call(container.querySelectorAll('[data-pref-tier]'), (row, i) => {
-      const rank = row.querySelector('.pref-rank');
-      if (rank) rank.textContent = String(i + 1);
-    });
   }
 
   function sourcePrefEditorHTML(prefix, pref, opts) {
@@ -2533,7 +2606,7 @@
     return `
       <div class="source-pref" data-prefix="${esc(prefix)}">
         <div class="row pref-toolbar">
-          <span class="muted">拖动排序，松手自动保存，越靠前越优先</span>
+          <span class="muted">按住卡片拖动排序（手机长按），松手自动保存，越靠前越优先</span>
           <button type="button" data-pref-preset="quality">画质优先</button>
           <button type="button" data-pref-preset="dv">DV 优先</button>
           <button type="button" data-pref-preset="hdr">HDR 优先</button>
@@ -2641,7 +2714,6 @@
 
   function sourceNameRowHTML(key, checked) {
     return `<div class="pref-row" data-sn-field-row="${esc(key)}" data-sort-row>
-      <span class="drag-handle" title="拖动排序">⋮⋮</span>
       <label class="check-field">
         <input type="checkbox" data-sn-field="${esc(key)}" ${checked ? 'checked' : ''}>
         <span>${esc(sourceNameFieldLabel(key))}</span>
@@ -2968,7 +3040,7 @@
         <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源优先</h3>
-        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。直接拖动左侧 ⋮⋮ 调整顺序，松手自动保存；用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>
+        <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>
         ${sourcePrefEditorHTML('gp', sourcePref && (sourcePref.Global || sourcePref.Default))}
         <div class="sys-actions">
           <button class="primary" data-action="save-source-pref-global">保存片源优先</button>
@@ -2976,7 +3048,7 @@
         <p class="muted" style="margin:8px 0 0">只影响客户端自动选第一个版本；手动选版本的客户端仍以用户选择为准。服务端不做转码。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片源名称</h3>
-        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。直接拖动左侧 ⋮⋮ 调整顺序，松手自动保存；播放器放不下时用「紧凑」或「极简」，发布组默认放最后。</p>
+        <p class="muted" style="margin:0 0 10px">控制版本选择器里显示哪些字段。按住卡片拖动排序（手机长按），松手自动保存；播放器放不下时用「紧凑」或「极简」，发布组默认放最后。</p>
         ${sourceNameEditorHTML(sourceName)}
         <div class="sys-actions">
           <button class="primary" data-action="save-source-name-format">保存片源名称</button>

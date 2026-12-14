@@ -936,7 +936,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 tbody tr { transition: background .15s ease; }
 tbody tr:hover td { background: var(--panel2); }
 
-/* 媒体库拖动排序走通用 .drag-handle，不再用原生 HTML5 drag。 */
+/* 媒体库、片源优先、片源名称共用整行拖动排序（见下方 [data-sort-row]）。 */
 
 /* 库权限弹窗 */
 .access-list {
@@ -1957,19 +1957,14 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   gap: 6px;
 }
 .pref-row {
-  display: inline-flex; align-items: center; gap: 4px;
-  height: 30px; padding: 0 11px 0 2px;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 11px;
   border: 1px solid var(--line);
   border-radius: 8px; background: var(--panel2);
   font-size: 13px; line-height: 1; white-space: nowrap;
 }
 .pref-row:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .pref-row .pref-name { font-weight: 600; }
-.pref-rank {
-  flex: none; min-width: 15px;
-  color: var(--muted); font-size: 11px;
-  font-variant-numeric: tabular-nums; text-align: center;
-}
 .pref-row .check-field { gap: 6px; font-size: 13px; }
 .pref-row .check-field input[type="checkbox"] { width: 14px; height: 14px; }
 .pref-row .check-field span { color: var(--muted); }
@@ -1983,14 +1978,13 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .pref-preview { margin: 8px 0 0; font-size: 12px; }
 .pref-preview b { color: var(--text); }
 
-.drag-handle {
-  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; border-radius: 6px;
-  color: var(--muted); cursor: grab; user-select: none; touch-action: none;
-  font-size: 12px; letter-spacing: -3px; line-height: 1;
+/* 可排序行：整行按住就能拖——鼠标移动即拖，手机长按 450ms 后拖；
+   行内按钮/勾选框/输入框/链接不触发拖动，点击和勾选照常。 */
+[data-sort-row] {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
-.drag-handle:hover { background: var(--line); color: var(--text); }
-.drag-handle:active { cursor: grabbing; }
-[data-sort-row].sort-dragging { opacity: .35; pointer-events: none; }
+[data-sort-row].sort-dragging { cursor: grabbing; opacity: .35; pointer-events: none; }
 body.sorting { user-select: none; -webkit-user-select: none; }
-tbody .drag-handle { margin-right: 4px; vertical-align: middle; }
