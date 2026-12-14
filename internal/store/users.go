@@ -175,7 +175,28 @@ func (d *DB) scanUser(row interface {
 }
 
 func (d *DB) TouchLogin(userID string) {
-	_, _ = d.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, time.Now().Unix(), userID)
+	now := time.Now().Unix()
+	_, _ = d.Exec(`UPDATE users SET last_login_at = ?, last_active_at = ? WHERE id = ?`, now, now, userID)
+}
+
+// TouchActive 记录用户最近一次带 token 的活动（播放、浏览、进度上报）。
+// 调用方负责限频：客户端进度上报是 10 秒一次，每次都写会抢 SQLite 写锁。
+func (d *DB) TouchActive(userID string) error {
+	_, err := d.Exec(`UPDATE users SET last_active_at = ? WHERE id = ?`, time.Now().Unix(), userID)
+	return err
+}
+
+// TouchDeviceSeen 刷新设备的最近活动时间。登录以外的播放/浏览也会调用，
+// 面板「设备」列表按它排序，不再只停在登录那天。
+func (d *DB) TouchDeviceSeen(userID, deviceID string) error {
+	if deviceID == "" {
+		return nil
+	}
+	_, err := d.Exec(
+		`UPDATE devices SET last_seen_at = ? WHERE user_id = ? AND device_id = ?`,
+		time.Now().Unix(), userID, deviceID,
+	)
+	return err
 }
 
 // 初始管理员的默认密码。仍使用它时，面板会一直提示改密。
@@ -335,6 +356,7 @@ type UserSummary struct {
 	AllowPlayback     bool
 	PlayWindowRaw     string
 	LastLoginAt       *time.Time
+	LastActiveAt      *time.Time
 	DeviceCount       int
 }
 
@@ -342,7 +364,7 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 	rows, err := d.Query(
 		`SELECT u.id, u.name, u.passwordless, u.is_admin, u.is_disabled, u.max_parental_rating,
 		        u.max_active_sessions, u.allow_download, u.allow_playback, u.play_window,
-		        u.last_login_at,
+		        u.last_login_at, u.last_active_at,
 		        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id)
 		   FROM users u
 		  ORDER BY u.is_admin DESC, u.is_disabled ASC, u.name`,
@@ -362,9 +384,10 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 			allowDL      int
 			allowPlay    int
 			last         sql.NullInt64
+			active       sql.NullInt64
 		)
 		if err := rows.Scan(&v.ID, &v.Name, &passwordless, &admin, &disabled, &v.MaxParentalRating,
-			&v.MaxActiveSessions, &allowDL, &allowPlay, &v.PlayWindowRaw, &last, &v.DeviceCount); err != nil {
+			&v.MaxActiveSessions, &allowDL, &allowPlay, &v.PlayWindowRaw, &last, &active, &v.DeviceCount); err != nil {
 			return nil, err
 		}
 		v.Passwordless = passwordless != 0
@@ -375,6 +398,10 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 		if last.Valid {
 			t := time.Unix(last.Int64, 0)
 			v.LastLoginAt = &t
+		}
+		if active.Valid {
+			t := time.Unix(active.Int64, 0)
+			v.LastActiveAt = &t
 		}
 		out = append(out, &v)
 	}

@@ -136,6 +136,12 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (*store.Us
 		writeError(w, http.StatusUnauthorized, "Unauthorized")
 		return nil, false
 	}
+	// 播放、进度上报、浏览都走这里：记一次最近活动，
+	// 面板的「最后活动」才不会停在换 token 的那一天。
+	// 面板自身的 /web/api 请求不算，否则管理员开着面板就把自己刷成「刚刚」。
+	if !strings.HasPrefix(r.URL.Path, "/web/api/") {
+		h.markActivity(u.ID, a.DeviceID, a.Token)
+	}
 	return u, true
 }
 

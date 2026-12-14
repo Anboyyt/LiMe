@@ -49,6 +49,11 @@ type Handler struct {
 	notifyMu   sync.Mutex
 	notifySeen map[string]time.Time
 
+	// 最近活动刷库节流：用户 / token 各自 5 分钟最多写一次，
+	// 避免播放进度上报把 SQLite 写锁打满。
+	activityMu   sync.Mutex
+	activitySeen map[string]time.Time
+
 	// 入库刷新串行化：PanSave/Webhook 回调可能同时来，扫描本身很重，
 	// 并发跑多份没有意义，还容易把 SQLite 写锁打满。回调先合并进
 	// ingestPending，由单个 worker 顺序消费，避免直接回 429 丢更新。
@@ -216,6 +221,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		startedAt:  time.Now(),
 
 		adminCache:   make(map[string]adminCacheEntry, 8),
+		activitySeen: make(map[string]time.Time, 8),
 		loginLimiter: newLoginLimiter(),
 	}
 	// 面板里保存的 Telegram 设置优先于环境变量；worker 常驻，改配置即时生效。

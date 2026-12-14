@@ -35,6 +35,7 @@ func (h *Handler) webUsers(w http.ResponseWriter, r *http.Request) {
 		AllowPlayback     bool    `json:"AllowPlayback"`
 		PlayWindow        string  `json:"PlayWindow"`
 		LastLoginAt       *string `json:"LastLoginAt"`
+		LastActiveAt      *string `json:"LastActiveAt"`
 		DeviceCount       int     `json:"DeviceCount"`
 	}
 	out := make([]userDto, 0, len(users))
@@ -55,6 +56,10 @@ func (h *Handler) webUsers(w http.ResponseWriter, r *http.Request) {
 		if u.LastLoginAt != nil {
 			s := u.LastLoginAt.UTC().Format(time.RFC3339)
 			d.LastLoginAt = &s
+		}
+		if u.LastActiveAt != nil {
+			s := u.LastActiveAt.UTC().Format(time.RFC3339)
+			d.LastActiveAt = &s
 		}
 		out = append(out, d)
 	}

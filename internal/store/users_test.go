@@ -181,6 +181,72 @@ func TestUserSummariesPinsAdmins(t *testing.T) {
 	}
 }
 
+// 播放不重新登录，最近活动要单独记录，面板才不会一直显示旧的登录日期。
+func TestTouchActiveAndDeviceSeen(t *testing.T) {
+	db := newTestDB(t)
+
+	u, err := db.CreateUser("alice", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertDevice(u.ID, "dev1", "SenPlayer", "客厅", "192.168.5.9", "1.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	users, err := db.UserSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users[0].LastActiveAt != nil {
+		t.Fatalf("LastActiveAt = %v, want nil before any touch", users[0].LastActiveAt)
+	}
+
+	if err := db.TouchActive(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.TouchDeviceSeen(u.ID, "dev1"); err != nil {
+		t.Fatal(err)
+	}
+
+	users, err = db.UserSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users[0].LastActiveAt == nil {
+		t.Fatal("LastActiveAt not set after TouchActive")
+	}
+	if d := time.Since(*users[0].LastActiveAt); d < 0 || d > time.Minute {
+		t.Fatalf("LastActiveAt = %v, want now", *users[0].LastActiveAt)
+	}
+
+	devices, err := db.ListDevices(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].LastSeenAt.IsZero() {
+		t.Fatalf("devices = %+v, want one with LastSeenAt", devices)
+	}
+}
+
+// 重新登录同时也是一次活动。
+func TestTouchLoginSetsActive(t *testing.T) {
+	db := newTestDB(t)
+
+	u, err := db.CreateUser("bob", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.TouchLogin(u.ID)
+
+	users, err := db.UserSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users[0].LastLoginAt == nil || users[0].LastActiveAt == nil {
+		t.Fatalf("summary = %+v, want both login and active set", users[0])
+	}
+}
+
 func TestAPITokens(t *testing.T) {
 	db := newTestDB(t)
 

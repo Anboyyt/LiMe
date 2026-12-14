@@ -1886,6 +1886,20 @@
     return new Date(t).toLocaleDateString('zh-CN');
   }
 
+  // 最近活动。Jellyfin / Emby 客户端登录一次后会长期复用 token，
+  // 播放、浏览都不再走认证接口，所以「最后登录」可能停在几周前；
+  // 这里优先显示带 token 的最近活动，登录日期缩成次要行。
+  function lastActiveHTML(u) {
+    const login = u.LastLoginAt ? new Date(u.LastLoginAt) : null;
+    const active = u.LastActiveAt ? new Date(u.LastActiveAt) : null;
+    const latest = active && (!login || active.getTime() > login.getTime()) ? active : login;
+    if (!latest) return '从未活动';
+    const title = latest.toLocaleString('zh-CN', { hour12: false });
+    const showLogin = login && active && active.getTime() - login.getTime() > 2 * 60 * 1000;
+    return `<span title="${esc(title)}">${esc(relTime(latest))}</span>` +
+      (showLogin ? `<div class="muted mini">登录 ${esc(relTime(login))}</div>` : '');
+  }
+
   function playingSessions(userId) {
     return (state.sessions || []).filter((s) => s.UserId === userId && s.NowPlayingItem);
   }
@@ -1956,6 +1970,7 @@
         AllowPlayback: true,
         PlayWindow: '',
         LastLoginAt: u.LastLoginDate,
+        LastActiveAt: null,
         DeviceCount: 0,
       }));
       state.sessions = [];
@@ -2003,7 +2018,7 @@
         <td>${ratingCell}</td>
         <td>${limits}</td>
         <td data-presence-cell="${esc(u.Id)}">${presenceHTML(u)}</td>
-        <td><span class="muted">${esc(relTime(u.LastLoginAt))}</span></td>
+        <td>${lastActiveHTML(u)}</td>
         <td class="actions">
           <button class="link-btn" data-action="user-detail" data-id="${esc(u.Id)}">详情</button>
         </td>
@@ -2015,9 +2030,10 @@
       <div class="panel">
         <h3>用户 <span class="user-count">${users.length} 人 · ${admins} 个管理员</span></h3>
         <table class="user-table">
-          <thead><tr><th>用户</th><th>角色</th><th>分级限制</th><th>播放限制</th><th>设备与状态</th><th>最后登录</th><th></th></tr></thead>
+          <thead><tr><th>用户</th><th>角色</th><th>分级限制</th><th>播放限制</th><th>设备与状态</th><th>最后活动</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
+        <p class="muted" style="margin:8px 0 0">「最后活动」包括播放、浏览等带凭据的请求；客户端登录一次后会长期复用凭据，播放不会重新登录，所以登录时间可能比最近活动早很多。</p>
       </div>`;
 
     const createPanel = admin ? `
@@ -4788,7 +4804,7 @@
               <div>${esc(d.Name || d.Client || d.DeviceId)}</div>
               <div class="muted mini">
                 ${esc(d.Client || '未知客户端')} · ${esc(d.LastIP || '—')} ·
-                ${d.LastSeenAt ? new Date(d.LastSeenAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
+                ${d.LastSeenAt ? '最近活动 ' + new Date(d.LastSeenAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
               </div>
             </div>
             <button type="button" data-action="kick-device" data-user="${esc(u.Id)}" data-user-name="${esc(u.Name)}"
