@@ -37,6 +37,8 @@ type Prober struct {
 	criticalQueue chan probeJob
 	queue         chan probeJob // 高优先级：新入库/当前剧集
 	lowQueue      chan probeJob // 低优先级：夜间批量/回填
+	segQueued     atomic.Int64
+	segActive     atomic.Int64
 	workers       int
 	ingestMax     int
 	recentDays    int
@@ -192,9 +194,9 @@ func (p *Prober) segmentRule(libraryID string) store.LibrarySegmentRule {
 // Enabled 表示 ffprobe 可用且配置打开了探测。
 func (p *Prober) Enabled() bool { return p != nil && p.enabled }
 
-// SetPaused 暂停/恢复所有探测与片段任务：暂停后不再接受新任务，
-// 已排队但还没开始的任务由 worker 直接跳过（片源仍是待探测，恢复后会重排）。
-// 正在跑的 ffprobe 会等它自己结束，不强杀子进程。
+// SetPaused 暂停/恢复片源探测：暂停后不再接受新探测，已排队的探测任务
+// 由 worker 直接跳过（片源仍是待探测，恢复后会重排）。片头片尾分析由
+// segment_extract 独立开关控制，不受这里影响。正在跑的 ffprobe 会等它结束。
 func (p *Prober) SetPaused(on bool) {
 	if p == nil {
 		return
@@ -640,7 +642,7 @@ func (p *Prober) runFingerprintBackfill() {
 	time.Sleep(5 * time.Minute)
 	for {
 		cfg := p.warmupConfig()
-		if !cfg.Enabled || p.paused.Load() || !cfg.Segments || !cfg.open(time.Now()) || p.FingerprintRunning() {
+		if !cfg.Enabled || !cfg.Segments || !cfg.open(time.Now()) || p.FingerprintRunning() {
 			time.Sleep(time.Minute)
 			continue
 		}
@@ -716,7 +718,7 @@ func (p *Prober) runRuntimeBackfill() {
 func (p *Prober) runSegmentTargets() {
 	time.Sleep(30 * time.Second)
 	for {
-		if !p.enabled || p.paused.Load() || !p.segmentsOn.Load() || p.FingerprintRunning() {
+		if !p.enabled || !p.segmentsOn.Load() || p.FingerprintRunning() {
 			time.Sleep(20 * time.Second)
 			continue
 		}
@@ -903,7 +905,7 @@ func (p *Prober) EnqueueSegmentsLow(src *store.MediaSource) <-chan struct{} {
 }
 
 func (p *Prober) enqueueSegments(src *store.MediaSource, high bool) <-chan struct{} {
-	if p == nil || !p.enabled || p.paused.Load() || !p.segmentsOn.Load() || src == nil || strings.TrimSpace(src.URL) == "" {
+	if p == nil || !p.enabled || !p.segmentsOn.Load() || src == nil || strings.TrimSpace(src.URL) == "" {
 		return nil
 	}
 	key := "seg:" + src.ID
@@ -923,6 +925,7 @@ func (p *Prober) enqueueSegments(src *store.MediaSource, high bool) <-chan struc
 	if q == nil {
 		q = p.queue
 	}
+	p.segQueued.Add(1)
 	select {
 	case q <- probeJob{key: key, sourceID: src.ID, segmentsOnly: true}:
 		if !high {
@@ -930,6 +933,7 @@ func (p *Prober) enqueueSegments(src *store.MediaSource, high bool) <-chan struc
 		}
 		return ch
 	default:
+		p.segQueued.Add(-1)
 		p.mu.Lock()
 		delete(p.inflight, key)
 		p.mu.Unlock()
@@ -1195,9 +1199,6 @@ func (p *Prober) QueueSeriesSegments(seriesID string, limit int) int {
 }
 
 func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
-	if p.paused.Load() {
-		return 0
-	}
 	since := int64(0)
 	mode := strings.ToLower(scope)
 	switch mode {
@@ -1279,18 +1280,32 @@ func (p *Prober) worker() {
 }
 
 func (p *Prober) runJob(job probeJob) {
-	// 暂停后把已排队的任务直接跳过：片源仍是待探测，
+	if job.segmentsOnly {
+		p.segQueued.Add(-1)
+		p.segActive.Add(1)
+		defer p.segActive.Add(-1)
+		if p.segmentsOn.Load() {
+			p.segmentOne(job.sourceID)
+		}
+		p.finishJob(job.key)
+		return
+	}
+	// 暂停后把已排队的探测任务直接跳过：片源仍是待探测，
 	// 恢复后夜间探测/播放触发会重新排队，不会丢数据。
 	if p.paused.Load() {
 		p.finishJob(job.key)
 		return
 	}
-	if job.segmentsOnly {
-		p.segmentOne(job.sourceID)
-	} else {
-		p.probeOne(job.sourceID, job.critical)
-	}
+	p.probeOne(job.sourceID, job.critical)
 	p.finishJob(job.key)
+}
+
+// SegmentQueueStats 返回片头片尾章节回填队列的排队与处理中数量。
+func (p *Prober) SegmentQueueStats() (queued, active int) {
+	if p == nil {
+		return 0, 0
+	}
+	return int(p.segQueued.Load()), int(p.segActive.Load())
 }
 
 func (p *Prober) finishJob(key string) {
@@ -1354,7 +1369,7 @@ func (p *Prober) probeOne(id string, critical bool) {
 
 // segmentOne 只对已有轨道信息的片源补章节，不重复探测轨道。
 func (p *Prober) segmentOne(sourceID string) {
-	if p.paused.Load() {
+	if !p.segmentsOn.Load() {
 		return
 	}
 	src, err := p.db.GetMediaSource(sourceID)

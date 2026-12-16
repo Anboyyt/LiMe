@@ -339,6 +339,14 @@ func (h *Handler) webSegmentsScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if h.prober == nil || !h.prober.Enabled() {
+		writeError(w, http.StatusConflict, "片源探测未启用")
+		return
+	}
+	if !h.segmentExtractEnabled() {
+		writeError(w, http.StatusConflict, "片头片尾提取未开启，请先在概览「后台任务」开启")
+		return
+	}
 	limit := atoiDefault(r.URL.Query().Get("limit"), 50)
 	v := r.URL.Query()
 	var n int
@@ -487,6 +495,14 @@ func (h *Handler) webFingerprintSeason(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
+	if h.prober == nil || !h.prober.Enabled() {
+		writeError(w, http.StatusConflict, "片源探测未启用")
+		return
+	}
+	if !h.segmentExtractEnabled() {
+		writeError(w, http.StatusConflict, "片头片尾提取未开启，请先在概览「后台任务」开启")
+		return
+	}
 	seriesID := strings.TrimSpace(r.URL.Query().Get("seriesId"))
 	season := atoiDefault(r.URL.Query().Get("season"), 0)
 	if seriesID == "" || season <= 0 {
@@ -504,6 +520,14 @@ func (h *Handler) webFingerprintSeason(w http.ResponseWriter, r *http.Request) {
 // 后台一次只跑一季；limit 只是候选扫描数量，不是并发数。
 func (h *Handler) webFingerprintBackfill(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	if h.prober == nil || !h.prober.Enabled() {
+		writeError(w, http.StatusConflict, "片源探测未启用")
+		return
+	}
+	if !h.segmentExtractEnabled() {
+		writeError(w, http.StatusConflict, "片头片尾提取未开启，请先在概览「后台任务」开启")
 		return
 	}
 	limit := atoiDefault(r.URL.Query().Get("limit"), 1)

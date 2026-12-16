@@ -3916,14 +3916,15 @@
       }
       case 'scan-segments': {
         const r = await api('/web/api/segments/scan?limit=50', { method: 'POST' });
-        toast(`已排队 ${r.Queued || 0} 个条目；完成后刷新页面看「待分析」数量`);
+        if (r.Queued > 0) toast(`已排队 ${r.Queued} 个条目，进度见概览「后台任务」`);
+        else toast('当前范围没有待分析的条目');
         break;
       }
       case 'scan-fingerprints': {
         const r = await api('/web/api/segments/fingerprint/backfill?limit=10', { method: 'POST' });
         if (r.Started) toast('已开始分析一季缺失的片头片尾，完成后会自动继续下一季');
         else if (r.Running) toast('已有指纹分析在跑，稍后再试');
-        else toast('没有待补的季');
+        else toast('当前范围没有待补的季');
         break;
       }
       case 'segment-search': {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"lime/internal/store"
@@ -302,6 +303,52 @@ func TestWebTasksSegmentVisibleAndToggle(t *testing.T) {
 	if rr := action("bogus"); rr.Code != http.StatusBadRequest {
 		t.Fatalf("bogus action = %d, want 400", rr.Code)
 	}
+}
+
+// 片源探测暂停只影响探测任务，片头片尾分析仍是独立任务，不显示已暂停。
+func TestWebTasksSegmentIgnoresProbePause(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("segpause", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.SetSetting("segment_extract", "true"); err != nil {
+		t.Fatal(err)
+	}
+	env.api.prober.SetPaused(true)
+
+	req := httptest.NewRequest(http.MethodGet, "/web/api/tasks/active", nil)
+	req.Header.Set("X-Emby-Token", tok)
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Tasks []struct {
+			Key    string
+			State  string
+			Detail string
+		}
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range out.Tasks {
+		if task.Key != "segment" {
+			continue
+		}
+		if task.State == "paused" || strings.Contains(task.Detail, "探测已暂停") {
+			t.Fatalf("segment task followed probe pause: %+v", task)
+		}
+		return
+	}
+	t.Fatal("segment task missing")
 }
 
 // 空闲时任务卡片也要给出「开始」类按钮，不能只在运行中才显示操作。

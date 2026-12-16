@@ -358,20 +358,18 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		processed := done + failed
 		pending := h.segmentPendingCached()
 		fp := probe.FingerprintStatus{}
-		probePaused := false
+		segQueued, segActive := 0, 0
 		probeReady := h.prober != nil && h.prober.Enabled()
 		if h.prober != nil {
 			fp = h.prober.FingerprintStatus()
-			probePaused = h.prober.Paused()
+			segQueued, segActive = h.prober.SegmentQueueStats()
 		}
 
 		state := "idle"
 		switch {
 		case !enabled:
 			state = "off"
-		case probePaused:
-			state = "paused"
-		case queued > 0 || runningTargets > 0 || fp.Running:
+		case queued > 0 || runningTargets > 0 || fp.Running || segQueued > 0 || segActive > 0:
 			state = "running"
 		case failed > 0 && done == 0:
 			state = "error"
@@ -386,9 +384,6 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			if !probeReady {
 				parts = append(parts, "探测未启用")
 			}
-			if probePaused {
-				parts = append(parts, "探测已暂停")
-			}
 			if fp.Running {
 				label := "指纹分析中"
 				if it, err := h.db.GetItem(fp.SeriesID); err == nil && it != nil && it.Name != "" {
@@ -397,6 +392,9 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 					label = fmt.Sprintf("指纹分析中 S%d", fp.Season)
 				}
 				parts = append(parts, label)
+			}
+			if segQueued > 0 || segActive > 0 {
+				parts = append(parts, fmt.Sprintf("章节回填 排队 %d · 分析中 %d", segQueued, segActive))
 			}
 			if total > 0 {
 				queue := fmt.Sprintf("精准队列 完成 %d/共 %d", processed, total)
@@ -419,7 +417,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 
 		var actions []taskAction
 		if enabled {
-			if !probePaused && queued == 0 && runningTargets == 0 && !fp.Running && probeReady {
+			if queued == 0 && runningTargets == 0 && !fp.Running && segQueued == 0 && segActive == 0 && probeReady {
 				actions = append(actions, taskAction{Key: "start", Label: "开始一批"})
 			}
 			actions = append(actions, taskAction{Key: "disable", Label: "关闭"})

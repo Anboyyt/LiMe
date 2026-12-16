@@ -290,6 +290,36 @@ func TestRefineLagHalfSecond(t *testing.T) {
 }
 
 // 新入库条目要立即进入探测队列；已探测过的片源只补片段。
+// 片源探测暂停不应拦住片头片尾章节回填；两者是独立任务。
+func TestSegmentEnqueueWhileProbePaused(t *testing.T) {
+	p := &Prober{
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		enabled:  true,
+		queue:    make(chan probeJob, 4),
+		lowQueue: make(chan probeJob, 4),
+		inflight: make(map[string]chan struct{}),
+	}
+	p.segmentsOn.Store(true)
+	p.paused.Store(true)
+
+	src := &store.MediaSource{ID: "seg-src", URL: "http://x/ep.mp4"}
+	ch := p.EnqueueSegmentsLow(src)
+	if ch == nil {
+		t.Fatal("segment enqueue blocked by probe pause")
+	}
+	if q, a := p.SegmentQueueStats(); q != 1 || a != 0 {
+		t.Fatalf("segment queue stats = %d/%d, want 1/0", q, a)
+	}
+	select {
+	case job := <-p.lowQueue:
+		if job.sourceID != "seg-src" || !job.segmentsOnly {
+			t.Fatalf("job = %+v", job)
+		}
+	default:
+		t.Fatal("segment job not queued")
+	}
+}
+
 func TestWarmIngestedItemsQueuesSources(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "lime.db"))
 	if err != nil {
