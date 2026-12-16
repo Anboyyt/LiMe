@@ -2,10 +2,55 @@ package api
 
 import (
 	"net/http"
+	"os/exec"
 	"testing"
+	"time"
 
+	"lime/internal/config"
 	"lime/internal/store"
 )
+
+// 客户端直接用列表里的直链播放时不会经过 PlaybackInfo/stream，
+// 进度上报必须兜底把当前条目的片源排进探测队列。
+func TestProgressQueuesProbeForPlayedItem(t *testing.T) {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.ProbeEnabled = true
+		c.ProbeWorkers = 1
+		c.ProbeTimeout = 2 * time.Second
+		c.ProbeSyncWait = 0
+	})
+	if !f.env.api.prober.Enabled() {
+		t.Skip("prober disabled")
+	}
+	it := playbackItem(t, f, "e-probe")
+	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+		ID: "src-probe", ItemID: it.ID, StrmPath: "/strm/tv/ep-probe.strm",
+		URL: "http://127.0.0.1:1/never.mp4", Cloud: "115",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.do(http.MethodPost, "/Sessions/Playing", map[string]any{
+		"ItemId": it.ID, "MediaSourceId": "src-probe",
+		"PlaySessionId": "sess-probe", "PositionTicks": 0,
+	}, f.bobTok)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		srcs, err := f.env.db.MediaSourcesByItem(it.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(srcs) > 0 && srcs[0].ProbeStatus != "none" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("playback progress did not enqueue probe for current item")
+}
 
 func playbackItem(t *testing.T, f *userFixture, id string) *store.Item {
 	t.Helper()

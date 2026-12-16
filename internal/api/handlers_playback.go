@@ -900,6 +900,11 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		h.log.Warn("save playstate", "item", itemID, "err", err)
 	}
 
+	// 播放入口不一定经过 PlaybackInfo/stream（客户端可能直接用列表里的
+	// 直链 CDN 地址播放），但进度上报一定会到。这里兜底探测当前条目和
+	// 片源，否则播过的媒体信息只能等夜间探测补。
+	h.probePlayedItem(itemID, body.MediaSourceId)
+
 	// 开始播放时只预热当前剧的少量未探测集，避免一集起播就把整部剧
 	// 几十集同时压给 PanSave，反而把正在播放的直链解析堵死。
 	// 老剧的大量补探测等看到 10 分钟后再做。
@@ -946,6 +951,32 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// probePlayedItem 在播放进度上报时补当前条目的媒体信息探测。
+// PlaybackInfo/stream 正常都会触发，但部分客户端拿列表里的 DirectStreamUrl
+// 直接玩 CDN 直链，只会上报进度；不在这里补，播过的条目可能一直没有轨道信息，
+// 直到夜间探测或打开详情页才保存。
+func (h *Handler) probePlayedItem(itemID, mediaSourceID string) {
+	if h == nil || h.prober == nil || !h.prober.Enabled() {
+		return
+	}
+	sources, err := h.db.MediaSourcesByItem(itemID)
+	if err != nil || len(sources) == 0 {
+		return
+	}
+	// 正在播的片源优先；没有指定就按默认第一片源。其余版本走普通队列，
+	// 让详情页切换版本时也能看到媒体信息。
+	critical := pickMediaSource(sources, mediaSourceID)
+	if critical != nil {
+		h.prober.EnqueueCritical(critical)
+	}
+	for _, s := range sources {
+		if critical != nil && s.ID == critical.ID {
+			continue
+		}
+		h.prober.Enqueue(s)
+	}
 }
 
 // playbackSessionInfo 用上报内容构造单条会话信息，供 PlaybackStart/Stopped
