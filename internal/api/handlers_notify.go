@@ -49,7 +49,7 @@ func (h *Handler) tgConfig() notify.Config {
 
 // notifyPlayback 根据播放事件推一条 Telegram 消息。
 // 暂停/继续靠 IsPaused 的变化判断，避免每个进度心跳都推。
-func (h *Handler) notifyPlayback(user *store.User, a authInfo, sessionID string, it *store.Item, event playbackEvent, position int64, paused, pausedBefore bool) {
+func (h *Handler) notifyPlayback(user *store.User, a authInfo, sessionID string, it *store.Item, sourceID string, event playbackEvent, position int64, paused, pausedBefore bool) {
 	if it == nil {
 		return
 	}
@@ -83,7 +83,7 @@ func (h *Handler) notifyPlayback(user *store.User, a authInfo, sessionID string,
 	}
 	// 图片解码/缩放放到后台，不拖慢客户端的进度上报。
 	go func() {
-		msg := h.formatPlaybackMessage(name, user, a, it, position)
+		msg := h.formatPlaybackMessage(name, user, a, it, sourceID, position)
 		photo, photoName := h.playbackPhoto(it)
 		h.notifier.NotifyPhoto(name, msg, photo, photoName)
 	}()
@@ -124,7 +124,7 @@ var playbackNotifyTitles = map[string]string{
 	"stop":   "⏹ 停止播放",
 }
 
-func (h *Handler) formatPlaybackMessage(event string, user *store.User, a authInfo, it *store.Item, position int64) string {
+func (h *Handler) formatPlaybackMessage(event string, user *store.User, a authInfo, it *store.Item, sourceID string, position int64) string {
 	var b strings.Builder
 	b.WriteString("<b>")
 	b.WriteString(playbackNotifyTitles[event])
@@ -143,6 +143,12 @@ func (h *Handler) formatPlaybackMessage(event string, user *store.User, a authIn
 
 	b.WriteString(h.playbackTitleLine(it))
 	b.WriteString("\n")
+
+	if cloud := h.playbackCloudName(it.ID, sourceID); cloud != "" {
+		b.WriteString("☁️ ")
+		b.WriteString(html.EscapeString(cloud))
+		b.WriteString("\n")
+	}
 
 	if position > 0 || it.RunTimeTicks > 0 {
 		b.WriteString("⏱ ")
@@ -282,6 +288,31 @@ func (h *Handler) playbackTitleLine(it *store.Item) string {
 		line += " · " + html.EscapeString(it.Name)
 	}
 	return line
+}
+
+// playbackCloudName 解析这次播放片源所属网盘的展示名。
+// 优先匹配客户端上报的 MediaSourceId；没匹配到就回退到默认片源。
+func (h *Handler) playbackCloudName(itemID, sourceID string) string {
+	sources, err := h.db.MediaSourcesByItem(itemID)
+	if err != nil || len(sources) == 0 {
+		return ""
+	}
+	var s *store.MediaSource
+	if sourceID != "" {
+		for _, src := range sources {
+			if src.ID == sourceID {
+				s = src
+				break
+			}
+		}
+	}
+	if s == nil {
+		s = sources[0]
+	}
+	if s == nil || s.Cloud == "" {
+		return ""
+	}
+	return cloudDisplayName(s.Cloud)
 }
 
 // fmtTicks 把 100ns ticks 格式化成 mm:ss 或 h:mm:ss。

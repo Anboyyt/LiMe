@@ -67,3 +67,39 @@ func TestStallSourceLabelCloudName(t *testing.T) {
 		t.Fatalf("sourceLabel = %q, should not expose raw GUANGYA", label)
 	}
 }
+
+func TestPlaybackMessageCloudLine(t *testing.T) {
+	h := newStallTestHandler(t)
+	lib, err := h.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.UpsertItem(&store.Item{
+		ID: "i1", LibraryID: lib.ID, Type: store.TypeMovie, Name: "测试片",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.UpsertMediaSource(&store.MediaSource{
+		ID: "src115", ItemID: "i1", URL: "http://host/strm/115/drive?file_id=1",
+		Cloud: "115", VersionName: "2160p",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.UpsertMediaSource(&store.MediaSource{
+		ID: "srcgy", ItemID: "i1", URL: "http://host/strm/guangya/drive?file_id=2",
+		Cloud: "guangya", VersionName: "1080p",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	it := &store.Item{ID: "i1", Type: store.TypeMovie, Name: "测试片"}
+	msg := h.formatPlaybackMessage("start", &store.User{Name: "Lime"}, authInfo{Device: "电视"}, it, "srcgy", 0)
+	if !strings.Contains(msg, "☁️ 光鸭云盘") {
+		t.Fatalf("message missing guangya cloud line: %q", msg)
+	}
+	// 未带 MediaSourceId 时回退默认片源（sources[0]）。
+	msg = h.formatPlaybackMessage("start", &store.User{Name: "Lime"}, authInfo{Device: "电视"}, it, "", 0)
+	if !strings.Contains(msg, "☁️ ") {
+		t.Fatalf("message missing fallback cloud line: %q", msg)
+	}
+}

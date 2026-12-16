@@ -925,7 +925,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	h.recordPlaybackHistory(user, a, deviceID, it, event, position, body.IsPaused, pausedBefore)
 
 	// Telegram 播放通知（异步，不阻塞客户端上报）。
-	h.notifyPlayback(user, a, sessionID, it, event, position, body.IsPaused, pausedBefore)
+	h.notifyPlayback(user, a, sessionID, it, body.MediaSourceId, event, position, body.IsPaused, pausedBefore)
 
 	// 播放开始/进度/暂停/停止后立刻让订阅者刷新一次，不必等下一个轮询点。
 	h.sessions.broadcast()
