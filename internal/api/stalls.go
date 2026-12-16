@@ -359,7 +359,7 @@ func (h *Handler) sourceLabel(itemID, sourceID string) string {
 	}
 	parts := make([]string, 0, 3)
 	if s.Cloud != "" {
-		parts = append(parts, strings.ToUpper(s.Cloud))
+		parts = append(parts, cloudDisplayName(s.Cloud))
 	}
 	if s.VersionName != "" {
 		parts = append(parts, s.VersionName)

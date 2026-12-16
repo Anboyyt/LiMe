@@ -627,14 +627,7 @@ func uniqueSourceField(sources []store.PendingIngest, fn func(store.PendingInges
 func cloudLabels(clouds []string) []string {
 	out := make([]string, 0, len(clouds))
 	for _, cloud := range clouds {
-		switch strings.ToLower(cloud) {
-		case "115":
-			out = append(out, "115网盘")
-		case "123":
-			out = append(out, "123网盘")
-		default:
-			out = append(out, cloud)
-		}
+		out = append(out, cloudDisplayName(cloud))
 	}
 	return out
 }
