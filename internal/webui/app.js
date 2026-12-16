@@ -837,7 +837,7 @@
           bar = determinateBar(t.Processed || 0, t.Total,
             `${fmtCount(t.Processed || 0)}/${fmtCount(t.Total)}（${pctLabel(t.Processed || 0, t.Total)}%）`);
         } else {
-          bar = indeterminateBar('处理中');
+          bar = indeterminateBar(t.Key === 'segment' ? '分析中' : '处理中');
         }
       }
       return `<div class="task-row">
@@ -4128,6 +4128,7 @@
             scan: '扫描', scrape: '刮削', backup: '定时备份', covers: '定时封面预生成',
             artwork: '缺图回填', retry: '刮削重试', backdrop: '背景图回填',
             poster: '海报回填', still: '剧照回填', realtime: '实时监控',
+            segment: '片头片尾分析',
           };
           if (!confirm(`确定${labels[ctrl]}${names[key] || '该任务'}？`)) break;
         }

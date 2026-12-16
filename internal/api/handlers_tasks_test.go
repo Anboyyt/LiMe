@@ -204,6 +204,106 @@ func TestWebTaskActionBackupToggle(t *testing.T) {
 	}
 }
 
+// 片头片尾任务必须常驻概览「后台任务」，关闭时也能看到并直接开启。
+func TestWebTasksSegmentVisibleAndToggle(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("segadmin", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type taskRow struct {
+		Key     string
+		State   string
+		Detail  string
+		Actions []struct {
+			Key   string
+			Label string
+		}
+	}
+	getTask := func() (taskRow, bool) {
+		req := httptest.NewRequest(http.MethodGet, "/web/api/tasks/active", nil)
+		req.Header.Set("X-Emby-Token", tok)
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+		}
+		var out struct{ Tasks []taskRow }
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("json: %v", err)
+		}
+		for _, task := range out.Tasks {
+			if task.Key == "segment" {
+				return task, true
+			}
+		}
+		return taskRow{}, false
+	}
+	action := func(act string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"Key": "segment", "Action": act})
+		req := httptest.NewRequest(http.MethodPost, "/web/api/tasks/action", bytes.NewReader(body))
+		req.Header.Set("X-Emby-Token", tok)
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	task, ok := getTask()
+	if !ok {
+		t.Fatal("segment task missing when disabled")
+	}
+	if task.State != "off" || task.Detail == "" {
+		t.Fatalf("disabled segment task = %+v, want off with detail", task)
+	}
+	if len(task.Actions) != 1 || task.Actions[0].Key != "enable" {
+		t.Fatalf("disabled segment actions = %+v, want enable", task.Actions)
+	}
+
+	if rr := action("enable"); rr.Code != http.StatusOK {
+		t.Fatalf("enable = %d: %s", rr.Code, rr.Body.String())
+	}
+	if v, _ := env.db.GetSetting("segment_extract"); v != "true" {
+		t.Fatalf("segment_extract = %q, want true", v)
+	}
+	task, ok = getTask()
+	if !ok {
+		t.Fatal("segment task missing after enable")
+	}
+	if task.State == "off" {
+		t.Fatalf("enabled segment task = %+v, should not be off", task)
+	}
+	hasDisable := false
+	for _, a := range task.Actions {
+		if a.Key == "disable" {
+			hasDisable = true
+		}
+	}
+	if !hasDisable {
+		t.Fatalf("enabled segment actions = %+v, want disable", task.Actions)
+	}
+
+	if rr := action("disable"); rr.Code != http.StatusOK {
+		t.Fatalf("disable = %d: %s", rr.Code, rr.Body.String())
+	}
+	if v, _ := env.db.GetSetting("segment_extract"); v != "false" {
+		t.Fatalf("segment_extract = %q, want false", v)
+	}
+	task, _ = getTask()
+	if task.State != "off" {
+		t.Fatalf("disabled segment state = %q, want off", task.State)
+	}
+
+	if rr := action("bogus"); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bogus action = %d, want 400", rr.Code)
+	}
+}
+
 // 空闲时任务卡片也要给出「开始」类按钮，不能只在运行中才显示操作。
 func TestWebTasksActiveIdleActions(t *testing.T) {
 	env := newTestEnv(t)

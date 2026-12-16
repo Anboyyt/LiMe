@@ -71,10 +71,18 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 		p.fpSeasonFocus[key][id] = true
 	}
 	p.fpMu.Unlock()
+	p.fpNowMu.Lock()
+	p.fpNowSeries, p.fpNowSeason, p.fpNowStarted = seriesID, season, time.Now()
+	p.fpNowMu.Unlock()
 	_ = p.db.MarkFingerprintRun(seriesID, season, "running", "")
 
 	go func() {
-		defer p.fpRunning.Store(false)
+		defer func() {
+			p.fpNowMu.Lock()
+			p.fpNowSeries, p.fpNowSeason, p.fpNowStarted = "", 0, time.Time{}
+			p.fpNowMu.Unlock()
+			p.fpRunning.Store(false)
+		}()
 		saved, err := p.analyzeSeason(seriesID, season, focus)
 		if err == nil && saved == 0 && len(focus) > 0 {
 			// 新集入库时只采样了 6 集；如果它们没有共同的 OP/ED，
@@ -135,6 +143,30 @@ func (p *Prober) WarmMissingFingerprints(limit int) int {
 
 // FingerprintRunning 给面板显示当前是否在分析。
 func (p *Prober) FingerprintRunning() bool { return p != nil && p.fpRunning.Load() }
+
+// FingerprintStatus 返回当前正在分析的季，供概览「后台任务」显示进度。
+type FingerprintStatus struct {
+	Running   bool
+	SeriesID  string
+	Season    int
+	StartedAt int64
+}
+
+func (p *Prober) FingerprintStatus() FingerprintStatus {
+	if p == nil {
+		return FingerprintStatus{}
+	}
+	st := FingerprintStatus{Running: p.fpRunning.Load()}
+	p.fpNowMu.Lock()
+	if st.Running {
+		st.SeriesID, st.Season = p.fpNowSeries, p.fpNowSeason
+		if !p.fpNowStarted.IsZero() {
+			st.StartedAt = p.fpNowStarted.Unix()
+		}
+	}
+	p.fpNowMu.Unlock()
+	return st
+}
 
 type fpEpisode struct {
 	src       store.SeasonEpisodeSource
@@ -221,6 +253,9 @@ func pickFingerprintSources(srcs []store.SeasonEpisodeSource, focus []string, li
 }
 
 func (p *Prober) analyzeSeason(seriesID string, season int, focus []string) (int, error) {
+	if !p.segmentsOn.Load() {
+		return 0, nil
+	}
 	preferLow := p.segmentPreferLowBitrate()
 	srcs, err := p.db.SeasonSources(seriesID, season, preferLow)
 	if err != nil {
@@ -276,6 +311,10 @@ func (p *Prober) analyzeSeason(seriesID string, season int, focus []string) (int
 	}
 	if len(valid) < 2 {
 		return 0, fmt.Errorf("not enough analyzable episodes: %d", len(valid))
+	}
+
+	if !p.segmentsOn.Load() {
+		return 0, nil
 	}
 
 	introCands := make([][]fpCandidate, len(valid))

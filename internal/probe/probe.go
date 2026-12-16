@@ -79,6 +79,10 @@ type Prober struct {
 	fpMu          sync.Mutex
 	fpSeasonLast  map[string]time.Time
 	fpSeasonFocus map[string]map[string]bool
+	fpNowMu       sync.Mutex
+	fpNowSeries   string
+	fpNowSeason   int
+	fpNowStarted  time.Time
 
 	// fails 按类别聚合探测失败，日志限流并给面板提供失败计数。
 	fails *probeFailTracker

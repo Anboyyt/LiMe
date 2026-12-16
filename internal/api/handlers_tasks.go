@@ -345,41 +345,98 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// ---- 片头片尾分析（片段目标队列）----
-	// 功能没开且没在跑时连表都不查，避免概览轮询白扫。
-	if h.segmentExtractEnabled() || (h.prober != nil && h.prober.FingerprintRunning()) {
-		if counts, err := h.db.SegmentTargetCounts(); err == nil {
-			queued := counts["queued"]
-			running := counts["running"]
-			done := counts["done"]
-			failed := counts["failed"]
-			total := queued + running + done + failed
-			if total > 0 || (h.prober != nil && h.prober.FingerprintRunning()) {
-				processed := done + failed
-				state := "idle"
-				switch {
-				case h.prober != nil && h.prober.Paused():
-					state = "paused"
-				case running > 0 || queued > 0 || (h.prober != nil && h.prober.FingerprintRunning()):
-					state = "running"
-				case failed > 0:
-					state = "error"
-				}
-				detail := fmt.Sprintf("完成 %d / 共 %d", processed, total)
-				if failed > 0 {
-					detail += fmt.Sprintf("（失败 %d）", failed)
-				}
-				var actions []taskAction
-				if state != "running" {
-					actions = append(actions, taskAction{Key: "start", Label: "开始一批"})
-				}
-				tasks = append(tasks, taskActivity{
-					Key: "segment", Title: "片头片尾分析", Category: "task",
-					State: state, Processed: processed, Total: total, Detail: detail,
-					Actions: actions,
-				})
-			}
+	// ---- 片头片尾分析 ----
+	// 关闭时也保留这一行：用户要能直接在概览里打开/关闭，并看到待分析量和队列进度。
+	{
+		enabled := h.segmentExtractEnabled()
+		counts, _ := h.db.SegmentTargetCounts()
+		queued := counts["queued"]
+		runningTargets := counts["running"]
+		done := counts["done"]
+		failed := counts["failed"]
+		total := queued + runningTargets + done + failed
+		processed := done + failed
+		pending := h.segmentPendingCached()
+		fp := probe.FingerprintStatus{}
+		probePaused := false
+		probeReady := h.prober != nil && h.prober.Enabled()
+		if h.prober != nil {
+			fp = h.prober.FingerprintStatus()
+			probePaused = h.prober.Paused()
 		}
+
+		state := "idle"
+		switch {
+		case !enabled:
+			state = "off"
+		case probePaused:
+			state = "paused"
+		case queued > 0 || runningTargets > 0 || fp.Running:
+			state = "running"
+		case failed > 0 && done == 0:
+			state = "error"
+		case failed > 0:
+			state = "partial"
+		}
+
+		parts := make([]string, 0, 5)
+		if !enabled {
+			parts = append(parts, "已关闭")
+		} else {
+			if !probeReady {
+				parts = append(parts, "探测未启用")
+			}
+			if probePaused {
+				parts = append(parts, "探测已暂停")
+			}
+			if fp.Running {
+				label := "指纹分析中"
+				if it, err := h.db.GetItem(fp.SeriesID); err == nil && it != nil && it.Name != "" {
+					label = fmt.Sprintf("指纹分析中《%s》第 %d 季", it.Name, fp.Season)
+				} else if fp.Season > 0 {
+					label = fmt.Sprintf("指纹分析中 S%d", fp.Season)
+				}
+				parts = append(parts, label)
+			}
+			if total > 0 {
+				queue := fmt.Sprintf("精准队列 完成 %d/共 %d", processed, total)
+				if queued > 0 {
+					queue += fmt.Sprintf("（待跑 %d）", queued)
+				}
+				if failed > 0 {
+					queue += fmt.Sprintf(" · 失败 %d", failed)
+				}
+				parts = append(parts, queue)
+			}
+			parts = append(parts, fmt.Sprintf("待分析 %d 个条目", pending))
+		}
+		if !enabled && pending > 0 {
+			parts = append(parts, fmt.Sprintf("待分析 %d 个条目", pending))
+		}
+		if !enabled && total > 0 {
+			parts = append(parts, fmt.Sprintf("队列 待跑 %d · 完成 %d · 失败 %d", queued, done, failed))
+		}
+
+		var actions []taskAction
+		if enabled {
+			if !probePaused && queued == 0 && runningTargets == 0 && !fp.Running && probeReady {
+				actions = append(actions, taskAction{Key: "start", Label: "开始一批"})
+			}
+			actions = append(actions, taskAction{Key: "disable", Label: "关闭"})
+		} else {
+			actions = append(actions, taskAction{Key: "enable", Label: "开启"})
+		}
+
+		// 只在精准队列正在消化时画确定进度条；只跑指纹时用不确定条。
+		taskProcessed, taskTotal := 0, 0
+		if enabled && (queued > 0 || runningTargets > 0) && total > 0 {
+			taskProcessed, taskTotal = processed, total
+		}
+		tasks = append(tasks, taskActivity{
+			Key: "segment", Title: "片头片尾分析", Category: "task",
+			State: state, Processed: taskProcessed, Total: taskTotal,
+			Detail: strings.Join(parts, " · "), Actions: actions,
+		})
 	}
 
 	// ---- 图片回填（背景图 / 海报 / 剧照）----
@@ -723,16 +780,31 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "segment":
-		if h.prober == nil || !h.prober.Enabled() {
-			bad("探测未启用")
-			return
-		}
-		if action != "start" {
+		switch action {
+		case "enable", "disable":
+			on := action == "enable"
+			if err := h.db.SetSetting("segment_extract", strconv.FormatBool(on)); err != nil {
+				failed(err)
+				return
+			}
+			if h.prober != nil {
+				h.prober.SetSegmentsEnabled(on)
+			}
+		case "start":
+			if h.prober == nil || !h.prober.Enabled() {
+				bad("探测未启用")
+				return
+			}
+			if !h.segmentExtractEnabled() {
+				bad("片头片尾提取未开启")
+				return
+			}
+			if n := h.prober.QueueSegmentBackfill(200); n == 0 {
+				writeError(w, http.StatusConflict, "没有待分析的片源")
+				return
+			}
+		default:
 			bad("unsupported action")
-			return
-		}
-		if n := h.prober.QueueSegmentBackfill(200); n == 0 {
-			writeError(w, http.StatusConflict, "没有待分析的片源")
 			return
 		}
 	case "backup":
