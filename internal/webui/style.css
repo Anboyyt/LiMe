@@ -1261,7 +1261,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .ac-fold > summary::before { content: "▸"; font-size: 10px; color: var(--muted); }
 .ac-fold[open] > summary::before { content: "▾"; }
 .ac-fold > .prov-grid,
-.ac-fold > .ac-field { margin: 0 12px 12px; }
+.ac-fold > .ac-field,
+.ac-fold > .device-list { margin: 0 12px 12px; }
 
 .prov-grid {
   display: flex;

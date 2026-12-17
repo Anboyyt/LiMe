@@ -49,6 +49,34 @@ func TestLoginLogRecordsSuccessAndFailure(t *testing.T) {
 	}
 }
 
+func TestWebSessions(t *testing.T) {
+	f := newUserFixture(t)
+	if err := f.env.db.UpsertPlaybackSession(&store.PlaybackSession{
+		ID: "sess-1", UserID: f.bob.ID, DeviceID: "dev", ItemID: "item-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := f.do(http.MethodGet, "/web/api/sessions", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var list []struct {
+		Id     string
+		UserId string
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Id != "sess-1" || list[0].UserId != f.bob.ID {
+		t.Fatalf("sessions = %+v, want sess-1 of bob", list)
+	}
+
+	if rr := f.do(http.MethodGet, "/web/api/sessions", nil, f.bobTok); rr.Code != http.StatusForbidden {
+		t.Fatalf("non-admin status = %d, want 403", rr.Code)
+	}
+}
+
 func TestWebSessionDelete(t *testing.T) {
 	f := newUserFixture(t)
 	if err := f.env.db.UpsertPlaybackSession(&store.PlaybackSession{
@@ -89,10 +117,10 @@ func TestCreateUserPasswordPolicy(t *testing.T) {
 		pw   string
 		want int
 	}{
-		{"u1", "abc", http.StatusBadRequest},       // 太短
-		{"u2", "u2", http.StatusBadRequest},        // 和用户名相同
-		{"u3", "abcd", http.StatusOK},              // 合法
-		{"u4", "", http.StatusBadRequest},          // 空密码不再允许，改用无密码开关
+		{"u1", "abc", http.StatusBadRequest}, // 太短
+		{"u2", "u2", http.StatusBadRequest},  // 和用户名相同
+		{"u3", "abcd", http.StatusOK},        // 合法
+		{"u4", "", http.StatusBadRequest},    // 空密码不再允许，改用无密码开关
 	}
 	for _, c := range cases {
 		rr := f.do(http.MethodPost, "/Users/New",

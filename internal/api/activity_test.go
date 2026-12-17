@@ -82,12 +82,15 @@ func TestWebAPIRequestDoesNotTouchActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/web/api/users", nil)
-	req.Header.Set("X-Emby-Token", token)
-	rr := httptest.NewRecorder()
-	env.handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("/web/api/users status = %d, want 200", rr.Code)
+	// 面板轮询用到的接口都在 /web/api/ 下，包括会话列表。
+	for _, path := range []string{"/web/api/users", "/web/api/sessions"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Emby-Token", token)
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, rr.Code)
+		}
 	}
 
 	users, err := env.db.UserSummaries()

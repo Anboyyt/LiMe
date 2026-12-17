@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -361,13 +362,24 @@ type UserSummary struct {
 }
 
 func (d *DB) UserSummaries() ([]*UserSummary, error) {
+	// DeviceCount 只算还有有效登录凭据的设备：改密码/开关无密码会吊销旧 token，
+	// 但 devices 表保留历史记录，直接 COUNT 会一直显示曾经登录过的全部设备。
+	now := time.Now().Unix()
 	rows, err := d.Query(
 		`SELECT u.id, u.name, u.passwordless, u.is_admin, u.is_disabled, u.max_parental_rating,
 		        u.max_active_sessions, u.allow_download, u.allow_playback, u.play_window,
 		        u.last_login_at, u.last_active_at,
-		        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id)
+		        (SELECT COUNT(*) FROM devices d
+		          WHERE d.user_id = u.id
+		            AND EXISTS (
+		              SELECT 1 FROM access_tokens t
+		               WHERE t.user_id = d.user_id
+		                 AND t.device_id = d.device_id
+		                 AND (t.expires_at IS NULL OR t.expires_at > ?)
+		            ))
 		   FROM users u
 		  ORDER BY u.is_admin DESC, u.is_disabled ASC, u.name`,
+		now,
 	)
 	if err != nil {
 		return nil, err
@@ -441,13 +453,17 @@ type Device struct {
 
 // ListDevices 列出某个用户登录过的设备，附带该设备当前有效的 token 数。
 func (d *DB) ListDevices(userID string) ([]*Device, error) {
+	now := time.Now().Unix()
 	rows, err := d.Query(
 		`SELECT d.device_id, d.client, d.name, d.last_ip, COALESCE(d.last_seen_at, 0),
-		        (SELECT COUNT(*) FROM access_tokens t WHERE t.user_id = d.user_id AND t.device_id = d.device_id)
+		        (SELECT COUNT(*) FROM access_tokens t
+		          WHERE t.user_id = d.user_id
+		            AND t.device_id = d.device_id
+		            AND (t.expires_at IS NULL OR t.expires_at > ?))
 		   FROM devices d
 		  WHERE d.user_id = ?
 		  ORDER BY COALESCE(d.last_seen_at, 0) DESC`,
-		userID,
+		now, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -468,7 +484,18 @@ func (d *DB) ListDevices(userID string) ([]*Device, error) {
 		}
 		out = append(out, &v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 有效设备优先，失效的历史记录沉到底部；同组内保持按最近活动倒序。
+	sort.SliceStable(out, func(i, j int) bool {
+		ai, aj := out[i].TokenCount > 0, out[j].TokenCount > 0
+		if ai != aj {
+			return ai
+		}
+		return out[i].LastSeenAt.After(out[j].LastSeenAt)
+	})
+	return out, nil
 }
 
 // DeleteDevice 吊销该设备的登录凭据并移除设备记录。

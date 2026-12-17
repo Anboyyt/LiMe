@@ -992,7 +992,7 @@
   async function renderOverview() {
     const [s, sessions, attention, taskAct] = await Promise.all([
       ensureStats(),
-      api('/Sessions').catch(() => []),
+      api('/web/api/sessions').catch(() => []),
       api('/web/api/attention').catch(() => null),
       api('/web/api/tasks/active').catch(() => null),
     ]);
@@ -1992,16 +1992,37 @@
       (showLogin ? `<div class="muted mini">登录 ${esc(relTime(login))}</div>` : '');
   }
 
-  function playingSessions(userId) {
-    return (state.sessions || []).filter((s) => s.UserId === userId && s.NowPlayingItem);
+  // 播放中的会话按最后心跳过滤：客户端崩溃/被杀时可能来不及发 Stopped，
+  // 服务端会话要留到 TTL 才消失，不能一直当成「播放中」。
+  // 已暂停的会话保留到服务端 TTL，面板上单独标「已暂停」。
+  const SESSION_LIVE_MS = 5 * 60 * 1000;
+
+  function recentSessions(userId) {
+    const now = Date.now();
+    return (state.sessions || []).filter((s) => {
+      if (s.UserId !== userId || !s.NowPlayingItem) return false;
+      if (s.PlayState && s.PlayState.IsPaused) return true;
+      const t = new Date(s.LastActivityDate || 0).getTime();
+      return !Number.isFinite(t) || now - t <= SESSION_LIVE_MS;
+    });
+  }
+
+  function sessionPaused(s) {
+    return !!(s.PlayState && s.PlayState.IsPaused);
   }
 
   function presenceHTML(u) {
-    const playing = playingSessions(u.Id);
+    const sessions = recentSessions(u.Id);
     const devices = `<span class="muted mini">${u.DeviceCount ? `${u.DeviceCount} 台设备` : '无设备'}</span>`;
-    if (!playing.length) return devices;
-    const names = playing.map((s) => s.NowPlayingItem.Name).filter(Boolean).join('、');
-    return `<div><span class="badge ok">播放中</span> <span class="mini">${esc(names)}</span></div>${devices}`;
+    if (!sessions.length) return devices;
+    const line = (label, list, cls) => {
+      if (!list.length) return '';
+      const names = list.map((s) => (s.NowPlayingItem || {}).Name).filter(Boolean).join('、');
+      return `<div><span class="badge${cls ? ' ' + cls : ''}">${label}</span> <span class="mini">${esc(names)}</span></div>`;
+    };
+    const playing = sessions.filter((s) => !sessionPaused(s));
+    const paused = sessions.filter((s) => sessionPaused(s));
+    return line('播放中', playing, 'ok') + line('已暂停', paused, '') + devices;
   }
 
   function updatePresenceCells() {
@@ -2009,9 +2030,15 @@
       const u = (state.userCache || []).find((x) => x.Id === cell.dataset.presenceCell);
       if (u) cell.innerHTML = presenceHTML(u);
     });
+    document.querySelectorAll('[data-last-active-cell]').forEach((cell) => {
+      const u = (state.userCache || []).find((x) => x.Id === cell.dataset.lastActiveCell);
+      if (u) cell.innerHTML = lastActiveHTML(u);
+    });
   }
 
-  // 在线状态每 15 秒刷新一次；只在用户页且标签页可见时请求。
+  // 在线状态与用户统计每 15 秒刷新一次；只在用户页且标签页可见时请求。
+  // 必须走 /web/api/ 下的接口：/web/api/* 不计入用户活动，避免管理员
+  // 开着面板轮询就把自己刷成「刚刚活动」。
   let userPollTimer = null;
 
   function stopUserPolling() {
@@ -2026,7 +2053,12 @@
     userPollTimer = setInterval(async () => {
       if (document.visibilityState !== 'visible' || !location.hash.startsWith('#/users')) return;
       try {
-        state.sessions = await api('/Sessions');
+        const [sessions, list] = await Promise.all([
+          api('/web/api/sessions'),
+          api('/web/api/users'),
+        ]);
+        state.sessions = sessions || [];
+        if (Array.isArray(list)) state.userCache = list;
         updatePresenceCells();
       } catch (e) {
         // 轮询失败不打扰用户，下次再试。
@@ -2044,7 +2076,7 @@
       const [list, access, sessions] = await Promise.all([
         api('/web/api/users'),
         api('/web/api/access-control'),
-        api('/Sessions').catch(() => []),
+        api('/web/api/sessions').catch(() => []),
       ]);
       users = list;
       ac = access;
@@ -2110,7 +2142,7 @@
         <td>${ratingCell}</td>
         <td>${limits}</td>
         <td data-presence-cell="${esc(u.Id)}">${presenceHTML(u)}</td>
-        <td>${lastActiveHTML(u)}</td>
+        <td data-last-active-cell="${esc(u.Id)}">${lastActiveHTML(u)}</td>
         <td class="actions">
           <button class="link-btn" data-action="user-detail" data-id="${esc(u.Id)}">详情</button>
         </td>
@@ -2125,7 +2157,7 @@
           <thead><tr><th>用户</th><th>角色</th><th>分级限制</th><th>播放限制</th><th>设备与状态</th><th>最后活动</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
-        <p class="muted" style="margin:8px 0 0">「最后活动」包括播放、浏览等带凭据的请求；客户端登录一次后会长期复用凭据，播放不会重新登录，所以登录时间可能比最近活动早很多。</p>
+        <p class="muted" style="margin:8px 0 0">「设备与状态」只统计仍持有有效登录凭据的设备；改密码或开关无密码后旧设备会变成已失效，可在详情里移除。「最后活动」包括播放、浏览等带凭据的请求；客户端登录一次后会长期复用凭据，播放不会重新登录，所以登录时间可能比最近活动早很多。</p>
       </div>`;
 
     const createPanel = admin ? `
@@ -2142,7 +2174,10 @@
 
     const accessPanel = admin ? renderAccessPanel(ac) : '';
 
-    $('#view').innerHTML = `${tablePanel}${createPanel}${accessPanel}`;
+    // 新建用户放最前面，进页面就能直接建号；非管理员只保留自己的说明和列表。
+    $('#view').innerHTML = admin
+      ? `${createPanel}${tablePanel}${accessPanel}`
+      : `${createPanel}${tablePanel}`;
     if (admin) startUserPolling();
   }
 
@@ -4407,12 +4442,16 @@
         break;
       }
       case 'kick-device': {
-        if (!confirm('确定让这台设备下线？该设备需要重新登录。')) break;
+        const active = el.dataset.active !== '0';
+        const tip = active
+          ? '确定让这台设备下线？该设备需要重新登录。'
+          : '确定移除这条已失效的设备记录？';
+        if (!confirm(tip)) break;
         await api(`/web/api/users/${encodeURIComponent(el.dataset.user)}/devices/${encodeURIComponent(el.dataset.device)}`,
           { method: 'DELETE' });
-        state.sessions = await api('/Sessions').catch(() => state.sessions);
+        state.sessions = await api('/web/api/sessions').catch(() => state.sessions);
         updatePresenceCells();
-        toast('设备已下线');
+        toast(active ? '设备已下线' : '设备记录已移除');
         if (userDetail) await paintUserTab('devices');
         else await route();
         break;
@@ -4697,7 +4736,11 @@
         if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
         body.innerHTML = userLibrariesTabHTML(data);
       } else if (tab === 'devices') {
-        const data = await api(`/web/api/users/${encodeURIComponent(id)}/devices`);
+        const [data, sessions] = await Promise.all([
+          api(`/web/api/users/${encodeURIComponent(id)}/devices`),
+          api('/web/api/sessions').catch(() => state.sessions || []),
+        ]);
+        state.sessions = sessions || [];
         if (!userDetail || userDetail.id !== id || userDetail.tab !== tab) return;
         body.innerHTML = userDevicesTabHTML(u, data.Devices || []);
       } else if (tab === 'logins') {
@@ -4893,37 +4936,46 @@
   }
 
   function userDevicesTabHTML(u, devices) {
-    const playing = playingSessions(u.Id);
-    const live = playing.length ? `
-      <div class="ctl-sep">正在播放</div>
-      ${playing.map((s) => {
+    const sessions = recentSessions(u.Id);
+    const live = sessions.length ? `
+      <div class="ctl-sep">当前会话</div>
+      ${sessions.map((s) => {
         const it = s.NowPlayingItem || {};
+        const paused = sessionPaused(s);
         return `<div class="device-row">
           <div class="device-info">
-            <div>${esc(it.Name || '未知条目')}</div>
+            <div><span class="badge${paused ? '' : ' ok'}">${paused ? '已暂停' : '播放中'}</span> ${esc(it.Name || '未知条目')}</div>
             <div class="muted mini">${esc(s.DeviceName || s.Client || '—')} · ${fmtTicks((s.PlayState && s.PlayState.PositionTicks) || 0)}</div>
           </div>
           <button type="button" data-action="stop-session" data-id="${esc(s.Id)}" data-name="${esc(it.Name || '')}">停止</button>
         </div>`;
       }).join('')}` : '';
 
-    return `${live}
-      <div class="ctl-sep">登录设备</div>
-      <div class="device-list">
-        ${devices.map((d) => `
+    const active = devices.filter((d) => d.TokenCount > 0);
+    const stale = devices.filter((d) => !d.TokenCount);
+    const deviceRow = (d) => `
           <div class="device-row">
             <div class="device-info">
-              <div>${esc(d.Name || d.Client || d.DeviceId)}</div>
+              <div>${esc(d.Name || d.Client || d.DeviceId)}${d.TokenCount ? '' : ' <span class="badge">已失效</span>'}</div>
               <div class="muted mini">
                 ${esc(d.Client || '未知客户端')} · ${esc(d.LastIP || '—')} ·
                 ${d.LastSeenAt ? '最近活动 ' + new Date(d.LastSeenAt).toLocaleString('zh-CN', { hour12: false }) : '—'}
               </div>
             </div>
             <button type="button" data-action="kick-device" data-user="${esc(u.Id)}" data-user-name="${esc(u.Name)}"
-              data-device="${esc(d.DeviceId)}" ${d.TokenCount ? '' : 'disabled'}>下线</button>
-          </div>`).join('') || '<p class="muted">该用户还没有登录过的设备。</p>'}
+              data-device="${esc(d.DeviceId)}" data-active="${d.TokenCount ? '1' : '0'}">${d.TokenCount ? '下线' : '移除'}</button>
+          </div>`;
+
+    return `${live}
+      <div class="ctl-sep">登录设备</div>
+      <div class="device-list">
+        ${active.map(deviceRow).join('') || '<p class="muted">该用户当前没有已登录设备。</p>'}
       </div>
-      <p class="muted" style="margin:8px 0 0">下线会立刻吊销该设备的登录凭据，下次打开客户端需要重新登录。</p>`;
+      ${stale.length ? `<details class="ac-fold">
+        <summary>已失效设备 <span class="muted">${stale.length} 台</span></summary>
+        <div class="device-list">${stale.map(deviceRow).join('')}</div>
+      </details>` : ''}
+      <p class="muted" style="margin:8px 0 0">下线会立刻吊销该设备的登录凭据，下次打开客户端需要重新登录；已失效设备可移除记录。</p>`;
   }
 
   function userLoginsTabHTML(list) {

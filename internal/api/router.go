@@ -84,6 +84,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/source-name-format", h.webSourceNameFormat)
 	mux.HandleFunc("PUT /web/api/source-name-format", h.webSourceNameFormat)
 	mux.HandleFunc("DELETE /web/api/items/{itemId}", h.webItemDelete)
+	mux.HandleFunc("GET /web/api/sessions", h.webSessions)
 	mux.HandleFunc("DELETE /web/api/sessions/{id}", h.webSessionDelete)
 	mux.HandleFunc("GET /web/api/login-log", h.webLoginLog)
 	mux.HandleFunc("GET /web/api/users/{userId}/devices", h.webUserDevices)

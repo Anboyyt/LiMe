@@ -8,6 +8,22 @@ import (
 	"lime/internal/store"
 )
 
+// webSessions 是运维面板用的会话列表，和 Jellyfin 的 GET /Sessions 内容一致。
+// 放在 /web/api/ 下，面板轮询时不会走 requireUser 的活动记录，把管理员自己
+// 一直刷成「刚刚活跃」；返回全部用户的会话。
+func (h *Handler) webSessions(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	out, err := h.sessionSnapshot(nil)
+	if err != nil {
+		h.log.Error("list web sessions", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // webSessionDelete 结束一条正在播放的会话。
 // 和「踢设备」不同：设备凭据保留，只是让这一条播放从会话列表消失，
 // 并发计数会立即释放。客户端下次起播不受影响。
