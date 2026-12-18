@@ -460,10 +460,14 @@
     return pick;
   }
 
-  function heroHTML(h) {
-    // 手机不需要 1920 的原图，省一半流量。
+  // 手机不需要 1920 的原图，省一半流量。
+  function heroBgUrl(h) {
     const bgW = window.matchMedia('(max-width: 720px)').matches ? 1280 : 1920;
-    const bg = imageUrl(h, 'Backdrop', bgW);
+    return imageUrl(h, 'Backdrop', bgW);
+  }
+
+  function heroHTML(h) {
+    const bg = heroBgUrl(h);
     const typeLabel = TYPE[h.Type] || h.Type || '影片';
     const genres = (h.Genres || []).slice(0, 2).join(' / ');
     const meta = [
@@ -502,6 +506,10 @@
     if (heroMotionCleanup) {
       heroMotionCleanup();
       heroMotionCleanup = null;
+    }
+    if (ambientMotionCleanup) {
+      ambientMotionCleanup();
+      ambientMotionCleanup = null;
     }
     app.classList.remove('home-hero', 'hero-top');
   }
@@ -722,12 +730,17 @@
 
     if (!html) html = '<div class="empty">媒体库还是空的</div>';
     if (seq !== undefined && seq !== routeSeq) return;
-    view.innerHTML = html;
+    const heroBg = h ? heroBgUrl(h) : '';
+    view.innerHTML = `<div class="home-view ambient-view">
+      ${heroBg ? `<div class="ambient-layer" aria-hidden="true" style="background-image:url('${esc(heroBg)}')"></div>` : ''}
+      ${html}
+    </div>`;
     if (h) app.classList.add('home-hero');
     wireHeroPlay();
     view.querySelectorAll('.rail-wrap').forEach(wireRail);
     setupHomeMore(homeRailSeq);
     window.scrollTo({ top: restoreScrollY || 0 });
+    setupAmbientMotion();
     if (h) setupHeroMotion(h, heroItems);
   }
 
@@ -882,6 +895,59 @@
     return sort === 'SortName' ? 'Ascending' : 'Descending';
   }
 
+  // 媒体库大海报：优先自定义封面，其次第一部带背景图的条目，最后退回竖版海报。
+  // 缓存一次，切换排序时背景不跟着跳。
+  const libraryHeroCache = new Map();
+  function libraryHeroImage(lib, items) {
+    if (lib && libraryHeroCache.has(lib.Id)) return libraryHeroCache.get(lib.Id);
+    let url = '';
+    let soft = false;
+    const coverTag = lib && lib.ImageTags && lib.ImageTags.Primary;
+    const first = (items || []).find((it) => it.BackdropImageTags && it.BackdropImageTags.length) || (items || [])[0];
+    if (coverTag) {
+      url = `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(coverTag)}&still=1&maxWidth=1600`;
+    } else if (first && first.BackdropImageTags && first.BackdropImageTags.length) {
+      url = imageUrl(first, 'Backdrop', 1920);
+    } else if (first) {
+      url = imageUrl(first, 'Primary', 1000);
+      soft = !!url;
+    }
+    const out = { url, soft };
+    if (lib && url) libraryHeroCache.set(lib.Id, out);
+    return out;
+  }
+
+  // 首页 / 详情 / 媒体库共用：滚动时更新背景进度 --amb-p，
+  // 驱动顶部大图和常驻磨砂层的缓慢放大、提亮。
+  let ambientMotionCleanup = null;
+  function setupAmbientMotion() {
+    if (ambientMotionCleanup) {
+      ambientMotionCleanup();
+      ambientMotionCleanup = null;
+    }
+    const wrap = view.querySelector('.ambient-view');
+    const hero = wrap && wrap.querySelector('.library-hero, .detail-hero, .hero-stage');
+    if (!wrap || !hero) return;
+    let raf = 0;
+    const apply = () => {
+      raf = 0;
+      if (!wrap.isConnected) return;
+      const y = Math.max(0, window.scrollY);
+      const h = hero.offsetHeight || 1;
+      const p = Math.min(1, y / Math.max(1, h * .85));
+      wrap.style.setProperty('--amb-p', p.toFixed(3));
+    };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(apply); };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    apply();
+    ambientMotionCleanup = () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }
+
   async function renderLibrary(id, sort = 'SortName', seq) {
     if (!state.views.length) await loadViews();
     const lib = state.views.find((v) => v.Id === id);
@@ -903,16 +969,27 @@
 
     const sortButtons = librarySorts(type).map((s) => `
       <button class="btn ${sort === s.key ? 'primary' : ''}" data-sort="${s.key}">${s.label}</button>`).join('');
+    const heroImg = libraryHeroImage(lib, data.Items || []);
+    const typeLabel = type === 'Series' ? '剧集' : '电影';
 
     if (seq !== undefined && seq !== routeSeq) return;
-    view.innerHTML = `<div class="page">
-      <div class="page-head">
-        <h1>${esc(title)}</h1>
-        ${sortButtons}
-        <span class="muted" id="listMeta"></span>
+    view.innerHTML = `<div class="library-view ambient-view">
+      ${heroImg.url ? `<div class="ambient-layer" aria-hidden="true" style="background-image:url('${esc(heroImg.url)}')"></div>` : ''}
+      <section class="library-hero${heroImg.soft ? ' soft' : ''}${heroImg.url ? '' : ' no-bg'}">
+        ${heroImg.url ? `<img class="library-hero-bg" src="${esc(heroImg.url)}" alt="" decoding="async" fetchpriority="high">` : ''}
+        <div class="library-hero-inner">
+          <p class="hero-eyebrow">媒体库 · ${esc(typeLabel)}</p>
+          <h1>${esc(title)}</h1>
+        </div>
+      </section>
+      <div class="page library-page">
+        <div class="page-head library-toolbar">
+          ${sortButtons}
+          <span class="muted" id="listMeta"></span>
+        </div>
+        <div class="grid" id="grid"></div>
+        <div style="text-align:center;margin-top:24px" id="moreWrap"></div>
       </div>
-      <div class="grid" id="grid"></div>
-      <div style="text-align:center;margin-top:24px" id="moreWrap"></div>
     </div>`;
 
     view.querySelectorAll('[data-sort]').forEach((b) => {
@@ -920,6 +997,7 @@
     });
     paintGrid();
     window.scrollTo({ top: restoreScrollY || 0 });
+    setupAmbientMotion();
   }
 
   function updateListFooter() {
@@ -1555,6 +1633,8 @@
 
     if (seq !== undefined && seq !== routeSeq) return;
     view.innerHTML = `
+      <div class="detail-view ambient-view">
+      ${bg ? `<div class="ambient-layer" aria-hidden="true" style="background-image:url('${esc(bg)}')"></div>` : ''}
       <section class="detail-hero${hasBackdrop ? '' : ' no-backdrop'}">
         ${bg ? `<div class="detail-bg" style="background-image:url('${esc(bg)}')"></div>` : ''}
         <div class="detail-fog"></div>
@@ -1595,9 +1675,11 @@
           <h2>相似推荐</h2>
           <div class="pgrid">${similarItems.map(card).join('')}</div>
         </section>` : ''}
+      </div>
       </div>`;
 
     setupMediaInfo(sources);
+    setupAmbientMotion();
     if (playable) $('#playBtn').onclick = () => playItem(it);
     if (nextItem) $('#nextBtn').onclick = () => playById(nextItem.Id);
     const ovBtn = $('#overviewToggle');

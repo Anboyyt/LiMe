@@ -3,7 +3,8 @@
    媒体界面（/app/app.css）与运维面板（/web/style.css）共用这一份。
    只放颜色 / 字体 / 圆角 / 玻璃 / 阴影；组件样式留在各自文件里。
 
-   方向：暖黑底、衬线标题、低饱和橄榄点缀、安静。
+   方向：暖黑底、衬线标题、低饱和橄榄点缀、安静；
+   叠一层 Abyss 的玻璃 / 胶囊 / 大圆角，媒体界面与运维面板共用。
    改主题只改这里，两边同时生效。带「旧名」的变量是运维面板
    历史命名，保留别名避免大面积改名。
    ============================================================ */
@@ -47,10 +48,14 @@
   --poster-border: rgba(236, 230, 217, .10);
   --chip-bg: rgba(236, 230, 217, .05);
   --chip-border: rgba(236, 230, 217, .14);
-  --glass-bg: rgba(21, 18, 14, .72);
-  --glass-bg-strong: rgba(21, 18, 14, .88);
-  --glass-border: rgba(236, 230, 217, .12);
-  --glass-blur: blur(16px) saturate(120%);
+  --glass-tint: 31, 27, 22;
+  --glass-bg: rgba(31, 27, 22, .62);
+  --glass-bg-strong: rgba(22, 19, 15, .84);
+  --glass-border: rgba(236, 230, 217, .16);
+  --glass-border-strong: rgba(236, 230, 217, .26);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .06);
+  --glass-blur: blur(18px) saturate(140%);
+  --glass-blur-soft: blur(12px) saturate(130%);
   --primary-bg: rgba(188, 199, 143, .14);
   --primary-bg-hover: rgba(188, 199, 143, .22);
   --primary-fg: #dfe6c2;
@@ -62,8 +67,9 @@
   --poster-shadow: 0 10px 26px rgba(0, 0, 0, .30);
   --hero-text-shadow: 0 2px 26px rgba(0, 0, 0, .45);
   --shadow-panel: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 14px 36px rgba(0, 0, 0, .18);
-  --shadow-float: 0 18px 50px rgba(0, 0, 0, .45);
+  --shadow-float: 0 18px 50px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .22);
   --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+  --accent-glow: 0 10px 30px color-mix(in srgb, var(--accent) 24%, transparent);
 
   /* ---------- hero 化开 ---------- */
   --hero-fade: rgba(11, 10, 8, .97);
@@ -76,10 +82,16 @@
   --serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, "Times New Roman", serif;
   --sans: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   --gutter: clamp(20px, 4.2vw, 60px);
-  --radius: 8px;
-  --radius-sm: 4px;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-lg: 18px;
+  --radius-xl: 26px;
+  --pill: 999px;
   --card-w: 168px;
   --ease: cubic-bezier(.22, .61, .36, 1);
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-snappy: cubic-bezier(.4, 0, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
 
   /* 运维面板内容区限宽：宽屏两侧留白，顶栏与内容对齐 */
   --shell-max: 1240px;
@@ -117,9 +129,12 @@
   --poster-border: rgba(25, 22, 18, .10);
   --chip-bg: rgba(25, 22, 18, .04);
   --chip-border: rgba(25, 22, 18, .12);
-  --glass-bg: rgba(251, 248, 241, .72);
-  --glass-bg-strong: rgba(251, 248, 241, .90);
-  --glass-border: rgba(25, 22, 18, .10);
+  --glass-tint: 251, 248, 241;
+  --glass-bg: rgba(251, 248, 241, .66);
+  --glass-bg-strong: rgba(251, 248, 241, .86);
+  --glass-border: rgba(25, 22, 18, .12);
+  --glass-border-strong: rgba(25, 22, 18, .24);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .75);
   --primary-bg: #e6e4d2;
   --primary-bg-hover: #dcdac2;
   --primary-fg: #333d1c;
