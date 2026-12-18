@@ -2626,6 +2626,7 @@
     return out;
   }
 
+  let segTargetsOpen = false;
   function segTargetRowsHTML(r) {
     const list = (r && r.Targets) || [];
     if (!list.length) return '<span class="muted">还没有加入提取的季，搜索剧名后勾选加入</span>';
@@ -2641,7 +2642,10 @@
         ${note}${time}
       </div>`;
     }).join('');
-    return `<div class="seg-target-head muted">已加入的季（最近 ${list.length} 条）</div>${rows}`;
+    return `<details class="seg-targets-fold"${segTargetsOpen ? ' open' : ''}>
+      <summary>已加入的季（最近 ${list.length} 条）</summary>
+      <div class="seg-target-list">${rows}</div>
+    </details>`;
   }
 
   let segTargetPollTimer = 0;
@@ -2659,7 +2663,11 @@
     const sum = $('#segmentTargetSummary');
     if (sum) sum.textContent = segTargetSummaryText(r);
     const box = $('#segmentTargets');
-    if (box) box.innerHTML = segTargetRowsHTML(r);
+    if (box) {
+      const prev = box.querySelector('details.seg-targets-fold');
+      if (prev) segTargetsOpen = prev.open;
+      box.innerHTML = segTargetRowsHTML(r);
+    }
     scheduleSegTargetPoll(r);
     return r;
   }
@@ -3345,7 +3353,7 @@
         <div id="segmentSearchResults" class="seg-results"></div>
         <div id="segmentTargets" class="seg-targets">${segTargetRowsHTML(segTargets)}</div>
         <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列；已完整识别片头片尾的季不会重复分析。外部库按 TMDB ID 预取时间轴，未命中再回退本地分析。</p>
-        <div class="muted" style="margin:6px 0 0;font-size:12px">外部时间轴数据来源 TheIntroDB（theintrodb.org），仅用于个人媒体库本机缓存；缓存刷新设 0 表示永久保留。</div>
+        <div class="muted" style="margin:6px 0 0;font-size:12px">外部时间轴数据来源 <a href="https://theintrodb.org" target="_blank" rel="noopener">TheIntroDB</a>；API Key 注册/获取：<a href="https://theintrodb.org/sign-up" target="_blank" rel="noopener">https://theintrodb.org/sign-up</a>（登录后在 Dashboard 复制，选填；文档 <a href="https://theintrodb.org/docs" target="_blank" rel="noopener">theintrodb.org/docs</a>）。仅用于个人媒体库本机缓存；缓存刷新设 0 表示永久保留。</div>
       </div>
       <div class="panel" data-sys="playback"><h3>按媒体库规则</h3>
         <p class="muted" style="margin:0 0 8px">没有单独配置的库跟随上面的全局设置。规则只影响自动识别结果和返回给客户端的片段，不会删除已有片段；手动标记始终优先。</p>
@@ -5188,6 +5196,10 @@
   }
 
   // ---------- 事件绑定 ----------
+  document.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d && d.classList && d.classList.contains('seg-targets-fold')) segTargetsOpen = d.open;
+  }, true);
   document.addEventListener('click', (e) => {
     const chip = e.target.closest('.prov-chip');
     if (chip) {

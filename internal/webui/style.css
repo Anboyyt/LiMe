@@ -545,6 +545,22 @@ main {
 .seg-targets { margin-top: 10px; font-size: 12.5px; }
 .seg-targets > .muted { display: block; padding: 2px 0; }
 .seg-target-head { margin-bottom: 4px; }
+.seg-targets-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 2px 0;
+}
+.seg-targets-fold > summary::-webkit-details-marker { display: none; }
+.seg-targets-fold > summary::before { content: "▸"; font-size: 10px; flex: none; }
+.seg-targets-fold[open] > summary::before { content: "▾"; }
+.seg-targets-fold[open] > summary { margin-bottom: 4px; }
+.seg-targets-fold > summary:hover { color: var(--text); }
 .seg-target-row {
   display: flex;
   align-items: center;
