@@ -899,7 +899,8 @@
     return `<div class="now-row"><span class="now-k">${k}</span><span class="now-v">${v || '—'}</span></div>`;
   }
 
-  // 一个会话一张卡：海报 + 剧名/集名 + 进度 + 客户端/媒体信息。
+  // 一个会话一张紧凑卡：竖版海报 + 标题/进度 + 两列设备/媒体信息，
+  // 所有信息保持可见，多会话自动并排成网格。
   // detail 来自 /Items/{id}，用来补 MediaSources（/Sessions 不保证带）。
   function nowPlayingCard(x, detail) {
     const it = x.NowPlayingItem || {};
@@ -941,19 +942,19 @@
     const mediaLine = (mediaBits ? mediaBits + ' → ' : '') + '直接播放';
 
     let videoLine = '—';
+    let videoShort = '';
     if (video) {
       const res = video.Height ? (video.Height >= 2000 ? '2160p' : `${video.Height}p`) : '';
-      videoLine = [res, (video.Codec || '').toUpperCase()].filter(Boolean).join(' ') || '—';
-      videoLine += ' → 直接播放';
+      videoShort = [res, (video.Codec || '').toUpperCase()].filter(Boolean).join(' ');
+      videoLine = (videoShort || '—') + ' → 直接播放';
     }
 
     let audioLine = '—';
+    let audioShort = '';
     if (audio) {
-      audioLine = audio.DisplayTitle ||
+      audioShort = audio.DisplayTitle ||
         [audio.Language, (audio.Codec || '').toUpperCase(), channelLabel(audio.Channels)].filter(Boolean).join(' ');
-      audioLine = audioLine || '—';
-      if (audio.IsDefault) audioLine += ' (默认)';
-      audioLine += ' → 直接播放';
+      audioLine = (audioShort || '—') + (audio.IsDefault ? ' (默认)' : '') + ' → 直接播放';
     }
 
     const client = [x.Client, x.ApplicationVersion].filter(Boolean).join(' ');
@@ -963,6 +964,7 @@
       : '—';
 
     const pos = (x.PlayState && x.PlayState.PositionTicks) || 0;
+    const paused = !!(x.PlayState && x.PlayState.IsPaused);
     const total = it.RunTimeTicks || (detail && detail.RunTimeTicks) ||
       (src && src.RunTimeTicks) || 0;
     const pct = total > 0 ? Math.min(100, Math.round((pos * 100) / total)) : 0;
@@ -972,10 +974,17 @@
       <div class="now-head">
         <div class="now-poster">${poster}</div>
         <div class="now-main">
-          <div class="now-top"><div class="now-title">${esc(title)}</div>${stop}</div>
-          <div class="now-sub muted">${esc(sub) || '&nbsp;'}</div>
-          <div class="now-time">${fmtClockTicks(pos)} / ${total ? fmtClockTicks(total) : '—'}</div>
-          <div class="now-bar"><i style="width:${pct}%"></i></div>
+          <div class="now-top">
+            <div class="now-title-block">
+              <div class="now-title">${esc(title)}</div>
+              <div class="now-sub muted" title="${esc(sub)}">${esc(sub) || '&nbsp;'}</div>
+            </div>
+            ${stop}
+          </div>
+          <div class="now-progress">
+            <div class="now-bar"><i style="width:${pct}%"></i></div>
+            <span class="now-time${paused ? ' is-paused' : ''}">${fmtClockTicks(pos)} / ${total ? fmtClockTicks(total) : '—'}${total ? ` · ${pct}%` : ''}${paused ? ' · 已暂停' : ''}</span>
+          </div>
         </div>
       </div>
       <div class="now-rows">
@@ -1029,8 +1038,16 @@
         <td>${l.Items}</td>
       </tr>`).join('') || `<tr><td colspan="4" class="muted">没有媒体库</td></tr>`;
 
-    const playingRows = playing.map((x, i) => nowPlayingCard(x, playingDetails[i])).join('') ||
-      '<p class="muted" style="margin:0">当前没有正在播放的会话</p>';
+    const playingCards = playing.map((x, i) => nowPlayingCard(x, playingDetails[i])).join('');
+    const nowPanel = playing.length
+      ? `<div class="panel now-panel">
+          <h3>正在播放 <span class="now-count">${playing.length}</span></h3>
+          <div class="now-list">${playingCards}</div>
+        </div>`
+      : `<div class="panel now-panel is-empty">
+          <h3>正在播放</h3>
+          <span class="now-empty-text">当前没有正在播放的会话</span>
+        </div>`;
 
     const memMB = Math.round((s.MemAllocBytes || 0) / 1048576);
     const diskPct = s.DiskTotalBytes > 0
@@ -1065,10 +1082,7 @@
           <div class="card-sub">${diskSub}</div></div>
       </div>
 
-      <div class="panel">
-        <h3>正在播放</h3>
-        ${playingRows}
-      </div>
+      ${nowPanel}
 
       ${taskPanel}
 
@@ -5319,7 +5333,8 @@
     e.stopPropagation();
     const nav = $('#nav');
     if (!nav.classList.toggle('nav-open')) return;
-    const r = $('#navToggle').getBoundingClientRect();
+    const bar = document.querySelector('.topbar');
+    const r = bar ? bar.getBoundingClientRect() : $('#navToggle').getBoundingClientRect();
     nav.style.top = r.bottom + 6 + 'px';
     nav.style.left = Math.max(8, r.left) + 'px';
   });
