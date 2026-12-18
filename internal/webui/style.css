@@ -159,28 +159,73 @@ a:hover { text-decoration: underline; }
   color: var(--muted);
 }
 
-input, select {
+/* 运维面板统一控件尺寸：输入框、下拉、按钮、标签页都按 32px 高 / 13px 字 / 6px 圆角，
+   特例（行内图标按钮、标签芯片）在各自类里单独说明。 */
+:root {
+  --ctl-h: 32px;
+  --ctl-font: 13px;
+  --ctl-radius: 6px;
+  --ctl-pad-x: 10px;
+  --ctl-btn-pad-x: 12px;
+  --ctl-border: 1px solid var(--line);
+}
+
+input, select, textarea {
   width: 100%;
-  padding: 10px 12px;
+  height: var(--ctl-h);
+  padding: 0 var(--ctl-pad-x);
   background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: var(--ctl-border);
+  border-radius: var(--ctl-radius);
   color: var(--text);
-  font-size: 14px;
+  font-family: inherit;
+  font-size: var(--ctl-font);
+  line-height: 1.4;
   outline: none;
 }
-input:focus, select:focus { border-color: var(--accent); }
+textarea {
+  height: auto;
+  min-height: 64px;
+  padding: 8px var(--ctl-pad-x);
+  line-height: 1.55;
+  resize: vertical;
+}
+input[type="checkbox"], input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 
-button {
-  padding: 8px 14px;
+button, a.back-media {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ctl-h);
+  padding: 0 var(--ctl-btn-pad-x);
   background: var(--panel2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: var(--ctl-border);
+  border-radius: var(--ctl-radius);
   color: var(--text);
-  font-size: 13px;
+  font-family: inherit;
+  font-size: var(--ctl-font);
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
-button:hover { border-color: var(--accent); }
+button:hover, a.back-media:hover { border-color: var(--accent); }
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+button.ghost:hover {
+  background: var(--chip-bg);
+  border-color: var(--line);
+}
 button.primary {
   background: var(--primary-bg);
   border: 1px solid var(--primary-border);
@@ -214,16 +259,9 @@ button:disabled { opacity: .45; cursor: default; }
 
 /* 运维面板 → 媒体库，避免进去后没有返回入口 */
 a.back-media {
-  padding: 8px 14px;
-  background: var(--panel2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
   color: var(--text);
-  font-size: 13px;
   text-decoration: none;
-  white-space: nowrap;
 }
-a.back-media:hover { border-color: var(--accent); }
 
 /* ---------- 布局 ---------- */
 .app {
@@ -467,20 +505,7 @@ main {
   gap: 8px;
   margin-top: 10px;
 }
-/* 运维面板里的表单控件统一紧凑尺寸：32px 高、13px 字，避免设置页过高 */
-.panel input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="submit"]):not([type="button"]),
-.panel select {
-  padding: 6px 9px;
-  font-size: 13px;
-  height: 32px;
-  border-radius: 6px;
-}
-.panel .sys-form button,
-.panel .sys-actions button,
-.panel .seg-search button {
-  padding: 6px 12px;
-  font-size: 12.5px;
-}
+/* 行内图标按钮（× 删除、弹窗关闭、移动端导航）在各自类里固定为 32×32 或 20×20 */
 
 /* 片头片尾：搜索剧集 + 结果列表 + 已加入的季 */
 .seg-search {
@@ -513,7 +538,7 @@ main {
 .seg-hit:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); border-color: var(--line); }
 .seg-hit.disabled { cursor: default; opacity: .72; }
 .seg-hit.disabled:hover { background: none; border-color: transparent; }
-.seg-hit input[type="checkbox"] { width: 14px; height: 14px; margin: 0; flex: none; accent-color: var(--accent); }
+.seg-hit input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
 .seg-hit-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seg-hit-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .seg-hit .badge { margin-left: auto; white-space: nowrap; }
@@ -801,6 +826,11 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   color: var(--muted);
 }
 .path-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -821,7 +851,6 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 }
 .path-row { display: flex; gap: 8px; align-items: center; }
 .path-row .lib-path-input { flex: 1; }
-.path-row button { padding: 8px 12px; }
 
 /* 媒体库多路径文本框 */
 .path-edit {
@@ -832,17 +861,9 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   max-width: 660px;
 }
 .path-edit textarea {
-  width: 100%;
   min-height: 84px;
-  resize: vertical;
-  padding: 10px 12px;
-  background: var(--panel2);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font: 13px/1.55 ui-monospace, Consolas, monospace;
+  font-family: ui-monospace, Consolas, monospace;
 }
-.path-edit textarea:focus { outline: none; border-color: var(--accent); }
 
 /* 媒体库路径列表 */
 .path-list {
@@ -863,7 +884,6 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   border-radius: 8px;
 }
 .path-item code { font-size: 12px; color: var(--muted); word-break: break-all; }
-.path-item button { padding: 6px 10px; font-size: 12px; }
 
 /* 媒体库文件夹列表与选择弹窗 */
 .lib-folders { margin: 12px 0; }
@@ -936,7 +956,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   .topbar #themeBtn { grid-area: theme; }
   .topbar #logout { grid-area: logout; }
   .topbar #search { grid-area: search; width: 100%; max-width: none; }
-  .topbar .back-media { grid-area: back; justify-self: end; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
+  .topbar .back-media { grid-area: back; justify-self: end; }
   .topbar #scanBtn,
   .topbar #userName { display: none; }
   #view { padding: 14px; overflow: visible; }
@@ -958,7 +978,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
     grid-template-areas: "toggle crumb alert back theme logout";
   }
   .topbar #search { display: none; }
-  .topbar .back-media { justify-self: end; padding: 6px 8px; font-size: 11px; }
+  .topbar .back-media { justify-self: end; }
 }
 
 /* 表格行悬停 */
@@ -1039,10 +1059,9 @@ nav a.active {
 /* 顶栏与表单 */
 .topbar { box-shadow: 0 1px 0 var(--line), 0 8px 24px rgba(0, 0, 0, .1); }
 .crumb { font-family: var(--serif); font-size: 17px; font-weight: 600; letter-spacing: .02em; }
-#search { border-radius: 999px; background: var(--panel2); }
-input, select {
+#search { background: var(--bg-soft); }
+input, select, textarea {
   background: var(--bg-soft);
-  border-radius: var(--radius-sm);
   transition: border-color .15s, box-shadow .15s, background .15s;
 }
 input:focus, select:focus, textarea:focus {
@@ -1053,7 +1072,6 @@ input:focus, select:focus, textarea:focus {
 
 /* 按钮 */
 button, a.back-media {
-  border-radius: var(--radius-sm);
   transition: background .15s, border-color .15s, color .15s, transform .08s, box-shadow .15s;
 }
 button:hover, a.back-media:hover {
@@ -1229,13 +1247,12 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   background: var(--panel);
 }
 .sys-tabs button {
-  padding: 7px 14px;
+  padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--ctl-radius);
   background: transparent;
   color: var(--muted);
-  font: inherit;
-  cursor: pointer;
+  font-size: var(--ctl-font);
 }
 .sys-tabs button:hover { background: var(--chip-bg); }
 .sys-tabs button.active {
@@ -1318,9 +1335,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .ac-field > label { font-size: 12px; color: var(--muted); }
 .ac-field textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  resize: vertical;
 }
 
 /* 省份、IP 名单各自一个折叠子块 */
@@ -1352,13 +1366,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   gap: 6px;
 }
 .prov-chip {
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
 }
 .prov-chip:hover { border-color: var(--accent); color: var(--fg); }
 .prov-chip.on {
@@ -1407,7 +1416,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   .ac-summary { padding: 12px 14px; }
   .ac-inner { padding: 0 14px 14px; }
   .ac-state { font-size: 11px; }
-  .prov-chip { padding: 3px 8px; font-size: 11px; }
   .ac-actions button { flex: 1 1 auto; }
 }
 
@@ -1454,7 +1462,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 6px;
+    width: var(--ctl-h);
+    padding: 0;
   }
   #nav { display: none; }
   #nav.nav-open {
@@ -1486,14 +1495,12 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .user-table .badge { white-space: nowrap; }
 .user-table td.actions { text-align: right; }
 .link-btn {
-  padding: 3px 7px;
+  padding: 0 8px;
   border: 0;
   background: none;
   color: var(--accent);
-  font-size: 12px;
-  line-height: 1.4;
-  border-radius: 6px;
-  cursor: pointer;
+  font-size: var(--ctl-font);
+  border-radius: var(--ctl-radius);
 }
 .link-btn:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .link-btn.danger { color: var(--danger, #e5484d); }
@@ -1506,8 +1513,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  font-size: 12px;
   color: var(--fg);
 }
 .alert-btn.hidden { display: none; }
@@ -1631,9 +1636,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .now-stop {
   flex: none;
   margin-left: auto;
-  padding: 2px 10px;
-  font-size: 11px;
-  border-radius: 6px;
   color: var(--danger);
 }
 .now-sub { font-size: 13px; margin-top: 3px; }
@@ -1712,9 +1714,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .task-state.state-off { color: var(--muted); }
 .task-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .task-actions .task-btn {
-  padding: 3px 10px;
-  font-size: 12px;
-  border-radius: 6px;
   white-space: nowrap;
 }
 .task-actions .task-btn.danger { color: var(--danger); }
@@ -1803,7 +1802,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   margin-bottom: 14px;
   font-size: 12px;
 }
-.tpl-row button { padding: 5px 12px; font-size: 12px; }
 
 .ctl-sep {
   margin: 16px 0 10px;
@@ -1815,15 +1813,11 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 
 .week-grid { display: flex; gap: 6px; flex-wrap: wrap; }
 .wk-chip {
-  width: 34px;
-  height: 30px;
+  width: var(--ctl-h);
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: var(--ctl-border);
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
 }
 .wk-chip:hover { border-color: var(--accent); color: var(--fg); }
 .wk-chip.on {
@@ -1861,7 +1855,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.user-modal-close { flex: none; padding: 4px; line-height: 0; color: var(--muted); }
+.user-modal-close { flex: none; width: var(--ctl-h); padding: 0; color: var(--muted); }
 .user-tabs {
   display: flex;
   gap: 4px;
@@ -1871,14 +1865,11 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   overflow-x: auto;
 }
 .user-tabs button {
-  padding: 6px 10px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--ctl-radius);
   background: none;
   color: var(--muted);
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
 }
 .user-tabs button.active {
   background: var(--panel2);
@@ -1901,7 +1892,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .user-name-btn {
   padding: 0;
   color: var(--fg);
-  font-size: 14px;
+  font-size: var(--ctl-font);
   font-weight: 600;
 }
 .user-name-btn:hover { background: none; color: var(--accent); }
@@ -2000,23 +1991,22 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 .pref-row {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 30px; padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px; background: var(--panel2);
+  height: var(--ctl-h); padding: 0 11px;
+  border: var(--ctl-border);
+  border-radius: var(--ctl-radius); background: var(--panel2);
   font-size: 13px; line-height: 1; white-space: nowrap;
 }
 .pref-row:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .pref-row .pref-name { font-weight: 600; }
 .pref-row .check-field { gap: 6px; font-size: 13px; }
-.pref-row .check-field input[type="checkbox"] { width: 14px; height: 14px; }
+.pref-row .check-field input[type="checkbox"] { width: 16px; height: 16px; }
 .pref-row .check-field span { color: var(--muted); }
 .pref-row .check-field input:checked + span { color: var(--text); font-weight: 600; }
 
 .pref-toolbar { gap: 6px; margin: 0 0 8px; }
 .pref-toolbar .muted { font-size: 12px; }
-.pref-toolbar button { padding: 4px 11px; font-size: 12px; border-radius: 999px; }
 .pref-options { gap: 14px; margin-top: 8px; }
-.pref-options select { width: auto; min-width: 72px; padding: 5px 8px; font-size: 12.5px; }
+.pref-options select { width: auto; min-width: 90px; }
 .pref-preview { margin: 8px 0 0; font-size: 12px; }
 .pref-preview b { color: var(--text); }
 
