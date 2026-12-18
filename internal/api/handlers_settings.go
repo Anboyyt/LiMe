@@ -183,79 +183,84 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		seenPrivate, seenPublic := h.seenHosts()
 		upstreamStats := h.upstreamStats()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"TMDBKeySet":              len(keys) > 0,
-			"TMDBKeyHint":             firstHint,
-			"TMDBKeyHints":            hints,
-			"TMDBKeyCount":            len(keys),
-			"TMDBProxy":               proxy,
-			"ScrapeEnabled":           h.scraper != nil && h.scraper.Enabled(),
-			"ScrapeTimeoutSeconds":    scrapeTimeout,
-			"PosterSize":              posterSize,
-			"BackdropSize":            backdropSize,
-			"StillSize":               stillSize,
-			"EpisodeStills":           episodeStills,
-			"StallAlertSeconds":       int(stallAfter.Seconds()),
-			"StallCooldownSeconds":    int(stallCooldown.Seconds()),
-			"ResolveMode":             resolveMode,
-			"PlaybackDirectMode":      directMode,
-			"StreamRequireAuth":       h.streamAuth.Load(),
-			"SameStreamMode":          sameMode,
-			"SameStreamEntry":         sameEntry,
-			"SameStreamEntries":       strings.Join(sameEntries, ","),
-			"SameStreamHosts":         strings.Join(sameHosts, ","),
-			"SameStreamProbeURL":      h.sameStreamProbeURL(),
-			"SameStreamSeenPrivate":   seenPrivate,
-			"SameStreamSeenPublic":    seenPublic,
-			"SameStreamEnvEntry":      h.cfg.InternalURL,
-			"SameStreamEnvHosts":      h.cfg.ProxyHosts,
-			"SearchPersonFallback":    h.searchPersonFallback(),
-			"SearchPersonMatch":       h.searchPersonMatchMode(),
-			"SearchMatchOrder":        h.searchMatchOrder(),
-			"SearchPersonActorOnly":   h.searchPersonActorOnly(),
-			"NextUpIncludeResumable":  h.nextUpIncludeResumable(),
-			"NextUpLookbackDays":      h.nextUpLookbackDays(),
-			"SeriesView":              h.seriesViewValue(),
-			"ScanDailyAt":             scanDaily,
-			"ScrapeDailyAt":           scrapeDaily,
-			"RealtimeMonitor":         h.realtime != nil && h.realtime.Enabled(),
-			"ProbeWarmup":             warm.Enabled,
-			"ProbeScope":              warm.Scope,
-			"ProbeWindow":             warmupWindowLabel(warm),
-			"ProbeMaxRun":             shortDuration(warm.MaxRun),
-			"ProbeIngestMax":          h.probeIngestMaxValue(),
-			"ProbeRecentDays":         h.probeRecentDaysValue(),
-			"ProbeFull":               h.prober != nil && h.prober.FullRequested(),
-			"ProbePendingTotal":       pendingTotal,
-			"ProbePendingFavorites":   pendingFav,
-			"ProbePendingWatching":    pendingWatching,
-			"DirectURLConcurrency":    h.directURLConcurrencyValue(),
-			"BackgroundConcurrency":   h.backgroundConcurrencyValue(),
-			"PlaybackReserve":         h.playbackReserveValue(),
-			"UpstreamConcurrency":     h.upstreamConcurrencyValue(),
-			"UpstreamActive":          upstreamStats.Active,
-			"UpstreamWaiting":         upstreamStats.Waiting,
-			"PlaybackActive":          activity.Active(),
-			"SegmentExtract":          h.segmentExtractEnabled(),
-			"SegmentScope":            h.segmentScopeValue(),
-			"SegmentAutoAfter":        shortDuration(h.segmentAutoAfter()),
-			"SegmentConcurrency":      h.segmentConcurrencyValue(),
-			"SegmentPreferLowBitrate": h.segmentPreferLowValue(),
-			"SegmentPending":          segmentPending,
-			"SegmentTargetQueued":     targetCounts["queued"],
-			"SegmentTargetRunning":    targetCounts["running"],
-			"SegmentTargetDone":       targetCounts["done"],
-			"SegmentTargetFailed":     targetCounts["failed"],
-			"BackupDailyAt":           backupAt,
-			"BackupKeep":              backupKeep,
-			"BackupDir":               backupDir,
-			"BackupDirEffective":      h.backupDir(),
-			"TGEnabled":               tg.Enabled,
-			"TGReady":                 tg.Token != "" && tg.ChatID != "",
-			"TGBotTokenSet":           tg.Token != "",
-			"TGBotTokenHint":          maskKey(tg.Token),
-			"TGChatID":                tg.ChatID,
-			"TGProxy":                 tg.Proxy,
-			"TGEvents":                notify.EventsString(tg.Events),
+			"TMDBKeySet":                 len(keys) > 0,
+			"TMDBKeyHint":                firstHint,
+			"TMDBKeyHints":               hints,
+			"TMDBKeyCount":               len(keys),
+			"TMDBProxy":                  proxy,
+			"ScrapeEnabled":              h.scraper != nil && h.scraper.Enabled(),
+			"ScrapeTimeoutSeconds":       scrapeTimeout,
+			"PosterSize":                 posterSize,
+			"BackdropSize":               backdropSize,
+			"StillSize":                  stillSize,
+			"EpisodeStills":              episodeStills,
+			"StallAlertSeconds":          int(stallAfter.Seconds()),
+			"StallCooldownSeconds":       int(stallCooldown.Seconds()),
+			"ResolveMode":                resolveMode,
+			"PlaybackDirectMode":         directMode,
+			"StreamRequireAuth":          h.streamAuth.Load(),
+			"SameStreamMode":             sameMode,
+			"SameStreamEntry":            sameEntry,
+			"SameStreamEntries":          strings.Join(sameEntries, ","),
+			"SameStreamHosts":            strings.Join(sameHosts, ","),
+			"SameStreamProbeURL":         h.sameStreamProbeURL(),
+			"SameStreamSeenPrivate":      seenPrivate,
+			"SameStreamSeenPublic":       seenPublic,
+			"SameStreamEnvEntry":         h.cfg.InternalURL,
+			"SameStreamEnvHosts":         h.cfg.ProxyHosts,
+			"SearchPersonFallback":       h.searchPersonFallback(),
+			"SearchPersonMatch":          h.searchPersonMatchMode(),
+			"SearchMatchOrder":           h.searchMatchOrder(),
+			"SearchPersonActorOnly":      h.searchPersonActorOnly(),
+			"NextUpIncludeResumable":     h.nextUpIncludeResumable(),
+			"NextUpLookbackDays":         h.nextUpLookbackDays(),
+			"SeriesView":                 h.seriesViewValue(),
+			"ScanDailyAt":                scanDaily,
+			"ScrapeDailyAt":              scrapeDaily,
+			"RealtimeMonitor":            h.realtime != nil && h.realtime.Enabled(),
+			"ProbeWarmup":                warm.Enabled,
+			"ProbeScope":                 warm.Scope,
+			"ProbeWindow":                warmupWindowLabel(warm),
+			"ProbeMaxRun":                shortDuration(warm.MaxRun),
+			"ProbeIngestMax":             h.probeIngestMaxValue(),
+			"ProbeRecentDays":            h.probeRecentDaysValue(),
+			"ProbeFull":                  h.prober != nil && h.prober.FullRequested(),
+			"ProbePendingTotal":          pendingTotal,
+			"ProbePendingFavorites":      pendingFav,
+			"ProbePendingWatching":       pendingWatching,
+			"DirectURLConcurrency":       h.directURLConcurrencyValue(),
+			"BackgroundConcurrency":      h.backgroundConcurrencyValue(),
+			"PlaybackReserve":            h.playbackReserveValue(),
+			"UpstreamConcurrency":        h.upstreamConcurrencyValue(),
+			"UpstreamActive":             upstreamStats.Active,
+			"UpstreamWaiting":            upstreamStats.Waiting,
+			"PlaybackActive":             activity.Active(),
+			"SegmentExtract":             h.segmentExtractEnabled(),
+			"SegmentScope":               h.segmentScopeValue(),
+			"SegmentAutoAfter":           shortDuration(h.segmentAutoAfter()),
+			"SegmentConcurrency":         h.segmentConcurrencyValue(),
+			"SegmentPreferLowBitrate":    h.segmentPreferLowValue(),
+			"SegmentExternalEnabled":     h.segmentExternalEnabled(),
+			"SegmentExternalKeySet":      h.segmentExternalKey() != "",
+			"SegmentExternalKeyHint":     maskKey(h.segmentExternalKey()),
+			"SegmentExternalRefreshDays": h.segmentExternalRefreshDays(),
+			"SegmentExternal":            h.prober.ExternalStatus(),
+			"SegmentPending":             segmentPending,
+			"SegmentTargetQueued":        targetCounts["queued"],
+			"SegmentTargetRunning":       targetCounts["running"],
+			"SegmentTargetDone":          targetCounts["done"],
+			"SegmentTargetFailed":        targetCounts["failed"],
+			"BackupDailyAt":              backupAt,
+			"BackupKeep":                 backupKeep,
+			"BackupDir":                  backupDir,
+			"BackupDirEffective":         h.backupDir(),
+			"TGEnabled":                  tg.Enabled,
+			"TGReady":                    tg.Token != "" && tg.ChatID != "",
+			"TGBotTokenSet":              tg.Token != "",
+			"TGBotTokenHint":             maskKey(tg.Token),
+			"TGChatID":                   tg.ChatID,
+			"TGProxy":                    tg.Proxy,
+			"TGEvents":                   notify.EventsString(tg.Events),
 
 			"WebhookEnabled":   hook.Enabled,
 			"WebhookURL":       hook.URL,
@@ -299,32 +304,36 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			// 单集是否单独刮削 TMDB 剧照；false 时封面继承剧集海报。
 			EpisodeStills *bool `json:"EpisodeStills"`
 			// 播放卡顿告警阈值 / 冷却时间（秒）。
-			StallAlertSeconds       *int    `json:"StallAlertSeconds"`
-			StallCooldownSeconds    *int    `json:"StallCooldownSeconds"`
-			RealtimeMonitor         *bool   `json:"RealtimeMonitor"`
-			ProbeWarmup             *bool   `json:"ProbeWarmup"`
-			ProbeScope              *string `json:"ProbeScope"`
-			ProbeWindow             *string `json:"ProbeWindow"`
-			ProbeMaxRun             *string `json:"ProbeMaxRun"`
-			ProbeIngestMax          *int    `json:"ProbeIngestMax"`
-			ProbeRecentDays         *int    `json:"ProbeRecentDays"`
-			DirectURLConcurrency    *int    `json:"DirectURLConcurrency"`
-			BackgroundConcurrency   *int    `json:"BackgroundConcurrency"`
-			PlaybackReserve         *int    `json:"PlaybackReserve"`
-			UpstreamConcurrency     *int    `json:"UpstreamConcurrency"`
-			SegmentExtract          *bool   `json:"SegmentExtract"`
-			SegmentScope            *string `json:"SegmentScope"`
-			SegmentAutoAfter        *string `json:"SegmentAutoAfter"`
-			SegmentConcurrency      *int    `json:"SegmentConcurrency"`
-			SegmentPreferLowBitrate *bool   `json:"SegmentPreferLowBitrate"`
-			BackupDailyAt           *string `json:"BackupDailyAt"`
-			BackupKeep              *int    `json:"BackupKeep"`
-			BackupDir               *string `json:"BackupDir"`
-			TGBotToken              *string `json:"TGBotToken"`
-			TGChatID                *string `json:"TGChatID"`
-			TGProxy                 *string `json:"TGProxy"`
-			TGEnabled               *bool   `json:"TGEnabled"`
-			TGEvents                *string `json:"TGEvents"`
+			StallAlertSeconds          *int    `json:"StallAlertSeconds"`
+			StallCooldownSeconds       *int    `json:"StallCooldownSeconds"`
+			RealtimeMonitor            *bool   `json:"RealtimeMonitor"`
+			ProbeWarmup                *bool   `json:"ProbeWarmup"`
+			ProbeScope                 *string `json:"ProbeScope"`
+			ProbeWindow                *string `json:"ProbeWindow"`
+			ProbeMaxRun                *string `json:"ProbeMaxRun"`
+			ProbeIngestMax             *int    `json:"ProbeIngestMax"`
+			ProbeRecentDays            *int    `json:"ProbeRecentDays"`
+			DirectURLConcurrency       *int    `json:"DirectURLConcurrency"`
+			BackgroundConcurrency      *int    `json:"BackgroundConcurrency"`
+			PlaybackReserve            *int    `json:"PlaybackReserve"`
+			UpstreamConcurrency        *int    `json:"UpstreamConcurrency"`
+			SegmentExtract             *bool   `json:"SegmentExtract"`
+			SegmentScope               *string `json:"SegmentScope"`
+			SegmentAutoAfter           *string `json:"SegmentAutoAfter"`
+			SegmentConcurrency         *int    `json:"SegmentConcurrency"`
+			SegmentPreferLowBitrate    *bool   `json:"SegmentPreferLowBitrate"`
+			SegmentExternalEnabled     *bool   `json:"SegmentExternalEnabled"`
+			SegmentExternalKey         *string `json:"SegmentExternalKey"`
+			ClearSegmentExternalKey    *bool   `json:"ClearSegmentExternalKey"`
+			SegmentExternalRefreshDays *int    `json:"SegmentExternalRefreshDays"`
+			BackupDailyAt              *string `json:"BackupDailyAt"`
+			BackupKeep                 *int    `json:"BackupKeep"`
+			BackupDir                  *string `json:"BackupDir"`
+			TGBotToken                 *string `json:"TGBotToken"`
+			TGChatID                   *string `json:"TGChatID"`
+			TGProxy                    *string `json:"TGProxy"`
+			TGEnabled                  *bool   `json:"TGEnabled"`
+			TGEvents                   *string `json:"TGEvents"`
 
 			WebhookEnabled *bool   `json:"WebhookEnabled"`
 			WebhookURL     *string `json:"WebhookURL"`
@@ -703,6 +712,43 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			segmentChanged = true
+		}
+		if p.SegmentExternalEnabled != nil {
+			if err := h.db.SetSetting("segment_external_enabled", strconv.FormatBool(*p.SegmentExternalEnabled)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			segmentChanged = true
+		}
+		if p.SegmentExternalRefreshDays != nil {
+			days := *p.SegmentExternalRefreshDays
+			if days < 0 || days > 365 {
+				writeError(w, http.StatusBadRequest, "外部缓存刷新天数应在 0（永久）到 365 之间")
+				return
+			}
+			if err := h.db.SetSetting("segment_external_refresh_days", strconv.Itoa(days)); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+			segmentChanged = true
+		}
+		if p.ClearSegmentExternalKey != nil && *p.ClearSegmentExternalKey {
+			if err := h.db.SetSetting("segment_external_key", ""); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		} else if p.SegmentExternalKey != nil {
+			k := strings.TrimSpace(*p.SegmentExternalKey)
+			if k != "" && k != maskedSecret {
+				if len(k) > 512 {
+					writeError(w, http.StatusBadRequest, "TheIntroDB API Key 过长")
+					return
+				}
+				if err := h.db.SetSetting("segment_external_key", k); err != nil {
+					writeError(w, http.StatusInternalServerError, "save setting failed")
+					return
+				}
+			}
 		}
 		if probeChanged || segmentChanged {
 			h.prober.SetWarmupConfig(h.warmupConfig())
@@ -1327,6 +1373,37 @@ func (h *Handler) segmentAutoAfter() time.Duration {
 		}
 	}
 	return h.cfg.SegmentAutoAfter
+}
+
+// segmentExternalEnabled 返回是否启用 TheIntroDB 外部片头片尾库。
+func (h *Handler) segmentExternalEnabled() bool {
+	if v, err := h.db.GetSetting("segment_external_enabled"); err == nil && v != "" {
+		return v == "true" || v == "1"
+	}
+	return h.cfg.SegmentExternalEnabled
+}
+
+func (h *Handler) segmentExternalKey() string {
+	if v, err := h.db.GetSetting("segment_external_key"); err == nil && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return strings.TrimSpace(h.cfg.SegmentExternalAPIKey)
+}
+
+func (h *Handler) segmentExternalRefreshDays() int {
+	n := h.cfg.SegmentExternalRefreshDays
+	if v, err := h.db.GetSetting("segment_external_refresh_days"); err == nil && v != "" {
+		if x, err := strconv.Atoi(v); err == nil {
+			n = x
+		}
+	}
+	if n < 0 {
+		n = 0
+	}
+	if n > 365 {
+		n = 365
+	}
+	return n
 }
 
 func shortDuration(d time.Duration) string {

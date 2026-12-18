@@ -1067,6 +1067,8 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	}
 	// 单集详情总是带 Emby 章节标记：SenPlayer 不传 Fields=Chapters 也要能拿到。
 	d.Chapters = h.chaptersForItem(it)
+	// 详情打开时后台预取外部片头片尾库，等真正起播时标记通常已经就绪。
+	h.prefetchExternalForItem(it)
 
 	sources, err := h.db.MediaSourcesByItem(id)
 	if err == nil {
@@ -1562,6 +1564,10 @@ func (h *Handler) queryByParent(w http.ResponseWriter, r *http.Request, parentID
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+
+	if len(types) == 1 && types[0] == store.TypeEpisode && len(items) > 0 {
+		h.prefetchExternalForItems(items)
 	}
 
 	// VidHub 起播时会直接拿 Episodes 列表里的 DirectStreamUrl，不再调

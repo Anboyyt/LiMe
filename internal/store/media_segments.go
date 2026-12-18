@@ -394,6 +394,9 @@ func (d *DB) ResetSegmentAnalysis(itemID string) error {
 	if _, err := tx.Exec(`DELETE FROM segment_analysis WHERE item_id = ?`, itemID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM segment_external_checks WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

@@ -59,6 +59,8 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
+	// 起播前预取外部片头片尾库，不阻塞当前响应。
+	h.prefetchExternalForItem(it)
 	// 并发上限：排除同一台设备，切集时旧会话还在表里。
 	if user.MaxActiveSessions > 0 {
 		if n := h.activeSessionCount(user.ID, h.requestDeviceID(r)); n >= user.MaxActiveSessions {

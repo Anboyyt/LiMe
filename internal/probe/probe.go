@@ -48,6 +48,13 @@ type Prober struct {
 	segConcurrency int
 	segPreferLow   bool
 
+	// 外部片头片尾库（TheIntroDB）默认参数；面板设置写 DB，运行时优先。
+	segExternalEnabled     bool
+	segExternalKey         string
+	segExternalRefreshDays int
+	extOnce                sync.Once
+	external               *externalService
+
 	mu       sync.Mutex
 	inflight map[string]chan struct{}
 
@@ -102,23 +109,26 @@ type probeJob struct {
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	p := &Prober{
-		db:             db,
-		log:            log.With("component", "probe"),
-		timeout:        cfg.ProbeTimeout,
-		criticalQueue:  make(chan probeJob, 256),
-		queue:          make(chan probeJob, 4096),
-		lowQueue:       make(chan probeJob, 4096),
-		lowWake:        make(chan struct{}, 1),
-		ingestMax:      cfg.ProbeIngestMax,
-		recentDays:     cfg.ProbeRecentDays,
-		inflight:       make(map[string]chan struct{}),
-		segmentRules:   make(map[string]store.LibrarySegmentRule),
-		segTriggers:    make(map[string]time.Time),
-		fpSeasonLast:   make(map[string]time.Time),
-		fpSeasonFocus:  make(map[string]map[string]bool),
-		segConcurrency: cfg.SegmentConcurrency,
-		segPreferLow:   cfg.SegmentPreferLowBitrate,
-		fails:          newProbeFailTracker(),
+		db:                     db,
+		log:                    log.With("component", "probe"),
+		timeout:                cfg.ProbeTimeout,
+		criticalQueue:          make(chan probeJob, 256),
+		queue:                  make(chan probeJob, 4096),
+		lowQueue:               make(chan probeJob, 4096),
+		lowWake:                make(chan struct{}, 1),
+		ingestMax:              cfg.ProbeIngestMax,
+		recentDays:             cfg.ProbeRecentDays,
+		inflight:               make(map[string]chan struct{}),
+		segmentRules:           make(map[string]store.LibrarySegmentRule),
+		segTriggers:            make(map[string]time.Time),
+		fpSeasonLast:           make(map[string]time.Time),
+		fpSeasonFocus:          make(map[string]map[string]bool),
+		segConcurrency:         cfg.SegmentConcurrency,
+		segPreferLow:           cfg.SegmentPreferLowBitrate,
+		segExternalEnabled:     cfg.SegmentExternalEnabled,
+		segExternalKey:         cfg.SegmentExternalAPIKey,
+		segExternalRefreshDays: cfg.SegmentExternalRefreshDays,
+		fails:                  newProbeFailTracker(),
 	}
 	p.segmentsOn.Store(cfg.SegmentExtract)
 	p.SetConcurrency(cfg.BackgroundConcurrency, cfg.PlaybackReserve)
@@ -960,6 +970,9 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 	p.segTrigMu.Unlock()
 
 	go func() {
+		if it, err := p.db.GetItem(itemID); err == nil && it != nil && it.ParentIndexNumber >= 0 {
+			p.PrefetchExternalSeason(seriesID, it.ParentIndexNumber, it.IndexNumber, 40)
+		}
 		// 一次最多排 50 集，避免长剧看到 10 分钟后瞬间压几百个章节请求；
 		// 第二档触发和夜间 active 回填会继续补齐。
 		srcs, err := p.db.SourcesForSeriesSegmentBackfill(seriesID, 50)
@@ -987,7 +1000,8 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 		if err != nil || it == nil || it.ParentIndexNumber <= 0 {
 			return
 		}
-		if has, _ := p.db.SeasonHasSegments(seriesID, it.ParentIndexNumber); has {
+		if total, covered, cerr := p.db.SeasonSegmentCoverage(seriesID, it.ParentIndexNumber); cerr == nil &&
+			total > 0 && covered*2 >= total {
 			return
 		}
 		if p.StartSeasonFingerprint(seriesID, it.ParentIndexNumber) {

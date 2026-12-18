@@ -310,6 +310,14 @@ func (h *Handler) QueueIngestProbe(ids []string) {
 	if h == nil || h.prober == nil {
 		return
 	}
+	n := 0
+	for _, id := range ids {
+		if n >= 40 {
+			break
+		}
+		h.prober.PrefetchExternalItem(id)
+		n++
+	}
 	h.prober.WarmIngestedItems(ids)
 }
 

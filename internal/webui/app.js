@@ -2617,6 +2617,15 @@
     return `${r.Queued || 0} 待跑 · ${r.Running || 0} 分析中 · ${r.Done || 0} 完成 · ${r.Failed || 0} 失败`;
   }
 
+  function segmentExternalText(s) {
+    if (!s || !s.SegmentExternalEnabled) return '已关闭';
+    const e = s.SegmentExternal || {};
+    const mode = e.Keyed ? 'API Key' : '匿名额度';
+    let out = `TheIntroDB · ${mode} · 今日 ${e.RequestsToday || 0}/${e.DailyLimit || 0} · 命中 ${e.Hits || 0} · 无数据 ${e.Misses || 0} · 失败 ${e.Errors || 0}`;
+    if (e.BackoffSeconds > 0) out += ` · 退避 ${e.BackoffSeconds}s`;
+    return out;
+  }
+
   function segTargetRowsHTML(r) {
     const list = (r && r.Targets) || [];
     if (!list.length) return '<span class="muted">还没有加入提取的季，搜索剧名后勾选加入</span>';
@@ -3273,6 +3282,7 @@
           <div><b>状态</b><span>${settings.SegmentExtract ? '已启用' : '已关闭'}</span></div>
           <div><b>待分析</b><span title="全库还没有片头片尾分析结果的条目，不受上面「回填范围」限制">${settings.SegmentPending || 0} 个条目（全库）</span></div>
           <div><b>精准队列</b><span id="segmentTargetSummary">${segTargets ? segTargetSummaryText(segTargets) : `${settings.SegmentTargetQueued || 0} 待跑 · ${settings.SegmentTargetRunning || 0} 分析中 · ${settings.SegmentTargetDone || 0} 完成 · ${settings.SegmentTargetFailed || 0} 失败`}</span></div>
+          <div><b>外部库</b><span>${esc(segmentExternalText(settings))}</span></div>
         </div>
         <div class="sys-form">
           <label class="field check">
@@ -3303,6 +3313,23 @@
             <input type="checkbox" id="segmentPreferLowBitrate" ${settings.SegmentPreferLowBitrate ? 'checked' : ''}>
             <span>低码率优先</span>
           </label>
+          <label class="field check">
+            <input type="checkbox" id="segmentExternalEnabled" ${settings.SegmentExternalEnabled ? 'checked' : ''}>
+            <span>外部片头片尾库</span>
+          </label>
+          <label class="field short" title="外部标记保留天数；0=永久缓存（不再自动刷新）">
+            <span>缓存刷新</span>
+            <input type="number" id="segmentExternalRefreshDays" min="0" max="365" step="1"
+              value="${settings.SegmentExternalRefreshDays == null ? 30 : settings.SegmentExternalRefreshDays}">
+          </label>
+          <div class="field wide">
+            <span>TheIntroDB Key</span>
+            <input id="segmentExternalKey" type="password" autocomplete="off"
+              placeholder="${settings.SegmentExternalKeySet ? '已设置，留空不改' : '选填，留空使用匿名额度'}"
+              value="${settings.SegmentExternalKeySet ? SECRET_MASK : ''}"
+              style="flex:1 1 300px;max-width:380px">
+            ${settings.SegmentExternalKeySet ? '<button data-action="clear-segment-external-key">清空 Key</button>' : ''}
+          </div>
         </div>
         <div class="sys-actions">
           <button class="primary" data-action="save-settings" data-save-group="segment">保存片头片尾</button>
@@ -3317,7 +3344,8 @@
         </div>
         <div id="segmentSearchResults" class="seg-results"></div>
         <div id="segmentTargets" class="seg-targets">${segTargetRowsHTML(segTargets)}</div>
-        <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列；已完整识别片头片尾的季不会重复分析。</p>
+        <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列；已完整识别片头片尾的季不会重复分析。外部库按 TMDB ID 预取时间轴，未命中再回退本地分析。</p>
+        <div class="muted" style="margin:6px 0 0;font-size:12px">外部时间轴数据来源 TheIntroDB（theintrodb.org），仅用于个人媒体库本机缓存；缓存刷新设 0 表示永久保留。</div>
       </div>
       <div class="panel" data-sys="playback"><h3>按媒体库规则</h3>
         <p class="muted" style="margin:0 0 8px">没有单独配置的库跟随上面的全局设置。规则只影响自动识别结果和返回给客户端的片段，不会删除已有片段；手动标记始终优先。</p>
@@ -3893,6 +3921,15 @@
           if (segmentConcEl) body.SegmentConcurrency = parseInt(segmentConcEl.value || '2', 10);
           const segmentLowEl = $('#segmentPreferLowBitrate');
           if (segmentLowEl) body.SegmentPreferLowBitrate = segmentLowEl.checked;
+          const extEnabledEl = $('#segmentExternalEnabled');
+          if (extEnabledEl) body.SegmentExternalEnabled = extEnabledEl.checked;
+          const extDaysEl = $('#segmentExternalRefreshDays');
+          if (extDaysEl) body.SegmentExternalRefreshDays = parseInt(extDaysEl.value || '30', 10);
+          const extKeyEl = $('#segmentExternalKey');
+          if (extKeyEl) {
+            const extKey = (extKeyEl.value || '').trim();
+            if (extKey && extKey !== SECRET_MASK) body.SegmentExternalKey = extKey;
+          }
         }
         const backupAtEl = $('#backupDailyAt');
         if (backupAtEl) {
@@ -3948,6 +3985,13 @@
           const v = $('#view');
           if (v) v.scrollTop = keepScroll;
         });
+        break;
+      }
+      case 'clear-segment-external-key': {
+        if (!confirm('清空 TheIntroDB API Key？清空后按匿名额度查询。')) break;
+        await api('/web/api/settings', { method: 'PUT', body: JSON.stringify({ ClearSegmentExternalKey: true }) });
+        toast('已清空外部库 API Key');
+        await route();
         break;
       }
       case 'clear-tmdb-keys': {

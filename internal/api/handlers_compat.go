@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"lime/internal/dto"
 	"lime/internal/store"
@@ -301,13 +303,28 @@ func (h *Handler) mediaSegments(w http.ResponseWriter, r *http.Request) {
 	}
 	itemID := r.PathValue("itemId")
 	types := parseSegmentTypes(r)
+	it, ierr := h.db.GetItem(itemID)
 	segs, err := h.db.MediaSegmentsForItem(itemID, types)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "load media segments failed")
 		return
 	}
-	if it, ierr := h.db.GetItem(itemID); ierr == nil {
+	// 缓存未命中且还没分析过时，短暂等待一次外部片头片尾库查询，
+	// 让第一次播放也能拿到跳过标记；超时由后台继续完成并落库。
+	if len(segs) == 0 && ierr == nil && it != nil &&
+		(it.Type == store.TypeEpisode || it.Type == store.TypeMovie) && h.prober != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		h.prober.EnsureExternalSegments(ctx, itemID)
+		cancel()
+		segs, err = h.db.MediaSegmentsForItem(itemID, types)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "load media segments failed")
+			return
+		}
+	}
+	if ierr == nil && it != nil {
 		segs = applySegmentRule(it.ID, segs, h.segmentRule(it.LibraryID), it.RunTimeTicks)
+		h.prefetchExternalForItem(it)
 	}
 	items := make([]dto.MediaSegmentDto, 0, len(segs))
 	for _, s := range segs {
@@ -529,6 +546,7 @@ func (h *Handler) webSegmentsReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	queued := h.prober.WarmIngestedItems([]string{itemID})
+	h.prober.PrefetchExternalItem(itemID)
 	writeJSON(w, http.StatusOK, map[string]any{"Reset": true, "Queued": queued})
 }
 

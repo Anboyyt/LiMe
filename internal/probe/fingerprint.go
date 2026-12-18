@@ -83,6 +83,19 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 			p.fpNowMu.Unlock()
 			p.fpRunning.Store(false)
 		}()
+		// 先查外部片头片尾库：命中足够多时直接完成，不用下载整季音频。
+		if p.externalActive() {
+			p.prefetchExternalSeasonSync(seriesID, season)
+			if total, covered, cerr := p.db.SeasonSegmentCoverage(seriesID, season); cerr == nil &&
+				total > 0 && total <= 60 && covered*2 >= total {
+				note := fmt.Sprintf("external=%d/%d", covered, total)
+				_ = p.db.MarkFingerprintRun(seriesID, season, "done", note)
+				_ = p.db.SetSegmentTargetStatus(seriesID, season, "done", note)
+				p.log.Info("fingerprint skipped: external segments covered season",
+					"series", seriesID, "season", season, "covered", covered, "total", total)
+				return
+			}
+		}
 		saved, err := p.analyzeSeason(seriesID, season, focus)
 		if err == nil && saved == 0 && len(focus) > 0 {
 			// 新集入库时只采样了 6 集；如果它们没有共同的 OP/ED，
