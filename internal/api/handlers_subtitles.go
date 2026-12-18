@@ -3,9 +3,12 @@ package api
 import (
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"lime/internal/store"
 	"lime/internal/strm"
 )
 
@@ -19,19 +22,41 @@ func (h *Handler) subtitleStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
+	var streamUser *store.User
 	if h.streamAuth.Load() {
-		if _, ok := h.requireUser(w, r); !ok {
+		u, ok := h.requireUser(w, r)
+		if !ok {
 			return
 		}
+		streamUser = u
 	}
 
 	itemID := r.PathValue("itemId")
+	if streamUser != nil {
+		if !streamUser.AllowPlayback {
+			writeError(w, http.StatusForbidden, "该账号已被管理员关闭播放权限")
+			return
+		}
+		if !streamUser.PlayWindow().Allows(time.Now()) {
+			writeError(w, http.StatusForbidden, "当前不在允许的播放时段内")
+			return
+		}
+		if it, err := h.db.GetItem(itemID); err == nil &&
+			(!h.canAccessLibrary(streamUser, it.LibraryID) || !ratingAllowed(streamUser, it)) {
+			writeError(w, http.StatusNotFound, "item not found")
+			return
+		}
+	}
 	sources, err := h.db.MediaSourcesByItem(itemID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	src := pickMediaSource(sources, r.PathValue("mediaSourceId"))
+	srcID := undashID(r.PathValue("mediaSourceId"))
+	if srcID == "" {
+		srcID = undashID(queryAny(r, "MediaSourceId", "mediaSourceId", "MediaSourceID"))
+	}
+	src := pickMediaSource(sources, srcID)
 	if src == nil {
 		writeError(w, http.StatusNotFound, "media source not found")
 		return
@@ -51,16 +76,22 @@ func (h *Handler) subtitleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := os.ReadFile(subs[pos].Path)
+	f, err := os.Open(subs[pos].Path)
 	if err != nil {
+		writeError(w, http.StatusNotFound, "subtitle not found")
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.IsDir() {
 		writeError(w, http.StatusNotFound, "subtitle not found")
 		return
 	}
 
 	w.Header().Set("Content-Type", subtitleContentType(subs[pos].Format))
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	_, _ = w.Write(data)
+	// ServeContent 支持 HEAD / Range / If-Modified-Since，播放器切字幕或重试更省流量。
+	http.ServeContent(w, r, filepath.Base(subs[pos].Path), st.ModTime(), f)
 }
 
 func subtitleContentType(format string) string {

@@ -84,9 +84,10 @@ func withCORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers",
 				"Authorization, Content-Type, X-Emby-Authorization, X-Emby-Token, "+
-					"X-MediaBrowser-Token, X-Emby-Client, X-Emby-Device-Name")
+					"X-MediaBrowser-Token, X-Emby-Client, X-Emby-Device-Name, "+
+					"X-Emby-Device-Id, X-MediaBrowser-Device-Id, X-Request-Id")
 			w.Header().Set("Access-Control-Expose-Headers",
-				"Content-Range, Content-Length, Accept-Ranges, Location, X-Emby-Authorization")
+				"Content-Range, Content-Length, Accept-Ranges, Location, X-Emby-Authorization, X-Request-Id")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

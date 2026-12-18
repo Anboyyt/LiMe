@@ -52,6 +52,32 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// filterScope 解析筛选接口的 ParentId：指向媒体库（或库内条目）时只统计该库，
+// 不传则沿用用户可见的全部库；父级不存在或不可见返回 ok=false（空结果）。
+func (h *Handler) filterScope(r *http.Request, user *store.User, allowed []string, all bool) ([]string, bool) {
+	libIDs := allowed
+	if all {
+		libIDs = nil
+	}
+	pid := strings.TrimSpace(r.URL.Query().Get("ParentId"))
+	if pid == "" {
+		return libIDs, true
+	}
+	if lib, err := h.db.GetLibrary(pid); err == nil {
+		if !h.canAccessLibrary(user, lib.ID) {
+			return nil, false
+		}
+		return []string{lib.ID}, true
+	}
+	if it, err := h.db.GetItem(pid); err == nil {
+		if !h.canAccessLibrary(user, it.LibraryID) {
+			return nil, false
+		}
+		return []string{it.LibraryID}, true
+	}
+	return nil, false
+}
+
 // itemFilters 给客户端的筛选面板提供类型和年份。
 func (h *Handler) itemFilters(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireUser(w, r)
@@ -63,9 +89,15 @@ func (h *Handler) itemFilters(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	var libIDs []string
-	if !all {
-		libIDs = allowed
+	libIDs, ok := h.filterScope(r, user, allowed, all)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"Genres":          []string{},
+			"Tags":            []string{},
+			"OfficialRatings": []string{},
+			"Years":           []int{},
+		})
+		return
 	}
 	opts, err := h.filterOptionsFor(libIDs)
 	if err != nil {
@@ -125,9 +157,15 @@ func (h *Handler) itemFilters2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	var libIDs []string
-	if !all {
-		libIDs = allowed
+	libIDs, ok := h.filterScope(r, user, allowed, all)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"Genres":            []nameIDPair{},
+			"Tags":              []string{},
+			"AudioLanguages":    []nameValuePair{},
+			"SubtitleLanguages": []nameValuePair{},
+		})
+		return
 	}
 	opts, err := h.filterOptionsFor(libIDs)
 	if err != nil {
@@ -169,9 +207,13 @@ func (h *Handler) genres(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	var libIDs []string
-	if !all {
-		libIDs = allowed
+	libIDs, ok := h.filterScope(r, user, allowed, all)
+	if !ok {
+		writeJSON(w, http.StatusOK, dto.QueryResult{
+			Items:            []*dto.BaseItemDto{},
+			TotalRecordCount: 0,
+		})
+		return
 	}
 	opts, err := h.filterOptionsFor(libIDs)
 	if err != nil {

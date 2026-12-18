@@ -89,6 +89,10 @@ type Handler struct {
 	playSessionMu sync.Mutex
 	playSessions  map[string]playSessionEntry
 
+	// 进度上报兜底探测的节流：同一片源 5 分钟内只查库/入队一次。
+	probePlayedMu sync.Mutex
+	probePlayedAt map[string]time.Time
+
 	// PlaybackInfo 响应短缓存。外网走 Cloudflare 时单次往返 1~2 秒，
 	// 客户端起播前往往连发多次，命中缓存能省掉重复的隧道往返。
 	pbCacheMu sync.Mutex

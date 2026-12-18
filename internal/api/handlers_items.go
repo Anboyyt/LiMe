@@ -1124,8 +1124,18 @@ func isPictureStream(st *store.MediaStream) bool {
 const externalSubtitleIndexBase = 10000
 
 func (h *Handler) subtitleURL(r *http.Request, itemID, sourceID string, index int, format string) string {
-	return externalBase(r) + "/Videos/" + itemID + "/" + sourceID +
+	u := "/Videos/" + itemID + "/" + sourceID +
 		"/Subtitles/" + strconv.Itoa(index) + "/Stream." + format
+	// 和视频 DirectStreamUrl 保持一致：Yamby/Filmly 会拼服务器地址，给相对路径。
+	if !usesRelativeStreamURL(r) {
+		u = externalBase(r) + u
+	}
+	if h.streamAuth.Load() {
+		if tok := parseAuth(r).Token; tok != "" {
+			u += "?api_key=" + url.QueryEscape(tok)
+		}
+	}
+	return u
 }
 
 func rangeLabel(v string) string {

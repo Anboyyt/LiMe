@@ -251,10 +251,11 @@ func (h *Handler) audioStream(w http.ResponseWriter, r *http.Request) {
 	h.serveStream(w, r)
 }
 
-// isStreamAction 接受 stream 以及 stream.mp4 / stream.mkv 这类变体。
+// isStreamAction 接受 stream / stream.mp4 以及 Emby 客户端常用的 original / original.mkv。
 func isStreamAction(r *http.Request) bool {
 	action := r.PathValue("action")
-	return action == "stream" || strings.HasPrefix(action, "stream.")
+	return action == "stream" || strings.HasPrefix(action, "stream.") ||
+		action == "original" || strings.HasPrefix(action, "original.")
 }
 
 // serveStream 找到条目对应的网盘地址并 302。
@@ -680,17 +681,23 @@ func (h *Handler) refreshSourceFromSTRM(src *store.MediaSource) {
 	if src == nil || src.StrmPath == "" || src.Cloud == "local" {
 		return
 	}
-	info, err := strm.ParseFile(src.StrmPath)
-	if err != nil || info.RawURL == "" {
-		return
-	}
 	st, err := os.Stat(src.StrmPath)
 	if err != nil {
 		return
 	}
-	oldURL := src.URL
 	mtime, size := st.ModTime().Unix(), st.Size()
 	ctime := library.FileCTime(st)
+	// PlaybackInfo / stream 每次播放都会调用这里；文件 mtime/size/ctime 没变时
+	// 不必把 .strm 再读一遍解析。
+	if src.URL != "" && mtime == src.StrmMtime && size == src.StrmSize &&
+		(src.StrmCTime == 0 || ctime == src.StrmCTime) {
+		return
+	}
+	info, err := strm.ParseFile(src.StrmPath)
+	if err != nil || info.RawURL == "" {
+		return
+	}
+	oldURL := src.URL
 	changed := oldURL != info.RawURL ||
 		(info.Cloud != "" && info.Cloud != src.Cloud) ||
 		(info.FileID != "" && info.FileID != src.CloudFileID) ||
@@ -821,19 +828,24 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		return
 	}
 
+	a := parseAuth(r)
+	deviceID := body.DeviceId
+	if deviceID == "" {
+		deviceID = a.DeviceID
+	}
+	if deviceID == "" && a.Token != "" {
+		deviceID = h.db.DeviceIDByToken(a.Token)
+	}
+
 	sessionID := body.PlaySessionId
 	if sessionID == "" {
 		sessionID = body.SessionId
 	}
 	hadSession := sessionID != ""
 	if sessionID == "" {
-		sessionID = store.MustRandomHex(16)
-	}
-
-	a := parseAuth(r)
-	deviceID := body.DeviceId
-	if deviceID == "" {
-		deviceID = a.DeviceID
+		// 没带 PlaySessionId/SessionId 的客户端按 (用户, 设备, 条目) 复用同一个
+		// 会话：以前每次心跳都随机生成 ID，/Sessions 会越积越多，Stopped 也删不干净。
+		sessionID = h.playbackSessionID(user.ID, deviceID, itemID)
 	}
 
 	// 记录暂停/恢复需要先知道上一次的状态（upsert 会覆盖）。
@@ -868,7 +880,8 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	// 或 Stopped 里的 PositionTicks 是 0，只靠停止事件会永远标不上。
 	played := false
 	if event == playbackStop || event == playbackProgress {
-		played = h.isPlayed(itemID, position)
+		// it 已经在上面查过一次，直接用它的时长，避免每次心跳再查一次 items。
+		played = store.IsPlayed(position, it.RunTimeTicks)
 	}
 
 	if event == playbackStop {
@@ -957,10 +970,34 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 // PlaybackInfo/stream 正常都会触发，但部分客户端拿列表里的 DirectStreamUrl
 // 直接玩 CDN 直链，只会上报进度；不在这里补，播过的条目可能一直没有轨道信息，
 // 直到夜间探测或打开详情页才保存。
+//
+// 进度心跳通常 10 秒一次，同一片源 5 分钟内没必要重复查库和入队。
+const probePlayedThrottle = 5 * time.Minute
+
 func (h *Handler) probePlayedItem(itemID, mediaSourceID string) {
 	if h == nil || h.prober == nil || !h.prober.Enabled() {
 		return
 	}
+	key := itemID + "|" + mediaSourceID
+	now := time.Now()
+	h.probePlayedMu.Lock()
+	if h.probePlayedAt == nil {
+		h.probePlayedAt = make(map[string]time.Time, 16)
+	}
+	if last, ok := h.probePlayedAt[key]; ok && now.Sub(last) < probePlayedThrottle {
+		h.probePlayedMu.Unlock()
+		return
+	}
+	if len(h.probePlayedAt) >= 512 {
+		for k, v := range h.probePlayedAt {
+			if now.Sub(v) >= probePlayedThrottle {
+				delete(h.probePlayedAt, k)
+			}
+		}
+	}
+	h.probePlayedAt[key] = now
+	h.probePlayedMu.Unlock()
+
 	sources, err := h.db.MediaSourcesByItem(itemID)
 	if err != nil || len(sources) == 0 {
 		return
@@ -1047,16 +1084,6 @@ func (h *Handler) recordPlaybackHistory(user *store.User, a authInfo, deviceID s
 	if err != nil {
 		h.log.Warn("save playback history", "err", err)
 	}
-}
-
-// isPlayed 播放进度到 90%（或离结尾 3 分钟内）视为看完。
-// 没有时长信息时无法判定。
-func (h *Handler) isPlayed(itemID string, positionTicks int64) bool {
-	it, err := h.db.GetItem(itemID)
-	if err != nil {
-		return false
-	}
-	return store.IsPlayed(positionTicks, it.RunTimeTicks)
 }
 
 func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {

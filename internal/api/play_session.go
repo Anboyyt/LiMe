@@ -22,7 +22,7 @@ type playSessionEntry struct {
 // 1 秒左右），副本创建期间客户端往往已经超时报错。同一设备 10 分钟内
 // 重进同一视频复用旧会话，直接命中已有副本。
 func (h *Handler) playbackSessionID(userID, deviceID, itemID string) string {
-	if deviceID == "" || itemID == "" {
+	if itemID == "" {
 		return store.MustRandomHex(16)
 	}
 	// 带上用户：Web 端所有浏览器共用固定 DeviceId，不区分用户会让两个
