@@ -83,20 +83,60 @@ func TestSegmentTargetsQueue(t *testing.T) {
 	if target, err = db.NextQueuedSegmentTarget(); err != nil || target != nil {
 		t.Fatalf("next after done = %+v, %v; want nil", target, err)
 	}
+
+	list, err := db.ListSegmentTargets(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].SeriesID != "s1" || list[0].SeriesName != "剧" ||
+		list[0].Season != 1 || list[0].Status != "done" || list[0].Note != "saved=2" {
+		t.Fatalf("target list = %+v, want s1 season 1 done with series name", list)
+	}
 }
 
 func TestSearchSeries(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
+	seedSourcesForFingerprint(t, db)
 
 	hits, err := db.SearchSeries("剧", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) != 1 || hits[0].ID != "s1" || hits[0].Seasons != 1 || hits[0].Episodes != 2 {
-		t.Fatalf("hits = %+v, want s1 with 1 season / 2 episodes", hits)
+	if len(hits) != 1 || hits[0].ID != "s1" || hits[0].Seasons != 1 || hits[0].Episodes != 2 ||
+		hits[0].PendingSeasons != 1 {
+		t.Fatalf("hits = %+v, want s1 with 1 season / 2 episodes / 1 pending", hits)
 	}
 	if hits, err := db.SearchSeries("%", 10); err != nil || len(hits) != 0 {
 		t.Fatalf("wildcard should be literal: %+v, %v", hits, err)
+	}
+
+	// 只有部分集有片段仍然算待提取：章节探测经常只覆盖一部分集。
+	if err := db.ReplaceMediaSegments("e1", []MediaSegment{
+		{ItemID: "e1", Type: SegmentIntro, StartTicks: 1, EndTicks: 2, Source: "chapter"},
+		{ItemID: "e1", Type: SegmentOutro, StartTicks: 8, EndTicks: 9, Source: "chapter"},
+	}, "chapter", ""); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = db.SearchSeries("剧", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].PendingSeasons != 1 {
+		t.Fatalf("hits after partial segments = %+v, want PendingSeasons=1", hits)
+	}
+	// 每一集都有 Intro 和 Outro 才算覆盖完成。
+	if err := db.ReplaceMediaSegments("e2", []MediaSegment{
+		{ItemID: "e2", Type: SegmentIntro, StartTicks: 1, EndTicks: 2, Source: "chapter"},
+		{ItemID: "e2", Type: SegmentOutro, StartTicks: 8, EndTicks: 9, Source: "chapter"},
+	}, "chapter", ""); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = db.SearchSeries("剧", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].PendingSeasons != 0 {
+		t.Fatalf("hits after full coverage = %+v, want PendingSeasons=0", hits)
 	}
 }

@@ -40,12 +40,18 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "read targets failed")
 			return
 		}
+		targets, err := h.db.ListSegmentTargets(50)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "read targets failed")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"Queued":  counts["queued"],
 			"Running": counts["running"],
 			"Done":    counts["done"],
 			"Failed":  counts["failed"],
 			"Total":   counts["queued"] + counts["running"] + counts["done"] + counts["failed"],
+			"Targets": targets,
 		})
 
 	case http.MethodPost:
@@ -75,6 +81,7 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 		}
 		targets := make([]store.SegmentTarget, 0, len(ids)*4)
 		seriesHit := 0
+		skipped := 0
 		for _, id := range ids {
 			seasons, err := h.db.SeasonsNeedingSegments(id)
 			if err != nil {
@@ -82,6 +89,7 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(seasons) == 0 {
+				skipped++
 				continue
 			}
 			seriesHit++
@@ -94,9 +102,12 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "save targets failed")
 			return
 		}
+		h.log.Info("segment targets queued", "event", "segment.target_add",
+			"series", seriesHit, "added", added, "skipped", skipped)
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"Added":   added,
 			"Series":  seriesHit,
+			"Skipped": skipped,
 			"Enabled": h.segmentExtractEnabled(),
 		})
 

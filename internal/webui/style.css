@@ -404,8 +404,8 @@ main {
 .sys-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-  gap: 10px 18px;
-  margin-top: 12px;
+  gap: 8px 18px;
+  margin-top: 10px;
 }
 .sys-form .field {
   display: flex;
@@ -420,12 +420,15 @@ main {
   font-size: 12.5px;
   line-height: 1.5;
 }
+/* 控件不再拉满整列：标签 88px + 控件最多 260px，短值不再空出半屏 */
 .sys-form .field > input:not([type="checkbox"]):not([type="radio"]),
 .sys-form .field > select {
   width: auto;
-  flex: 1 1 auto;
+  flex: 0 1 260px;
   min-width: 0;
+  max-width: 260px;
 }
+.sys-form .field > select { flex-basis: 230px; max-width: 240px; }
 .sys-form .field.check { gap: 8px; }
 .sys-form .field.check > span { flex: 0 0 auto; color: var(--text); font-size: 13px; }
 .sys-form .field input[type="checkbox"],
@@ -437,23 +440,102 @@ main {
   padding: 0;
   accent-color: var(--accent);
 }
-.sys-form .field input[type="number"] { max-width: 120px; }
-.sys-form .field.short > input { max-width: 170px; }
+.sys-form .field > input[type="number"]:not([type="checkbox"]):not([type="radio"]) {
+  flex-basis: 110px;
+  max-width: 110px;
+}
+.sys-form .field.short > input:not([type="checkbox"]):not([type="radio"]) {
+  flex-basis: 170px;
+  max-width: 170px;
+}
 .sys-form .field > button { flex: none; white-space: nowrap; }
 .sys-form .field.wide { grid-column: 1 / -1; }
 /* 纯数字/短标签面板可以更密：宽屏一行放 4 项 */
 .sys-form.compact { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 @media (max-width: 640px) {
-  .sys-form { grid-template-columns: 1fr; gap: 10px; }
+  .sys-form { grid-template-columns: 1fr; gap: 8px; }
   .sys-form .field > span:first-child { flex: 0 0 80px; }
+  .sys-form .field > input:not([type="checkbox"]):not([type="radio"]),
+  .sys-form .field > select { flex: 1 1 auto; max-width: none; }
+  .seg-search > span { flex: 0 0 80px; }
+  .seg-search > input { flex: 1 1 auto; width: auto; }
 }
 .sys-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+  margin-top: 10px;
+}
+/* 运维面板里的表单控件统一紧凑尺寸：32px 高、13px 字，避免设置页过高 */
+.panel input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="submit"]):not([type="button"]),
+.panel select {
+  padding: 6px 9px;
+  font-size: 13px;
+  height: 32px;
+  border-radius: 6px;
+}
+.panel .sys-form button,
+.panel .sys-actions button,
+.panel .seg-search button {
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+/* 片头片尾：搜索剧集 + 结果列表 + 已加入的季 */
+.seg-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: 12px;
 }
+.seg-search > span { flex: 0 0 88px; color: var(--muted); font-size: 12.5px; }
+.seg-search > input {
+  flex: 0 1 300px;
+  width: 300px;
+  max-width: 100%;
+  min-width: 0;
+}
+.seg-search > button { flex: none; white-space: nowrap; }
+.seg-results { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; max-height: 220px; overflow-y: auto; }
+.seg-results:empty { display: none; }
+.seg-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.seg-hit:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); border-color: var(--line); }
+.seg-hit.disabled { cursor: default; opacity: .72; }
+.seg-hit.disabled:hover { background: none; border-color: transparent; }
+.seg-hit input[type="checkbox"] { width: 14px; height: 14px; margin: 0; flex: none; accent-color: var(--accent); }
+.seg-hit-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg-hit-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.seg-hit .badge { margin-left: auto; white-space: nowrap; }
+.seg-targets { margin-top: 10px; font-size: 12.5px; }
+.seg-targets > .muted { display: block; padding: 2px 0; }
+.seg-target-head { margin-bottom: 4px; }
+.seg-target-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  margin-bottom: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--panel2) 60%, transparent);
+}
+.seg-target-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg-target-note { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg-target-time { margin-left: auto; flex: none; }
+.badge.info { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.badge.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 
 .check-field {
   display: flex;
@@ -1000,7 +1082,7 @@ button.danger:hover {
 /* 面板与卡片 */
 .panel {
   border-radius: var(--radius);
-  padding: 18px 20px;
+  padding: 14px 16px;
   box-shadow: var(--shadow-panel);
   background: var(--glass-bg);
 }

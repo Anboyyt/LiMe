@@ -2604,6 +2604,57 @@
     }).join('');
   }
 
+  // ---------- 片头片尾精准提取队列 ----------
+  const SEG_TARGET_STATUS = {
+    queued: ['待跑', 'warn'],
+    running: ['分析中', 'info'],
+    done: ['完成', 'ok'],
+    failed: ['失败', 'danger'],
+  };
+
+  function segTargetSummaryText(r) {
+    if (!r) return '读取中…';
+    return `${r.Queued || 0} 待跑 · ${r.Running || 0} 分析中 · ${r.Done || 0} 完成 · ${r.Failed || 0} 失败`;
+  }
+
+  function segTargetRowsHTML(r) {
+    const list = (r && r.Targets) || [];
+    if (!list.length) return '<span class="muted">还没有加入提取的季，搜索剧名后勾选加入</span>';
+    const rows = list.map((t) => {
+      const [label, cls] = SEG_TARGET_STATUS[t.Status] || [t.Status || '未知', ''];
+      const name = t.SeriesName || t.SeriesId;
+      const note = t.Note ? `<span class="seg-target-note" title="${esc(t.Note)}">${esc(t.Note)}</span>` : '';
+      const time = t.UpdatedAt ? `<span class="muted seg-target-time">${fmtUnix(t.UpdatedAt)}</span>` : '';
+      return `<div class="seg-target-row">
+        <span class="badge ${cls}">${esc(label)}</span>
+        <span class="seg-target-name">${esc(name)}</span>
+        <span class="muted">第 ${esc(String(t.Season || ''))} 季</span>
+        ${note}${time}
+      </div>`;
+    }).join('');
+    return `<div class="seg-target-head muted">已加入的季（最近 ${list.length} 条）</div>${rows}`;
+  }
+
+  let segTargetPollTimer = 0;
+  function scheduleSegTargetPoll(r) {
+    clearTimeout(segTargetPollTimer);
+    if (!r || !((r.Queued || 0) + (r.Running || 0))) return;
+    segTargetPollTimer = setTimeout(() => {
+      if (!$('#segmentTargets')) return;
+      refreshSegmentTargets().catch(() => {});
+    }, 4000);
+  }
+
+  async function refreshSegmentTargets() {
+    const r = await api('/web/api/segments/targets');
+    const sum = $('#segmentTargetSummary');
+    if (sum) sum.textContent = segTargetSummaryText(r);
+    const box = $('#segmentTargets');
+    if (box) box.innerHTML = segTargetRowsHTML(r);
+    scheduleSegTargetPoll(r);
+    return r;
+  }
+
   // ---------- 片源优先 ----------
   const SOURCE_RANGE_LABELS = {
     dv: 'DV',
@@ -2868,7 +2919,7 @@
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, sourcePref, sourceName] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, segTargets, sourcePref, sourceName] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -2880,6 +2931,7 @@
       api('/web/api/tasks/history?limit=10'),
       ensureStats(),
       api('/web/api/segments/libraries').catch(() => null),
+      api('/web/api/segments/targets').catch(() => null),
       api('/web/api/source-preference').catch(() => null),
       api('/web/api/source-name-format').catch(() => null),
     ]);
@@ -3219,8 +3271,8 @@
       <div class="panel" data-sys="playback"><h3>片头片尾</h3>
         <div class="kv">
           <div><b>状态</b><span>${settings.SegmentExtract ? '已启用' : '已关闭'}</span></div>
-          <div><b>待分析</b><span>${settings.SegmentPending || 0} 个条目</span></div>
-          <div><b>精准队列</b><span id="segmentTargetSummary">${settings.SegmentTargetQueued || 0} 待跑 · ${settings.SegmentTargetDone || 0} 完成 · ${settings.SegmentTargetFailed || 0} 失败</span></div>
+          <div><b>待分析</b><span title="全库还没有片头片尾分析结果的条目，不受上面「回填范围」限制">${settings.SegmentPending || 0} 个条目（全库）</span></div>
+          <div><b>精准队列</b><span id="segmentTargetSummary">${segTargets ? segTargetSummaryText(segTargets) : `${settings.SegmentTargetQueued || 0} 待跑 · ${settings.SegmentTargetRunning || 0} 分析中 · ${settings.SegmentTargetDone || 0} 完成 · ${settings.SegmentTargetFailed || 0} 失败`}</span></div>
         </div>
         <div class="sys-form">
           <label class="field check">
@@ -3242,7 +3294,7 @@
             <input id="segmentAutoAfter" placeholder="5m / 0=关闭"
               value="${esc(settings.SegmentAutoAfter || '10m')}">
           </label>
-          <label class="field short" title="同时下载几集头尾音频；越小越省带宽">
+          <label class="field" title="同时下载几集头尾音频；越小越省带宽">
             <span>并发</span>
             <input type="number" id="segmentConcurrency" min="1" max="8" step="1"
               value="${settings.SegmentConcurrency || 2}">
@@ -3257,16 +3309,15 @@
           <button data-action="scan-segments">立即提取一批</button>
           <button data-action="scan-fingerprints">补齐缺失指纹</button>
         </div>
-        <div class="sys-form">
-          <div class="field wide">
-            <span>搜索剧集</span>
-            <input id="segmentSearch" placeholder="剧名关键词，如 庆余年">
-            <button data-action="segment-search">搜索</button>
-            <button data-action="segment-add">加入提取</button>
-          </div>
+        <div class="seg-search">
+          <span class="muted">搜索剧集</span>
+          <input id="segmentSearch" placeholder="剧名关键词，如 庆余年">
+          <button data-action="segment-search">搜索</button>
+          <button data-action="segment-add">加入提取</button>
         </div>
-        <div id="segmentSearchResults" class="muted" style="margin-top:8px"></div>
-        <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列。</p>
+        <div id="segmentSearchResults" class="seg-results"></div>
+        <div id="segmentTargets" class="seg-targets">${segTargetRowsHTML(segTargets)}</div>
+        <p class="muted" style="margin:8px 0 0">章节随探测顺手获取，零额外流量；没有标准章节的剧会在夜间探测时间窗内自动跑音频指纹，一次只跑一季。并发数控制同时下载几集头尾音频，低码率优先会挑体积最小的片源做指纹。精准提取可搜索剧名，把整部剧缺片头片尾的季直接排进队列；已完整识别片头片尾的季不会重复分析。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>按媒体库规则</h3>
         <p class="muted" style="margin:0 0 8px">没有单独配置的库跟随上面的全局设置。规则只影响自动识别结果和返回给客户端的片段，不会删除已有片段；手动标记始终优先。</p>
@@ -3408,6 +3459,7 @@
     applySystemTab();
     paintSourceNamePreview();
     loadStoragePanel(true);
+    scheduleSegTargetPoll(segTargets);
     api('/web/api/update-check').then((u) => {
       const el = $('#latestVer');
       if (!el || !u) return;
@@ -3971,14 +4023,22 @@
         const list = r.Series || [];
         if (!box) break;
         if (list.length === 0) {
-          box.innerHTML = '<span>没有匹配的剧集</span>';
+          box.innerHTML = '<span class="muted">没有匹配的剧集</span>';
           break;
         }
-        box.innerHTML = list.map((s) => `
-          <label class="check-field" style="display:flex;margin:2px 0">
-            <input type="checkbox" class="seg-series" value="${esc(s.Id)}">
-            <span>${esc(s.Name)}${s.Year ? ' (' + s.Year + ')' : ''} · ${s.Seasons || 0} 季 / ${s.Episodes || 0} 集</span>
-          </label>`).join('');
+        box.innerHTML = list.map((s) => {
+          const pending = s.PendingSeasons || 0;
+          const badge = pending > 0
+            ? `<span class="badge ok">${pending} 季待提取</span>`
+            : '<span class="badge" title="已有片头片尾，或可播放集数不足 2 集">无需提取</span>';
+          const hint = pending > 0 ? '' : ' title="已有片头片尾，或可播放集数不足 2 集"';
+          return `<label class="seg-hit${pending > 0 ? '' : ' disabled'}"${hint}>
+            <input type="checkbox" class="seg-series" value="${esc(s.Id)}" ${pending > 0 ? '' : 'disabled'}>
+            <span class="seg-hit-name">${esc(s.Name)}${s.Year ? ' (' + s.Year + ')' : ''}</span>
+            <span class="seg-hit-meta">${s.Seasons || 0} 季 / ${s.Episodes || 0} 集</span>
+            ${badge}
+          </label>`;
+        }).join('');
         break;
       }
       case 'segment-add': {
@@ -3988,16 +4048,15 @@
           method: 'POST',
           body: JSON.stringify({ SeriesIds: ids }),
         });
-        if (r.Enabled) {
-          toast(`已加入 ${r.Added || 0} 季（${r.Series || 0} 部剧），后台会按顺序分析`);
+        if (!r.Added) {
+          const skipped = r.Skipped || 0;
+          toast(`没有可提取的季：${skipped ? skipped + ' 部剧' : '所选剧集'}已有片头片尾或可播放集数不足 2 集`);
+        } else if (r.Enabled) {
+          toast(`已加入 ${r.Added} 季（${r.Series} 部剧），后台会按顺序分析`);
         } else {
-          toast(`已加入 ${r.Added || 0} 季（${r.Series || 0} 部剧），需先勾选「启用提取」才会开始`);
+          toast(`已加入 ${r.Added} 季（${r.Series} 部剧），需先勾选「启用提取」才会开始`);
         }
-        try {
-          const c = await api('/web/api/segments/targets');
-          const el = $('#segmentTargetSummary');
-          if (el) el.textContent = `${c.Queued || 0} 待跑 · ${c.Done || 0} 完成 · ${c.Failed || 0} 失败`;
-        } catch (_) { /* 队列计数刷新失败不影响入队 */ }
+        await refreshSegmentTargets().catch(() => {});
         break;
       }
       case 'enable-debug-logs': {

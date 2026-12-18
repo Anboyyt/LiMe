@@ -17,11 +17,22 @@ type SegmentTarget struct {
 
 // SeriesHit 是面板按剧名搜索时返回的一条剧集。
 type SeriesHit struct {
-	ID       string `json:"Id"`
-	Name     string `json:"Name"`
-	Year     int    `json:"Year"`
-	Seasons  int    `json:"Seasons"`
-	Episodes int    `json:"Episodes"`
+	ID             string `json:"Id"`
+	Name           string `json:"Name"`
+	Year           int    `json:"Year"`
+	Seasons        int    `json:"Seasons"`
+	Episodes       int    `json:"Episodes"`
+	PendingSeasons int    `json:"PendingSeasons"`
+}
+
+// SegmentTargetInfo 是精准提取队列里的一季，带剧名给面板显示。
+type SegmentTargetInfo struct {
+	SeriesID   string `json:"SeriesId"`
+	SeriesName string `json:"SeriesName"`
+	Season     int    `json:"Season"`
+	Status     string `json:"Status"`
+	Note       string `json:"Note"`
+	UpdatedAt  int64  `json:"UpdatedAt"`
 }
 
 // AddSegmentTargets 把若干季加入精准提取队列。已存在的记录会重置为 queued，
@@ -123,25 +134,34 @@ func (d *DB) SegmentTargetCounts() (map[string]int, error) {
 	return out, rows.Err()
 }
 
+// seasonsNeedingSQL 返回某部剧里还缺片头/片尾、且至少有两集可播放的季。
+// seriesExpr 是剧集 ID 的 SQL 表达式（相关子查询用 i.id，直接查询用 ?）。
+// 精准提取与搜索结果的「待提取季数」共用这一段，口径保持一致。
+// 只要有可播放集缺 Intro 或 Outro 就算未覆盖：章节探测经常只覆盖部分集，
+// 手动精准提取用来补齐剩下的集（已有章节片段不会被指纹覆盖）。
+func seasonsNeedingSQL(seriesExpr string) string {
+	return `SELECT e.parent_index_number
+FROM items e
+WHERE e.type = 'Episode' AND e.series_id = ` + seriesExpr + ` AND e.parent_index_number > 0
+  AND EXISTS (SELECT 1 FROM media_sources ms
+              WHERE ms.item_id = e.id AND ms.url <> '')
+GROUP BY e.parent_index_number
+HAVING COUNT(*) >= 2
+   AND (
+     SUM(CASE WHEN EXISTS (
+           SELECT 1 FROM media_segments m
+           WHERE m.item_id = e.id AND m.type = 'Intro') THEN 1 ELSE 0 END) < COUNT(*)
+     OR SUM(CASE WHEN EXISTS (
+           SELECT 1 FROM media_segments m
+           WHERE m.item_id = e.id AND m.type = 'Outro') THEN 1 ELSE 0 END) < COUNT(*)
+   )`
+}
+
 // SeasonsNeedingSegments 返回某部剧里还缺片头/片尾、且至少有两集可播放的季。
 // 精准提取直接用它把整部剧排进队列。
 func (d *DB) SeasonsNeedingSegments(seriesID string) ([]int, error) {
-	rows, err := d.Query(`
-SELECT e.parent_index_number
-FROM items e
-WHERE e.type = 'Episode' AND e.series_id = ? AND e.parent_index_number > 0
-  AND EXISTS (SELECT 1 FROM media_sources ms
-              WHERE ms.item_id = e.id AND ms.url <> '')
-  AND NOT EXISTS (
-    SELECT 1 FROM media_segments m
-    JOIN items me ON me.id = m.item_id
-    WHERE me.type = 'Episode'
-      AND me.series_id = e.series_id
-      AND me.parent_index_number = e.parent_index_number
-      AND m.type IN ('Intro', 'Outro'))
-GROUP BY e.parent_index_number
-HAVING COUNT(*) >= 2
-ORDER BY e.parent_index_number`, seriesID)
+	rows, err := d.Query(`SELECT parent_index_number FROM (`+seasonsNeedingSQL("?")+`)
+ORDER BY parent_index_number`, seriesID)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +173,37 @@ ORDER BY e.parent_index_number`, seriesID)
 			return nil, err
 		}
 		out = append(out, season)
+	}
+	return out, rows.Err()
+}
+
+// ListSegmentTargets 返回精准提取队列（含剧名），面板用来显示已加入的季和进度。
+func (d *DB) ListSegmentTargets(limit int) ([]SegmentTargetInfo, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := d.Query(`
+SELECT t.series_id, COALESCE(i.name, ''), t.season, t.status, t.note, t.updated_at
+FROM segment_targets t
+LEFT JOIN items i ON i.id = t.series_id
+ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+         CASE WHEN t.status = 'queued' THEN t.created_at ELSE -t.updated_at END,
+         t.series_id, t.season
+LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SegmentTargetInfo, 0, 16)
+	for rows.Next() {
+		var t SegmentTargetInfo
+		if err := rows.Scan(&t.SeriesID, &t.SeriesName, &t.Season, &t.Status, &t.Note, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
 	}
 	return out, rows.Err()
 }
@@ -175,7 +226,8 @@ SELECT i.id, i.name, i.production_year,
        (SELECT COUNT(DISTINCT e.parent_index_number) FROM items e
         WHERE e.series_id = i.id AND e.type = 'Episode' AND e.parent_index_number > 0),
        (SELECT COUNT(*) FROM items e
-        WHERE e.series_id = i.id AND e.type = 'Episode')
+        WHERE e.series_id = i.id AND e.type = 'Episode'),
+       (SELECT COUNT(*) FROM (`+seasonsNeedingSQL("i.id")+`))
 FROM items i
 WHERE i.type = 'Series'
   AND (i.name LIKE ? ESCAPE '\' OR i.original_title LIKE ? ESCAPE '\'
@@ -189,7 +241,7 @@ LIMIT ?`, like, like, like, limit)
 	out := make([]SeriesHit, 0, limit)
 	for rows.Next() {
 		var h SeriesHit
-		if err := rows.Scan(&h.ID, &h.Name, &h.Year, &h.Seasons, &h.Episodes); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.Year, &h.Seasons, &h.Episodes, &h.PendingSeasons); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
