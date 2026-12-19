@@ -209,7 +209,8 @@ const fullFingerprintLimit = 16
 
 // pickFingerprintSources 从整季里挑一小段采样。
 // focus 非空时以 focus 为中心向两边扩展，保证刚入库的集一定在样本里；
-// 没有 focus 时取前 16 集。
+// 没有 focus 时优先采样还缺片头/片尾标记的集，并在季内均匀铺开，
+// 避免长季永远只取前 16 集、后段缺口补不上。
 func pickFingerprintSources(srcs []store.SeasonEpisodeSource, focus []string, limit int) []store.SeasonEpisodeSource {
 	if limit <= 0 {
 		limit = 40
@@ -218,7 +219,43 @@ func pickFingerprintSources(srcs []store.SeasonEpisodeSource, focus []string, li
 		return srcs
 	}
 	if len(focus) == 0 {
-		return srcs[:limit]
+		needed := make([]int, 0, len(srcs))
+		rest := make([]int, 0, len(srcs))
+		for i := range srcs {
+			if !srcs[i].HasIntro || !srcs[i].HasOutro {
+				needed = append(needed, i)
+			} else {
+				rest = append(rest, i)
+			}
+		}
+		selected := make(map[int]bool, limit)
+		pickSpread := func(pool []int, want int) {
+			if want <= 0 || len(pool) == 0 {
+				return
+			}
+			if len(pool) <= want {
+				for _, i := range pool {
+					selected[i] = true
+				}
+				return
+			}
+			if want == 1 {
+				selected[pool[0]] = true
+				return
+			}
+			for k := 0; k < want; k++ {
+				selected[pool[k*(len(pool)-1)/(want-1)]] = true
+			}
+		}
+		pickSpread(needed, limit)
+		pickSpread(rest, limit-len(selected))
+		out := make([]store.SeasonEpisodeSource, 0, len(selected))
+		for i := range srcs {
+			if selected[i] {
+				out = append(out, srcs[i])
+			}
+		}
+		return out
 	}
 	focusSet := make(map[string]bool, len(focus))
 	for _, id := range focus {

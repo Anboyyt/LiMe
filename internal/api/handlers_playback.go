@@ -213,7 +213,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(resp)
 	if cacheable && probeSettled(sources, h.prober.Enabled()) {
-		h.playbackInfoCachePut(cacheKey, buf.Bytes())
+		h.playbackInfoCachePut(cacheKey, user.ID, itemID, buf.Bytes())
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -890,20 +890,6 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		h.log.Info("playback stopped", "user", user.Name, "item", itemID,
 			"position_ticks", position, "paused", body.IsPaused,
 			"play_session", sessionID)
-		if err := h.db.DeletePlaybackSession(sessionID); err != nil {
-			h.log.Warn("delete playback session", "id", sessionID, "err", err)
-		}
-	} else {
-		if err := h.db.UpsertPlaybackSession(&store.PlaybackSession{
-			ID:            sessionID,
-			UserID:        user.ID,
-			DeviceID:      deviceID,
-			ItemID:        itemID,
-			PositionTicks: position,
-			IsPaused:      body.IsPaused,
-		}); err != nil {
-			h.log.Warn("save playback session", "id", sessionID, "err", err)
-		}
 	}
 
 	if played && event == playbackStop {
@@ -911,9 +897,25 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		// 进度中提前判定为已播时保留位置，等真正的 Stopped 再清。
 		position = 0
 	}
-	if err := h.db.UpsertPlaystate(user.ID, itemID, position, played); err != nil {
-		h.log.Warn("save playstate", "item", itemID, "err", err)
+	// 播放会话与观看进度合并在同一事务里提交，心跳只写一次 WAL。
+	if event == playbackStop {
+		if err := h.db.SavePlaybackProgress(nil, sessionID, user.ID, itemID, position, played); err != nil {
+			h.log.Warn("save playback progress", "id", sessionID, "item", itemID, "err", err)
+		}
+	} else {
+		if err := h.db.SavePlaybackProgress(&store.PlaybackSession{
+			ID:            sessionID,
+			UserID:        user.ID,
+			DeviceID:      deviceID,
+			ItemID:        itemID,
+			PositionTicks: position,
+			IsPaused:      body.IsPaused,
+		}, "", user.ID, itemID, position, played); err != nil {
+			h.log.Warn("save playback progress", "id", sessionID, "item", itemID, "err", err)
+		}
 	}
+	// 续播位置/已播状态刚变化，淘汰该用户该条目的 PlaybackInfo 缓存。
+	h.playbackInfoCacheInvalidate(user.ID, itemID)
 
 	// 播放入口不一定经过 PlaybackInfo/stream（客户端可能直接用列表里的
 	// 直链 CDN 地址播放），但进度上报一定会到。这里兜底探测当前条目和

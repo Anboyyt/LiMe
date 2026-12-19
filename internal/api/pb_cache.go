@@ -11,8 +11,10 @@ const playbackInfoCacheTTL = 30 * time.Second
 const playbackInfoCacheMax = 256
 
 type pbCacheEntry struct {
-	body []byte
-	at   time.Time
+	body   []byte
+	at     time.Time
+	userID string
+	itemID string
 }
 
 func (h *Handler) playbackInfoCacheGet(key string) ([]byte, bool) {
@@ -29,7 +31,7 @@ func (h *Handler) playbackInfoCacheGet(key string) ([]byte, bool) {
 	return e.body, true
 }
 
-func (h *Handler) playbackInfoCachePut(key string, body []byte) {
+func (h *Handler) playbackInfoCachePut(key, userID, itemID string, body []byte) {
 	h.pbCacheMu.Lock()
 	defer h.pbCacheMu.Unlock()
 	if h.pbCache == nil {
@@ -47,5 +49,20 @@ func (h *Handler) playbackInfoCachePut(key string, body []byte) {
 			h.pbCache = make(map[string]pbCacheEntry, 64)
 		}
 	}
-	h.pbCache[key] = pbCacheEntry{body: body, at: now}
+	h.pbCache[key] = pbCacheEntry{body: body, at: now, userID: userID, itemID: itemID}
+}
+
+// playbackInfoCacheInvalidate 在用户进度/已播状态变化后淘汰该用户该条目的
+// PlaybackInfo 缓存，避免 30 秒内继续拿到旧的 StartPositionTicks。
+func (h *Handler) playbackInfoCacheInvalidate(userID, itemID string) {
+	if userID == "" || itemID == "" {
+		return
+	}
+	h.pbCacheMu.Lock()
+	defer h.pbCacheMu.Unlock()
+	for k, v := range h.pbCache {
+		if v.userID == userID && v.itemID == itemID {
+			delete(h.pbCache, k)
+		}
+	}
 }

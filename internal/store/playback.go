@@ -190,6 +190,57 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
 	return err
 }
 
+// SavePlaybackProgress 在同一事务里写入一次进度心跳：更新（或删除）播放会话
+// 并 upsert 条目观看进度。原来两次独立提交各写一次 WAL，心跳每 10 秒一次，
+// 还会和探测、扫描抢写锁；合并后一次提交完成。
+// session 非空时更新会话；session 为空且 deleteSessionID 非空时删除会话。
+func (d *DB) SavePlaybackProgress(session *PlaybackSession, deleteSessionID, userID, itemID string, positionTicks int64, played bool) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().Unix()
+	switch {
+	case session != nil:
+		if session.StartedAt.IsZero() {
+			session.StartedAt = time.Unix(now, 0)
+		}
+		if _, err := tx.Exec(`
+INSERT INTO playback_sessions (id, user_id, device_id, item_id, position_ticks, is_paused, started_at, updated_at)
+VALUES (?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  user_id        = excluded.user_id,
+  device_id      = excluded.device_id,
+  item_id        = excluded.item_id,
+  position_ticks = excluded.position_ticks,
+  is_paused      = excluded.is_paused,
+  updated_at     = excluded.updated_at`,
+			session.ID, session.UserID, session.DeviceID, session.ItemID, session.PositionTicks,
+			boolInt(session.IsPaused), session.StartedAt.Unix(), now); err != nil {
+			return err
+		}
+	case deleteSessionID != "":
+		if _, err := tx.Exec(`DELETE FROM playback_sessions WHERE id = ?`, deleteSessionID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`
+INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, hide_from_resume, updated_at)
+VALUES (?,?,?,?,0,0,?)
+ON CONFLICT(user_id, item_id) DO UPDATE SET
+  position_ticks = excluded.position_ticks,
+  played         = CASE WHEN excluded.played = 1 THEN 1 ELSE playstates.played END,
+  -- 重新播放/上报进度说明用户又要看这部片了，取消「从继续观看移除」。
+  hide_from_resume = 0,
+  updated_at     = excluded.updated_at`,
+		userID, itemID, positionTicks, boolInt(played), now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SetHideFromResume 把条目从「继续观看」里隐藏/恢复。
 // 只改标记，不清 position_ticks，也不动已看和收藏。
 func (d *DB) SetHideFromResume(userID, itemID string, hide bool) error {

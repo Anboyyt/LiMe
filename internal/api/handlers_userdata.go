@@ -102,12 +102,14 @@ func (h *Handler) updateItemUserData(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
+		h.playbackInfoCacheInvalidate(user.ID, it.ID)
 	}
 	if p.Played != nil {
 		if err := h.db.SetPlayed(user.ID, it.ID, *p.Played); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
+		h.playbackInfoCacheInvalidate(user.ID, it.ID)
 	}
 	if p.IsFavorite != nil {
 		if err := h.db.SetFavorite(user.ID, it.ID, *p.IsFavorite); err != nil {
@@ -166,6 +168,9 @@ func (h *Handler) setUserFlag(w http.ResponseWriter, r *http.Request, played boo
 		h.log.Error("update user data", "item", itemID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if played {
+		h.playbackInfoCacheInvalidate(target.ID, itemID)
 	}
 
 	states, err := h.db.Playstates(target.ID, []string{itemID})

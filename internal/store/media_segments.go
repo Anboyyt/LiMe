@@ -406,6 +406,10 @@ type SeasonEpisodeSource struct {
 	IndexNumber  int
 	RunTimeTicks int64
 	URL          string
+	// HasIntro / HasOutro 表示这一集已有片头/片尾标记（章节、手动或外部库）。
+	// 整季指纹回填优先采样还缺标记的集，长季后段缺口才补得上。
+	HasIntro bool
+	HasOutro bool
 }
 
 // SeasonSources 返回某部剧某一季每个条目（单集）的主片源，按集号排序。
@@ -418,7 +422,9 @@ func (d *DB) SeasonSources(seriesID string, season int, preferLowBitrate bool) (
 		order = "ORDER BY CASE WHEN ms2.size = 0 THEN 1 ELSE 0 END, ms2.size ASC, ms2.sort_rank, ms2.id"
 	}
 	rows, err := d.Query(`
-SELECT e.id, e.index_number, e.run_time_ticks, ms.url
+SELECT e.id, e.index_number, e.run_time_ticks, ms.url,
+  EXISTS(SELECT 1 FROM media_segments g WHERE g.item_id = e.id AND g.type = 'Intro'),
+  EXISTS(SELECT 1 FROM media_segments g WHERE g.item_id = e.id AND g.type = 'Outro')
 FROM items e
 JOIN media_sources ms ON ms.item_id = e.id
 WHERE e.type = 'Episode' AND e.series_id = ? AND e.parent_index_number = ?
@@ -434,7 +440,7 @@ ORDER BY e.index_number`, seriesID, season)
 	out := make([]SeasonEpisodeSource, 0, 16)
 	for rows.Next() {
 		var s SeasonEpisodeSource
-		if err := rows.Scan(&s.ItemID, &s.IndexNumber, &s.RunTimeTicks, &s.URL); err != nil {
+		if err := rows.Scan(&s.ItemID, &s.IndexNumber, &s.RunTimeTicks, &s.URL, &s.HasIntro, &s.HasOutro); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

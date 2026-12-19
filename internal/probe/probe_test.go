@@ -522,3 +522,45 @@ func TestFullProbeRequestPersistsAndWindow(t *testing.T) {
 		t.Fatal("full probe should be cancelled")
 	}
 }
+
+// 没有 focus 的整季回填：优先采样缺片头/片尾的集，并均匀铺开覆盖后段。
+func TestPickFingerprintSourcesSpreadAndMissing(t *testing.T) {
+	srcs := make([]store.SeasonEpisodeSource, 24)
+	for i := range srcs {
+		srcs[i] = store.SeasonEpisodeSource{
+			ItemID:      "e" + strconv.Itoa(i+1),
+			IndexNumber: i + 1,
+			HasIntro:    i < 16,
+			HasOutro:    i < 16,
+		}
+	}
+	got := pickFingerprintSources(srcs, nil, 8)
+	if len(got) != 8 {
+		t.Fatalf("sample = %d, want 8", len(got))
+	}
+	// 后 8 集都缺标记，应该全部进样本。
+	seen := map[string]bool{}
+	prev := 0
+	for _, s := range got {
+		seen[s.ItemID] = true
+		if s.IndexNumber < prev {
+			t.Fatalf("sample not in episode order: %v", got)
+		}
+		prev = s.IndexNumber
+	}
+	for i := 16; i < 24; i++ {
+		if id := "e" + strconv.Itoa(i+1); !seen[id] {
+			t.Fatalf("missing late episode %s in sample %v", id, got)
+		}
+	}
+
+	// 全新一季都缺标记：均匀铺开，最后一个集也要被采到。
+	fresh := make([]store.SeasonEpisodeSource, 20)
+	for i := range fresh {
+		fresh[i] = store.SeasonEpisodeSource{ItemID: "e" + strconv.Itoa(i+1), IndexNumber: i + 1}
+	}
+	got = pickFingerprintSources(fresh, nil, 8)
+	if len(got) != 8 || got[len(got)-1].IndexNumber != 20 {
+		t.Fatalf("fresh spread = %v, want 8 samples incl. e20", got)
+	}
+}

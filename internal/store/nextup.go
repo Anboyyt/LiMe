@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"errors"
 	"strings"
 )
 
@@ -36,6 +35,10 @@ func (d *DB) NextUp(userID string, limit, start int, seriesID string, libraryIDs
 // NextUpQuery 返回每个看过的剧集「接下来该看的一集」，按最近播放倒序。
 // 只看上一集已看完的剧；IncludeResumable=false 时，下一集若有播放进度
 // 就跳过整部剧，避免和「继续观看」出现同一条目。
+//
+// 以前逐部剧调用 nextEpisodeForSeries，每部 2~5 条 SQL，看过的剧一多首页
+// 就要几百次查询。现在用两条批量 SQL 算完所有剧的下一集（重看分支只在
+// 开启且确实有剧全看完时再跑一条），顺序与语义保持不变。
 func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
 	if opts.UserID == "" {
 		return []*Item{}, 0, nil
@@ -67,66 +70,129 @@ func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
 		}
 	}
 
+	// watched：看过的剧按最近播放倒序；lastk：每部剧最后看完一集的排序键。
+	// 相关子查询借助 idx_items_series_season_ep 取第一个「未看完且在 lastk
+	// 之后」的集；没有看完过任何一集（lastk 为空）时从头取。
 	query := `
-SELECT i.series_id, MAX(p.updated_at)
-FROM playstates p
-JOIN items i ON i.id = p.item_id
-WHERE p.user_id = ?
-  AND i.type = 'Episode'
-  AND i.series_id <> ''
-  AND (p.played = 1 OR p.position_ticks > 0)`
+WITH watched AS (
+  SELECT i.series_id AS sid, MAX(p.updated_at) AS last_at
+  FROM playstates p
+  JOIN items i ON i.id = p.item_id
+  WHERE p.user_id = ?
+    AND i.type = 'Episode'
+    AND i.series_id <> ''
+    AND (p.played = 1 OR p.position_ticks > 0)`
 	args := []any{opts.UserID}
 	if seriesID != "" {
-		query += " AND i.series_id = ?"
+		query += "\n    AND i.series_id = ?"
 		args = append(args, seriesID)
 	}
 	if len(libraryIDs) > 0 {
-		query += " AND i.library_id IN (" + placeholders(len(libraryIDs)) + ")"
+		query += "\n    AND i.library_id IN (" + placeholders(len(libraryIDs)) + ")"
 		for _, id := range libraryIDs {
 			args = append(args, id)
 		}
 	}
-	query += " GROUP BY i.series_id"
+	query += `
+  GROUP BY i.series_id`
 	// 指定 SeriesId/ParentId=剧集 时不过滤日期：详情页要能显示老剧的下一集。
 	// Jellyfin 的 NextUpDateCutoff 只用于挑选剧集列表，不作用于单剧查询。
 	if opts.DateCutoff > 0 && seriesID == "" {
-		query += " HAVING MAX(p.updated_at) >= ?"
+		query += `
+  HAVING MAX(p.updated_at) >= ?`
 		args = append(args, opts.DateCutoff)
 	}
-	query += " ORDER BY MAX(p.updated_at) DESC"
+	args = append(args, opts.UserID) // lastk 的 p.user_id
+	query += `
+),
+lastk AS (
+  SELECT i.series_id AS sid, MAX(i.parent_index_number * 10000 + i.index_number) AS k
+  FROM items i
+  JOIN playstates p ON p.user_id = ? AND p.item_id = i.id
+  WHERE p.played = 1
+    AND i.type = 'Episode'
+    AND i.parent_index_number <> 0
+    AND i.series_id IN (SELECT sid FROM watched)
+  GROUP BY i.series_id
+)
+SELECT w.sid,
+  (SELECT it.id
+   FROM items it
+   WHERE it.series_id = w.sid
+     AND it.type = 'Episode'
+     AND it.parent_index_number <> 0
+     AND (lk.k IS NULL OR it.parent_index_number * 10000 + it.index_number > lk.k)
+     AND NOT EXISTS (
+       SELECT 1 FROM playstates p2
+       WHERE p2.user_id = ? AND p2.item_id = it.id AND p2.played = 1
+     )
+   ORDER BY it.parent_index_number, it.index_number
+   LIMIT 1) AS next_id
+FROM watched w
+LEFT JOIN lastk lk ON lk.sid = w.sid
+ORDER BY w.last_at DESC`
+	args = append(args, opts.UserID)
 
 	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
-
-	// 先把剧集列表读完再逐部查下一集：连接只有一条，
-	// 在 rows 迭代中发新查询会自己把自己锁死。
-	var seriesIDs []string
+	var seriesOrder []string
+	nextBySeries := make(map[string]string)
 	for rows.Next() {
 		var sid string
-		var ts int64
-		if err := rows.Scan(&sid, &ts); err != nil {
+		var nextID sql.NullString
+		if err := rows.Scan(&sid, &nextID); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
-		seriesIDs = append(seriesIDs, sid)
+		seriesOrder = append(seriesOrder, sid)
+		if nextID.Valid && nextID.String != "" {
+			nextBySeries[sid] = nextID.String
+		}
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, 0, err
 	}
+	rows.Close()
 
-	var ids []string
-	for _, sid := range seriesIDs {
-		it, err := d.nextEpisodeForSeries(opts.UserID, sid, opts.IncludeResumable, opts.IncludeRewatching)
+	// 全剧看完：没开重看就不出现；开了则按最近一次播放的位置继续。
+	if opts.IncludeRewatching {
+		var missing []string
+		for _, sid := range seriesOrder {
+			if nextBySeries[sid] == "" {
+				missing = append(missing, sid)
+			}
+		}
+		if len(missing) > 0 {
+			if err := d.rewatchNextEpisodes(opts.UserID, missing, nextBySeries); err != nil {
+				return nil, 0, err
+			}
+		}
+	}
+
+	ids := make([]string, 0, len(seriesOrder))
+	for _, sid := range seriesOrder {
+		if id := nextBySeries[sid]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+
+	// 下一集本身看到一半：官方默认保留（会和继续观看重复）；
+	// 面板默认关闭，跳过整部剧，等这一集看完再出现。
+	if !opts.IncludeResumable && len(ids) > 0 {
+		states, err := d.Playstates(opts.UserID, ids)
 		if err != nil {
 			return nil, 0, err
 		}
-		if it != nil {
-			ids = append(ids, it.ID)
+		kept := ids[:0]
+		for _, id := range ids {
+			if st, ok := states[id]; !ok || st.PositionTicks <= 0 {
+				kept = append(kept, id)
+			}
 		}
+		ids = kept
 	}
 
 	// 把库权限/家长分级过滤放在分页之前，否则过滤后 total 会变成页大小。
@@ -166,119 +232,67 @@ WHERE p.user_id = ?
 	return items, total, nil
 }
 
-// nextEpisodeForSeries 找一部剧的下一集；没有可看的返回 nil。
-// 规则对齐 Jellyfin：
-//   - 以最后一次「看完」的集为基准，找它之后第一个没看过的；
-//   - 还没看完过任何一集时，从第一集没看过的开始；
-//   - IncludeRewatching 时，全看完的剧按最近一次播放继续往后找（重看）。
-func (d *DB) nextEpisodeForSeries(userID, seriesID string, includeResumable, includeRewatching bool) (*Item, error) {
-	lastKey, hasLast, err := d.lastPlayedKey(seriesID, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	var it *Item
-	if hasLast {
-		it, err = d.nextEpisode(seriesID, userID, lastKey, true)
-	} else {
-		it, err = d.nextEpisode(seriesID, userID, 0, true)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	// 全剧看完：没开重看就不出现；开了则按最近一次播放的位置继续。
-	if it == nil && includeRewatching {
-		rewatchKey, ok, rerr := d.lastRewatchKey(seriesID, userID)
-		if rerr != nil {
-			return nil, rerr
+// rewatchNextEpisodes 给全看完的剧按最近一次播放的集往后找下一集
+// （不要求未看完），结果写入 out。批量查询，单次最多 400 部剧。
+func (d *DB) rewatchNextEpisodes(userID string, seriesIDs []string, out map[string]string) error {
+	const chunk = 400
+	for start := 0; start < len(seriesIDs); start += chunk {
+		end := start + chunk
+		if end > len(seriesIDs) {
+			end = len(seriesIDs)
 		}
-		if ok {
-			it, err = d.nextEpisode(seriesID, userID, rewatchKey, false)
-			if err != nil {
-				return nil, err
+		part := seriesIDs[start:end]
+
+		query := `
+WITH rw AS (
+  SELECT i.series_id AS sid,
+         i.parent_index_number * 10000 + i.index_number AS k,
+         ROW_NUMBER() OVER (PARTITION BY i.series_id ORDER BY p.updated_at DESC) AS rn
+  FROM items i
+  JOIN playstates p ON p.user_id = ? AND p.item_id = i.id
+  WHERE p.played = 1
+    AND i.type = 'Episode'
+    AND i.parent_index_number <> 0
+    AND i.series_id IN (` + placeholders(len(part)) + `)
+)
+SELECT r.sid,
+  (SELECT it.id
+   FROM items it
+   WHERE it.series_id = r.sid
+     AND it.type = 'Episode'
+     AND it.parent_index_number <> 0
+     AND it.parent_index_number * 10000 + it.index_number > r.k
+   ORDER BY it.parent_index_number, it.index_number
+   LIMIT 1) AS next_id
+FROM rw r
+WHERE r.rn = 1`
+		args := make([]any, 0, len(part)+1)
+		args = append(args, userID)
+		for _, sid := range part {
+			args = append(args, sid)
+		}
+		rows, err := d.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var sid string
+			var nextID sql.NullString
+			if err := rows.Scan(&sid, &nextID); err != nil {
+				rows.Close()
+				return err
+			}
+			if nextID.Valid && nextID.String != "" {
+				out[sid] = nextID.String
 			}
 		}
-	}
-	if it == nil {
-		return nil, nil
-	}
-
-	// 下一集本身看到一半：官方默认保留（会和继续观看重复）；
-	// 面板默认关闭，跳过整部剧，等这一集看完再出现。
-	if !includeResumable {
-		var pos int64
-		perr := d.QueryRow(
-			`SELECT COALESCE(position_ticks, 0) FROM playstates WHERE user_id = ? AND item_id = ?`,
-			userID, it.ID).Scan(&pos)
-		if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
-			return nil, perr
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
-		if pos > 0 {
-			return nil, nil
-		}
+		rows.Close()
 	}
-	return it, nil
-}
-
-// lastPlayedKey 返回最后看完的一集的排序键（季*10000+集）。
-func (d *DB) lastPlayedKey(seriesID, userID string) (int64, bool, error) {
-	var key int64
-	err := d.QueryRow(`
-SELECT i.parent_index_number * 10000 + i.index_number
-FROM items i
-JOIN playstates p ON p.user_id = ? AND p.item_id = i.id
-WHERE i.type = 'Episode' AND i.series_id = ?
-  AND i.parent_index_number <> 0
-  AND p.played = 1
-ORDER BY i.parent_index_number DESC, i.index_number DESC
-LIMIT 1`, userID, seriesID).Scan(&key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
-	}
-	return key, err == nil, err
-}
-
-// lastRewatchKey 按最近一次播放时间取一集，用于 EnableRewatching。
-func (d *DB) lastRewatchKey(seriesID, userID string) (int64, bool, error) {
-	var key int64
-	err := d.QueryRow(`
-SELECT i.parent_index_number * 10000 + i.index_number
-FROM items i
-JOIN playstates p ON p.user_id = ? AND p.item_id = i.id
-WHERE i.type = 'Episode' AND i.series_id = ?
-  AND i.parent_index_number <> 0
-  AND p.played = 1
-ORDER BY p.updated_at DESC
-LIMIT 1`, userID, seriesID).Scan(&key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
-	}
-	return key, err == nil, err
-}
-
-// nextEpisode 返回排序键在 afterKey 之后的第一集；afterKey=0 表示从头找。
-// unplayedOnly=true 时跳过已看完的集。
-func (d *DB) nextEpisode(seriesID, userID string, afterKey int64, unplayedOnly bool) (*Item, error) {
-	where := `type = 'Episode' AND series_id = ? AND parent_index_number <> 0`
-	args := []any{seriesID}
-	if afterKey > 0 {
-		where += ` AND parent_index_number * 10000 + index_number > ?`
-		args = append(args, afterKey)
-	}
-	if unplayedOnly {
-		where += ` AND NOT EXISTS (
-			SELECT 1 FROM playstates p
-			WHERE p.user_id = ? AND p.item_id = items.id AND p.played = 1)`
-		args = append(args, userID)
-	}
-	row := d.QueryRow(`SELECT `+itemColumns+` FROM items WHERE `+where+
-		` ORDER BY parent_index_number, index_number LIMIT 1`, args...)
-	it, err := scanItem(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return it, err
+	return nil
 }
 
 // filterItemIDs 按媒体库和家长分级过滤 ID 列表，保持原顺序。
