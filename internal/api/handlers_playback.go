@@ -48,6 +48,8 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// PlaybackInfo 是起播的第一步，先标记播放活动：后台预热和探测
 	// 在客户端还没上报进度前就应该给播放让路。
 	activity.Mark()
+	pbStart := time.Now()
+	var probeMS, resolveMS int64
 
 	itemID := r.PathValue("itemId")
 	it, err := h.db.GetItem(itemID)
@@ -122,13 +124,26 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		h.refreshSourceFromSTRM(s)
 	}
 
-	// 首次播放时短暂等待 ffprobe，让客户端一次就拿到完整轨道信息。
+	// 首次播放时短暂等待 ffprobe，让客户端尽快拿到完整轨道信息：
+	// 只等这次要播的首选片源（显式指定 MediaSourceId 时等指定版本），
+	// 其余版本异步探测，避免多版本剧集为每个版本各等一轮 ffprobe。
+	// 等待上限收紧到 800ms：刚入库未探测的片源不能把起播卡到 3 秒。
 	if h.prober.Enabled() {
-		chans := make([]<-chan struct{}, 0, len(sources))
-		for _, s := range sources {
-			chans = append(chans, h.prober.EnqueueCritical(s))
+		probeStart := time.Now()
+		waitSrc := sources[0]
+		if wantSource != "" {
+			if s := pickMediaSource(sources, wantSource); s != nil {
+				waitSrc = s
+			}
 		}
-		probe.WaitAll(chans, h.cfg.ProbeSyncWait)
+		waitCh := h.prober.EnqueueCritical(waitSrc)
+		for _, s := range sources {
+			if s.ID != waitSrc.ID {
+				h.prober.Enqueue(s)
+			}
+		}
+		probe.WaitAll([]<-chan struct{}{waitCh}, h.playbackProbeWait())
+		probeMS = time.Since(probeStart).Milliseconds()
 		// 探测结果只写回了数据库，已加载的 source 还是旧值（时长 0）。
 		// 重新读一次，让本次响应就能拿到刚探测到的时长/轨道。
 		if fresh, ferr := h.db.MediaSourcesByItem(itemID); ferr == nil && len(fresh) > 0 {
@@ -169,6 +184,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if h.playbackDirect.Load() && h.resolveRedirect.Load() && len(out) > 0 && !h.mediaPathStrm(r) &&
 		preferred.Cloud != "local" &&
 		!usesRelativeStreamURL(r) && h.directURLClientAllowed(r.UserAgent()) {
+		resolveStart := time.Now()
 		// 和 serveStream 用同一个改写后的地址，缓存 key 才对得上；
 		// 否则开启 LIME_REWRITE_* 时会解析原始 host 并超时，直链加速永远不生效。
 		final, err := h.resolveURL(r.Context(), h.streamLocation(r, preferred.URL), r.UserAgent(), autoResolveTimeout)
@@ -181,6 +197,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		} else if final != "" {
 			out[0].DirectStreamUrl = safeLocation(final)
 		}
+		resolveMS = time.Since(resolveStart).Milliseconds()
 	}
 
 	// 代理播放器（Yamby）起播前会反复读文件头/尾，这里提前预取到本地。
@@ -216,9 +233,29 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		h.playbackInfoCachePut(cacheKey, user.ID, itemID, buf.Bytes())
 	}
 
+	if elapsed := time.Since(pbStart); elapsed > 600*time.Millisecond {
+		h.log.Info("playback info slow", "item", itemID,
+			"total_ms", elapsed.Milliseconds(), "probe_ms", probeMS,
+			"resolve_ms", resolveMS, "sources", len(sources))
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// playbackProbeWait 是 PlaybackInfo 等待首选片源 ffprobe 的上限。
+// 配置 0 表示不等待（测试用）；配置更大也不超过 800ms，避免新入库片源卡起播。
+const playbackProbeWaitMax = 800 * time.Millisecond
+
+func (h *Handler) playbackProbeWait() time.Duration {
+	d := h.cfg.ProbeSyncWait
+	if d <= 0 {
+		return 0
+	}
+	if d > playbackProbeWaitMax {
+		return playbackProbeWaitMax
+	}
+	return d
 }
 
 // probeSettled 判断片源探测是否已经有结论（成功或失败）。
@@ -267,6 +304,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
+	streamStart := time.Now()
 	activity.Mark()
 	var streamUser *store.User
 	if h.streamAuth.Load() {
@@ -303,9 +341,6 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no media source")
 		return
 	}
-	for _, s := range sources {
-		h.prober.EnqueueCritical(s)
-	}
 
 	// Emby 风格的 /Videos/{id}/{mediaSourceId}/stream 把源 ID 放在路径里。
 	sourceID := undashID(queryAny(r, "MediaSourceId", "mediaSourceId", "MediaSourceID"))
@@ -316,6 +351,13 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 	if src == nil {
 		writeError(w, http.StatusNotFound, "media source not found")
 		return
+	}
+	// 只为实际要播的片源提优先级，其余版本异步补探测，不和起播抢并发。
+	h.prober.EnqueueCritical(src)
+	for _, s := range sources {
+		if s.ID != src.ID {
+			h.prober.Enqueue(s)
+		}
 	}
 	h.refreshSourceFromSTRM(src)
 	if strings.TrimSpace(src.URL) == "" {
@@ -390,6 +432,10 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		"remote", r.RemoteAddr,
 	)
 
+	if elapsed := time.Since(streamStart); elapsed > 600*time.Millisecond {
+		h.log.Info("stream redirect slow", "item", itemID, "source", src.ID,
+			"ms", elapsed.Milliseconds(), "ua", r.UserAgent())
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", location)
 	// 不用 http.Redirect：它会为 GET 追加一段 HTML，客户端不需要。

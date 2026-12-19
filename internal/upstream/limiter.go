@@ -157,12 +157,11 @@ func (l *Limiter) canAdmitLocked(priority Priority) bool {
 	return l.active < l.backgroundLimitLocked()
 }
 
-// backgroundLimitLocked 在播放中给前台留出 reserve 个槽位。
+// backgroundLimitLocked 始终给 Critical 留出 reserve 个槽位。
+// 不只在 playing() 为真时预留：后台探测/直链预热在用户点播放前就可能占满
+// 总并发，等 activity 标记生效时在途请求不会立刻释放，起播解析只能等槽位超时。
 func (l *Limiter) backgroundLimitLocked() int {
-	limit := l.total
-	if l.playing != nil && l.playing() {
-		limit -= l.reserve
-	}
+	limit := l.total - l.reserve
 	if limit < 1 {
 		limit = 1
 	}

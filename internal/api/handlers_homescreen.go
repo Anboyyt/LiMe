@@ -115,6 +115,9 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 				rows = append(rows, it)
 			}
 		}
+		if direct := h.resolveDirectURLs(r, rows); len(direct) > 0 {
+			r = r.WithContext(withDirectURLs(r.Context(), direct))
+		}
 		items = h.itemsToDto(r, user, rows)
 
 	case "NextUp":
@@ -139,6 +142,9 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
+		}
+		if direct := h.resolveDirectURLs(r, rows); len(direct) > 0 {
+			r = r.WithContext(withDirectURLs(r.Context(), direct))
 		}
 		items = h.itemsToDto(r, user, rows)
 

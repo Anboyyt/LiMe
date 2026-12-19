@@ -339,3 +339,19 @@ func TestAdminActiveWindow(t *testing.T) {
 		t.Fatal("should be idle after window")
 	}
 }
+
+func TestPlaybackProbeWaitCapped(t *testing.T) {
+	h := &Handler{}
+	h.cfg.ProbeSyncWait = 3 * time.Second
+	if got := h.playbackProbeWait(); got != playbackProbeWaitMax {
+		t.Fatalf("probe wait = %v, want %v", got, playbackProbeWaitMax)
+	}
+	h.cfg.ProbeSyncWait = 300 * time.Millisecond
+	if got := h.playbackProbeWait(); got != 300*time.Millisecond {
+		t.Fatalf("probe wait = %v, want 300ms", got)
+	}
+	h.cfg.ProbeSyncWait = 0
+	if got := h.playbackProbeWait(); got != 0 {
+		t.Fatalf("probe wait = %v, want 0 (disabled)", got)
+	}
+}

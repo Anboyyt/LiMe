@@ -7,7 +7,7 @@ import (
 )
 
 func TestLimiterSharedCap(t *testing.T) {
-	l := New(3, 1, func() bool { return false })
+	l := New(3, 0, func() bool { return false })
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
 		if !l.Acquire(ctx, Background) {
@@ -15,7 +15,7 @@ func TestLimiterSharedCap(t *testing.T) {
 		}
 	}
 	if l.TryAcquire(Background) {
-		t.Fatal("background should be capped at total when idle")
+		t.Fatal("background should be capped at total when reserve=0")
 	}
 	// Critical 也只能用到总并发，不能突破硬上限。
 	if l.TryAcquire(Critical) {
@@ -32,11 +32,20 @@ func TestLimiterPlaybackReserve(t *testing.T) {
 	l := New(4, 1, func() bool { return playing })
 	ctx := context.Background()
 
-	// 空闲时后台可以占满总并发。
-	for i := 0; i < 4; i++ {
+	// 无论是否判定为播放中，后台都只能用到 total-reserve，给起播留槽位。
+	for i := 0; i < 3; i++ {
 		if !l.Acquire(ctx, Background) {
-			t.Fatalf("idle acquire %d failed", i)
+			t.Fatalf("idle background acquire %d failed", i)
 		}
+	}
+	if l.TryAcquire(Background) {
+		t.Fatal("background should always leave one reserved slot")
+	}
+	if !l.TryAcquire(Critical) {
+		t.Fatal("critical should use the reserved slot")
+	}
+	if l.TryAcquire(Critical) {
+		t.Fatal("critical should not exceed total")
 	}
 	for i := 0; i < 4; i++ {
 		l.Release()

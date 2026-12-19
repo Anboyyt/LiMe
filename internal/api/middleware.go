@@ -324,6 +324,12 @@ func withLogging(log *slog.Logger, verbose bool, next http.Handler) http.Handler
 		dur := time.Since(start)
 		httpErr := sw.status >= http.StatusBadRequest
 		slow := dur > 2*time.Second
+		// 起播相关请求（PlaybackInfo / 进度上报）超过 800ms 就记录，
+		// 便于排查「点播放后等很久」，不用等超过 2 秒才进日志。
+		if !slow && dur > 800*time.Millisecond &&
+			(strings.Contains(path, "/PlaybackInfo") || strings.Contains(path, "/Sessions/Playing")) {
+			slow = true
+		}
 		adminWrite := strings.HasPrefix(path, "/web/api/") &&
 			r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
 		// 静态资源和健康检查正常时不刷日志；健康检查失败仍要留证据。

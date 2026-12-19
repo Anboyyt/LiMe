@@ -1032,6 +1032,13 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// 客户端也可能用 /Items?ParentId=季 列单集（不走 /Shows/{id}/Episodes）；
+	// 单集列表同样提前预热首片源直链，播的时候少等一跳解析。
+	if len(items) > 0 && len(q.Types) == 1 && q.Types[0] == store.TypeEpisode {
+		if direct := h.resolveDirectURLs(r, items); len(direct) > 0 {
+			r = r.WithContext(withDirectURLs(r.Context(), direct))
+		}
+	}
 
 	out := h.itemsToDto(r, user, items, parseItemFields(r))
 

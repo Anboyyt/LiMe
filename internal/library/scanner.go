@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"lime/internal/activity"
 	"lime/internal/nfo"
 	"lime/internal/pinyin"
 	"lime/internal/store"
@@ -1058,7 +1059,9 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 
 		if batch != nil {
 			pending++
-			if shouldCommitBatch(pending, batchStarted) {
+			// 有人正在播放时写锁窗口再压短：进度心跳/停止上报也在等 SQLite 写锁。
+			if shouldCommitBatch(pending, batchStarted) ||
+				(activity.Active() && time.Since(batchStarted) >= 250*time.Millisecond) {
 				commit()
 			}
 		}
@@ -2201,8 +2204,11 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 	}
 
 	// PanSave 一次同步几百上千个文件时，逐个文件独立事务会产生几千次
-	// 提交和写锁切换。改成 200 条一个批次，和全量扫描一致。
+	// 提交和写锁切换。改成 200 条或 300ms 一个批次：解析 FUSE/网盘文件
+	// 偶尔很慢，纯按条数分批会把写锁占住几秒，播放进度上报跟着卡住。
+	const refreshBatchMaxAge = 300 * time.Millisecond
 	var batch *store.Batch
+	var batchStarted time.Time
 	pending := 0
 	flush := func() {
 		if batch == nil {
@@ -2216,6 +2222,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 			_ = batch.Rollback()
 		}
 		batch = nil
+		batchStarted = time.Time{}
 		pending = 0
 	}
 	apply := func(p string) {
@@ -2231,7 +2238,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 		add(id)
 		if batch != nil {
 			pending++
-			if pending >= 200 {
+			if pending >= 200 || time.Since(batchStarted) >= refreshBatchMaxAge {
 				flush()
 			}
 		}
@@ -2241,6 +2248,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 		if batch == nil {
 			if nb, err := s.db.BeginBatch(); err == nil {
 				batch = nb
+				batchStarted = time.Now()
 			}
 		}
 	}
