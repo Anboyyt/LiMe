@@ -20,7 +20,7 @@ import (
 // itemImage 提供海报/背景图。图是刮削时下载到 data/images 的本地文件，
 // 不走网盘也不依赖 TMDB 在线可用性。
 func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
-	it, err := h.db.GetItem(r.PathValue("itemId"))
+	it, err := h.db.GetItemImageInfo(r.PathValue("itemId"))
 	if err != nil {
 		// 库本身也有 ID，客户端会请求 /Items/{libraryId}/Images/Primary。
 		if lib, lerr := h.db.GetLibrary(r.PathValue("itemId")); lerr == nil {
@@ -38,12 +38,11 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.imageAccessAllowed(r, it.LibraryID) {
-		writeError(w, http.StatusNotFound, "item not found")
-		return
-	}
+	// token 只查一次：同时校验库权限和家长分级，避免图片接口每个海报
+	// 请求重复查 UserByToken / LibraryAccess。
 	if tok := parseAuth(r).Token; tok != "" {
-		if u, err := h.db.UserByToken(tok); err == nil && !ratingAllowed(u, it) {
+		u, uerr := h.db.UserByToken(tok)
+		if uerr != nil || !h.canAccessLibrary(u, it.LibraryID) || !ratingAllowed(u, it) {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}

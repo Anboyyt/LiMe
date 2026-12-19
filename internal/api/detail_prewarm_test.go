@@ -320,3 +320,22 @@ func TestCriticalResolveBypassesNegativeCache(t *testing.T) {
 		t.Fatalf("critical hits = %d, want 1", hits.Load())
 	}
 }
+
+// 运维面板请求会刷新“管理员活跃”时间；无人访问超过窗口后后台统计轮询应跳过。
+func TestAdminActiveWindow(t *testing.T) {
+	f := newUserFixtureWithConfig(t, nil)
+	if f.env.api.adminRecentlyActive(time.Now()) {
+		t.Fatal("fresh handler should not be admin active")
+	}
+	rr := f.doUA(http.MethodGet, "/web/api/stats", nil, "", f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("stats status = %d: %s", rr.Code, rr.Body.String())
+	}
+	now := time.Now()
+	if !f.env.api.adminRecentlyActive(now) {
+		t.Fatal("admin API request should mark active")
+	}
+	if f.env.api.adminRecentlyActive(now.Add(adminIdleRefreshWindow + time.Second)) {
+		t.Fatal("should be idle after window")
+	}
+}

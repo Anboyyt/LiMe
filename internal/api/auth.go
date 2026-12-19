@@ -114,6 +114,7 @@ func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (*store.U
 		writeError(w, http.StatusForbidden, "Forbidden")
 		return nil, false
 	}
+	h.markAdminActive()
 	return u, true
 }
 

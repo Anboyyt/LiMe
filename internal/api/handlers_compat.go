@@ -311,9 +311,11 @@ func (h *Handler) mediaSegments(w http.ResponseWriter, r *http.Request) {
 	}
 	// 缓存未命中且还没分析过时，短暂等待一次外部片头片尾库查询，
 	// 让第一次播放也能拿到跳过标记；超时由后台继续完成并落库。
+	// 外部库慢或故障时不能把起播拖到 2.5 秒，同步等待只留 800ms；
+	// 连续失败进入全局退避后 EnsureExternalSegments 会立即返回。
 	if len(segs) == 0 && ierr == nil && it != nil &&
 		(it.Type == store.TypeEpisode || it.Type == store.TypeMovie) && h.prober != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(r.Context(), 800*time.Millisecond)
 		h.prober.EnsureExternalSegments(ctx, itemID)
 		cancel()
 		segs, err = h.db.MediaSegmentsForItem(itemID, types)

@@ -864,6 +864,24 @@ func (d *DB) GetItem(id string) (*Item, error) {
 }
 
 // ItemsByIDs 批量取条目，返回 id → Item 的映射，调用方按自己的顺序排列。
+// GetItemImageInfo 只读图片接口需要的字段，避免每个海报/背景图请求都读取
+// 整条条目（Overview/People 等大字段）。
+func (d *DB) GetItemImageInfo(id string) (*Item, error) {
+	var it Item
+	err := d.QueryRow(`
+SELECT id, library_id, COALESCE(image_path, ''), COALESCE(backdrop_path, ''),
+       COALESCE(logo_path, ''), COALESCE(rating_score, 0)
+FROM items WHERE id = ?`, id).
+		Scan(&it.ID, &it.LibraryID, &it.ImagePath, &it.BackdropPath, &it.LogoPath, &it.RatingScore)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &it, nil
+}
+
 func (d *DB) ItemsByIDs(ids []string) (map[string]*Item, error) {
 	out := make(map[string]*Item, len(ids))
 	if len(ids) == 0 {

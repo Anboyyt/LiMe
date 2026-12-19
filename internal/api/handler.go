@@ -127,6 +127,10 @@ type Handler struct {
 	statsCache   *store.Stats
 	statsCacheAt time.Time
 
+	// 最近一次管理员接口调用时间（UnixNano）。没人开运维面板时，
+	// 后台的 45s/50s 全库统计轮询直接跳过，避免空转扫 30 万行。
+	adminActiveNano atomic.Int64
+
 	// 刮削失败汇总（按类型计数 + 存量缺图）也要扫全库，缓存 60 秒。
 	failureMu     sync.Mutex
 	failureCache  map[string]int
@@ -258,7 +262,9 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		ticker := time.NewTicker(45 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			h.refreshStats()
+			if h.adminRecentlyActive(time.Now()) {
+				h.refreshStats()
+			}
 		}
 	}()
 	if h.scraper != nil {
@@ -287,7 +293,9 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		ticker := time.NewTicker(50 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			h.refreshAttentionCache()
+			if h.adminRecentlyActive(time.Now()) {
+				h.refreshAttentionCache()
+			}
 		}
 	}()
 	go h.refreshProbeCounts() // 内部先等 20 秒
@@ -373,4 +381,21 @@ func (h *Handler) userDto(u *store.User) *dto.UserDto {
 
 func nowISO() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+// adminIdleRefreshWindow：管理员面板超过这么久没请求就不再后台刷新统计。
+const adminIdleRefreshWindow = 2 * time.Minute
+
+// markAdminActive 记录运维面板正在使用（在 requireAdmin 通过后调用）。
+func (h *Handler) markAdminActive() {
+	h.adminActiveNano.Store(time.Now().UnixNano())
+}
+
+// adminRecentlyActive 判断最近是否有管理员面板请求，用于跳过无人时的全库统计。
+func (h *Handler) adminRecentlyActive(now time.Time) bool {
+	ns := h.adminActiveNano.Load()
+	if ns == 0 {
+		return false
+	}
+	return now.Sub(time.Unix(0, ns)) < adminIdleRefreshWindow
 }

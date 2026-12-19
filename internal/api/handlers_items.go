@@ -194,9 +194,22 @@ func (h *Handler) itemToDto(it *store.Item, ps *store.Playstate, fields ...itemF
 	if len(fields) > 0 {
 		f = fields[0]
 	}
-	tags := imageTags(it.ImagePath)
+	return h.itemToDtoWithTag(it, ps, f, imageTag)
+}
+
+// itemToDtoWithTag 允许列表转换复用同一次请求内的图片 tag 缓存：
+// 同一张剧集海报会在几十上百集里重复出现，local: 海报能省下大量 os.Stat。
+func (h *Handler) itemToDtoWithTag(it *store.Item, ps *store.Playstate, f itemFields, tagOf func(string) string) *dto.BaseItemDto {
+	tags := make(map[string]string, 2)
+	if it.ImagePath != "" {
+		tags["Primary"] = tagOf(it.ImagePath)
+	}
 	if it.LogoPath != "" {
-		tags["Logo"] = imageTag(it.LogoPath)
+		tags["Logo"] = tagOf(it.LogoPath)
+	}
+	backdrops := []string{}
+	if it.BackdropPath != "" {
+		backdrops = []string{tagOf(it.BackdropPath)}
 	}
 	d := &dto.BaseItemDto{
 		Name:              displayName(it.Name, it.OriginalTitle),
@@ -211,7 +224,7 @@ func (h *Handler) itemToDto(it *store.Item, ps *store.Playstate, fields ...itemF
 		RunTimeTicks:      it.RunTimeTicks,
 		ImageTags:         tags,
 		PrimaryImageTag:   tags["Primary"],
-		BackdropImageTags: backdropTags(it.BackdropPath),
+		BackdropImageTags: backdrops,
 		ImageBlurHashes:   map[string]any{},
 		LocationType:      "Remote",
 		Type:              it.Type,
@@ -335,6 +348,13 @@ func (h *Handler) clampListLimit(v, def int) int {
 // 大列表（>500 个片源）不带轨道，避免 payload 和 SQL 变量数失控。
 const maxListStreamSources = 500
 
+// 超过 300 条的超大列表（如整部千集剧的 Episodes）进一步收紧到 100 个片源带轨道，
+// 正常按季列表（≤100 集）和普通列表不受影响。
+const (
+	maxListStreamsCutoff      = 300
+	maxListStreamSourcesLarge = 100
+)
+
 // listMediaSources 给列表响应生成片源信息。字段与详情保持一致（含轨道），
 // 但不扫外挂字幕：列表一次几十上百条，没必要挨个 stat 同目录。
 //
@@ -382,15 +402,18 @@ func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference,
 	return out
 }
 
-// streamsForSources 一次批量取出本页所有片源的轨道。
-func (h *Handler) streamsForSources(sourcesByItem map[string][]*store.MediaSource) map[string][]*store.MediaStream {
+// streamsForSources 一次批量取出本页所有片源的轨道；limit<=0 用默认上限。
+func (h *Handler) streamsForSources(sourcesByItem map[string][]*store.MediaSource, limit int) map[string][]*store.MediaStream {
+	if limit <= 0 {
+		limit = maxListStreamSources
+	}
 	ids := make([]string, 0, len(sourcesByItem)*2)
 	for _, srcs := range sourcesByItem {
-		if len(ids) >= maxListStreamSources {
+		if len(ids) >= limit {
 			break
 		}
 		for _, s := range srcs {
-			if len(ids) >= maxListStreamSources {
+			if len(ids) >= limit {
 				break
 			}
 			ids = append(ids, s.ID)
@@ -473,6 +496,18 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	}
 
 	pref := h.sourcePreferenceFor(userID)
+	tagCache := make(map[string]string, len(items)*2)
+	tagOf := func(path string) string {
+		if path == "" {
+			return ""
+		}
+		if tag, ok := tagCache[path]; ok {
+			return tag
+		}
+		tag := imageTag(path)
+		tagCache[path] = tag
+		return tag
+	}
 
 	ids := make([]string, 0, len(items))
 	libByID := make(map[string]string, len(items))
@@ -542,7 +577,11 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	}
 	var streamsBy map[string][]*store.MediaStream
 	if len(sourcesByItem) > 0 {
-		streamsBy = h.streamsForSources(sourcesByItem)
+		streamLimit := maxListStreamSources
+		if len(items) > maxListStreamsCutoff {
+			streamLimit = maxListStreamSourcesLarge
+		}
+		streamsBy = h.streamsForSources(sourcesByItem, streamLimit)
 	}
 
 	// Fields=Chapters：整页一次查完，避免一页几百条 SQL。
@@ -589,7 +628,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		if s, ok := states[it.ID]; ok {
 			ps = &s
 		}
-		d := h.itemToDto(it, ps, f)
+		d := h.itemToDtoWithTag(it, ps, f, tagOf)
 		if f.has("Chapters") {
 			d.Chapters = chaptersByItem[it.ID]
 		}
@@ -631,7 +670,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 				if d.SeriesId == "" {
 					d.SeriesId = series.ID
 				}
-				if tag := imageTag(series.ImagePath); tag != "" {
+				if tag := tagOf(series.ImagePath); tag != "" {
 					d.SeriesPrimaryImageTag = tag
 					d.SeriesPrimaryImageItemId = series.ID
 				}
@@ -686,6 +725,7 @@ func (h *Handler) fillPeopleImages(dtos []*dto.BaseItemDto) {
 		h.log.Warn("load person images", "err", err)
 		return
 	}
+	urlTags := make(map[string]string, len(ids))
 	for _, d := range dtos {
 		for i := range d.People {
 			u := urls[d.People[i].Id]
@@ -701,7 +741,11 @@ func (h *Handler) fillPeopleImages(dtos []*dto.BaseItemDto) {
 				}
 				continue
 			}
-			tag := imageTag(u)
+			tag, ok := urlTags[u]
+			if !ok {
+				tag = imageTag(u)
+				urlTags[u] = tag
+			}
 			if d.People[i].ImageTags == nil {
 				d.People[i].ImageTags = map[string]string{}
 			}
@@ -1073,6 +1117,15 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	sources, err := h.db.MediaSourcesByItem(id)
 	if err == nil && len(sources) > 0 {
 		sources = h.orderSources(user.ID, sources, nil)
+		sourceIDs := make([]string, len(sources))
+		for i, s := range sources {
+			sourceIDs[i] = s.ID
+		}
+		streamsBy, serr := h.db.MediaStreamsBySources(sourceIDs)
+		if serr != nil {
+			h.log.Warn("load detail media streams", "item", id, "err", serr)
+			streamsBy = nil
+		}
 		d.MediaSources = make([]dto.MediaSourceDto, 0, len(sources))
 		for i, s := range sources {
 			// 详情页首选片源走高优先级探测，用户很快点播放时通常已探测完；
@@ -1082,7 +1135,7 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 			} else {
 				h.prober.Enqueue(s)
 			}
-			d.MediaSources = append(d.MediaSources, h.mediaSourceDto(r, id, s, it.RunTimeTicks))
+			d.MediaSources = append(d.MediaSources, h.mediaSourceDtoWithStreams(r, id, s, it.RunTimeTicks, streamsBy[s.ID]))
 		}
 		h.prewarmDetailPlayback(r, it, sources[0], d.MediaSources)
 	}
@@ -1225,7 +1278,11 @@ func firstPositive(vals ...int64) int64 {
 
 func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64) dto.MediaSourceDto {
 	streams, _ := h.db.MediaStreamsBySource(s.ID)
+	return h.mediaSourceDtoWithStreams(r, itemID, s, runtimeTicks, streams)
+}
 
+// mediaSourceDtoWithStreams 复用已经批量查好的轨道，详情页多版本不用逐个查库。
+func (h *Handler) mediaSourceDtoWithStreams(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64, streams []*store.MediaStream) dto.MediaSourceDto {
 	bitrate := sourceBitrate(s, runtimeTicks)
 	ms, defaultAudio := h.mediaStreamDtos(r, itemID, s, streams, bitrate, true)
 

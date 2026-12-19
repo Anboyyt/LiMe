@@ -31,7 +31,7 @@ const (
 	externalQueueSize      = 2048
 	externalWorkers        = 2
 	externalRequestTimeout = 12 * time.Second
-	externalSyncWait       = 2500 * time.Millisecond
+	externalSyncWait       = 800 * time.Millisecond
 	externalWindow         = 10 * time.Second
 	externalNoneTTL        = 7 * 24 * 3600
 	externalErrorTTL       = 3600
@@ -213,6 +213,16 @@ func (p *Prober) ExternalStatus() ExternalStatus {
 	}
 	ext.rate.mu.Unlock()
 	return st
+}
+
+// backoffRemaining 返回全局失败退避的剩余时间；<=0 表示当前可请求外部库。
+func (r *externalRateLimiter) backoffRemaining() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d := time.Until(r.backoffUntil); d > 0 {
+		return d
+	}
+	return 0
 }
 
 func (r *externalRateLimiter) noteSuccess() {
@@ -401,6 +411,9 @@ func (p *Prober) EnsureExternalSegments(ctx context.Context, itemID string) {
 	if p == nil || ctx == nil || !p.externalActive() || itemID == "" {
 		return
 	}
+	if ext := p.extService(); ext == nil || ext.rate.backoffRemaining() > 0 {
+		return
+	}
 	if !p.needsExternalLookup(itemID) {
 		return
 	}
@@ -480,6 +493,11 @@ func (p *Prober) ensureExternal(ctx context.Context, itemID string) error {
 	ext := p.extService()
 	if ext == nil || !p.externalActive() {
 		return errExternalDisabled
+	}
+	// 外部库连续失败进入全局退避时直接返回，不再让每个新条目各等一轮
+	// 超时/限速；退避结束后再恢复查询。
+	if ext.rate.backoffRemaining() > 0 {
+		return errExternalRateLimit
 	}
 	if !p.needsExternalLookup(itemID) {
 		return nil

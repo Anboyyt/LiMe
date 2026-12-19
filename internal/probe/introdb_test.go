@@ -102,3 +102,24 @@ func TestExternalRateLimiterDailyCap(t *testing.T) {
 		t.Fatalf("daily cap err = %v, want %v", err, errExternalDailyCap)
 	}
 }
+
+// 连续失败会进入全局退避；退避期间后台查询直接返回，不再每集等一次慢请求。
+func TestExternalBackoffRemaining(t *testing.T) {
+	r := &externalRateLimiter{}
+	if d := r.backoffRemaining(); d != 0 {
+		t.Fatalf("initial backoff = %v, want 0", d)
+	}
+	r.noteFailure(0)
+	if d := r.backoffRemaining(); d <= 0 {
+		t.Fatalf("backoff after failure = %v, want > 0", d)
+	}
+	r.noteSuccess()
+	// noteSuccess 只清零连续失败计数，不撤销已经设置的退避窗口；
+	// 退避到点后自然恢复（这里直接把时间拨回过去验证）。
+	r.mu.Lock()
+	r.backoffUntil = time.Now().Add(-time.Second)
+	r.mu.Unlock()
+	if d := r.backoffRemaining(); d != 0 {
+		t.Fatalf("expired backoff = %v, want 0", d)
+	}
+}
