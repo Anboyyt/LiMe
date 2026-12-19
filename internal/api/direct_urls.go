@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,10 +26,20 @@ func directURLFor(ctx context.Context, sourceID string) string {
 	return m[sourceID]
 }
 
-// 预热批次按 (source, UA) 合并。正在跑时新请求只入队，不再丢弃。
+// 预热批次按 (解析地址, UA) 合并。正在跑时新请求只入队，不再丢弃。
 type warmItem struct {
 	src *store.MediaSource
 	ua  string
+	// loc 非空时用已按请求计算好的解析地址（详情页兼容地址改写），
+	// 否则直接用 src.URL。
+	loc string
+}
+
+func (it warmItem) raw() string {
+	if it.loc != "" {
+		return it.loc
+	}
+	return it.src.URL
 }
 
 var warmState = struct {
@@ -76,7 +87,7 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 		missing = append(missing, src)
 	}
 	if len(missing) > 0 {
-		go h.warmDirectURLs(missing, ua)
+		h.warmDirectURLs(missing, ua)
 	}
 	return out
 }
@@ -88,17 +99,42 @@ func (h *Handler) warmDirectURLs(srcs []*store.MediaSource, ua string) {
 	if len(srcs) == 0 {
 		return
 	}
-	warmState.Lock()
+	items := make([]warmItem, 0, len(srcs))
 	for _, src := range srcs {
-		warmState.pending[src.ID+"|"+ua] = warmItem{src: src, ua: ua}
+		items = append(items, warmItem{src: src, ua: ua})
 	}
-	if warmState.running {
-		warmState.Unlock()
+	h.enqueueDirectWarm(items)
+}
+
+// warmDirectLocation 预热单个已经按请求算好的解析地址（详情页用）。
+// 只入队这一个片源，不触发任何整剧/整季任务。
+func (h *Handler) warmDirectLocation(src *store.MediaSource, loc, ua string) {
+	if src == nil || strings.TrimSpace(loc) == "" {
 		return
 	}
-	warmState.running = true
-	warmState.Unlock()
+	h.enqueueDirectWarm([]warmItem{{src: src, ua: ua, loc: loc}})
+}
 
+func (h *Handler) enqueueDirectWarm(items []warmItem) {
+	if len(items) == 0 {
+		return
+	}
+	start := false
+	warmState.Lock()
+	for _, it := range items {
+		warmState.pending[it.raw()+"\x00"+it.ua] = it
+	}
+	if !warmState.running {
+		warmState.running = true
+		start = true
+	}
+	warmState.Unlock()
+	if start {
+		go h.runDirectURLWarm()
+	}
+}
+
+func (h *Handler) runDirectURLWarm() {
 	for {
 		warmState.Lock()
 		batch := make([]warmItem, 0, len(warmState.pending))
@@ -143,7 +179,7 @@ func (h *Handler) processDirectURLWarm(batch []warmItem) {
 		go func(it warmItem) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if _, err := h.resolveBounded(ctx, it.src.URL, it.ua, autoResolveTimeout); err != nil {
+			if _, err := h.resolveBounded(ctx, it.raw(), it.ua, autoResolveTimeout); err != nil {
 				failed.Add(1)
 			}
 		}(it)

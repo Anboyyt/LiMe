@@ -1071,17 +1071,52 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	h.prefetchExternalForItem(it)
 
 	sources, err := h.db.MediaSourcesByItem(id)
-	if err == nil {
+	if err == nil && len(sources) > 0 {
 		sources = h.orderSources(user.ID, sources, nil)
 		d.MediaSources = make([]dto.MediaSourceDto, 0, len(sources))
-		for _, s := range sources {
-			// 后台补全媒体信息；这次响应先用已有（文件名解析）数据。
-			h.prober.Enqueue(s)
+		for i, s := range sources {
+			// 详情页首选片源走高优先级探测，用户很快点播放时通常已探测完；
+			// 其余版本维持普通队列。只处理当前条目，不扩展整剧/整季。
+			if i == 0 {
+				h.prober.EnqueueCritical(s)
+			} else {
+				h.prober.Enqueue(s)
+			}
 			d.MediaSources = append(d.MediaSources, h.mediaSourceDto(r, id, s, it.RunTimeTicks))
 		}
+		h.prewarmDetailPlayback(r, it, sources[0], d.MediaSources)
 	}
 
 	writeJSON(w, http.StatusOK, d)
+}
+
+// prewarmDetailPlayback 在打开详情页时后台预热当前条目的首选片源：
+// 解析 PanSave → CDN 直链写入 resolvedLinks 缓存，PlaybackInfo / 302 直接命中。
+// 只处理当前条目（电影 1 个片源、单集当前这一集的片源），不会触发整剧/整季探测，
+// 几千集的剧打开某一集也只会预热那一集。
+// 缓存已命中且客户端会直接用 DirectStreamUrl 时，顺带把详情响应里的地址换成 CDN 直链。
+func (h *Handler) prewarmDetailPlayback(r *http.Request, it *store.Item, src *store.MediaSource, dtos []dto.MediaSourceDto) {
+	if h == nil || it == nil || src == nil || len(dtos) == 0 {
+		return
+	}
+	if src.Cloud == "local" || strings.TrimSpace(src.URL) == "" {
+		return
+	}
+	if !h.resolveRedirect.Load() || usesRelativeStreamURL(r) {
+		return
+	}
+	loc := h.streamLocation(r, src.URL)
+	if strings.TrimSpace(loc) == "" {
+		return
+	}
+	ua := r.UserAgent()
+	if final, ok := lookupResolvedLink(loc, ua); ok && final != "" {
+		if h.playbackDirect.Load() && !h.mediaPathStrm(r) && h.directURLClientAllowed(ua) {
+			dtos[0].DirectStreamUrl = safeLocation(final)
+		}
+		return
+	}
+	h.warmDirectLocation(src, loc, ua)
 }
 
 // sourceBitrate 用文件大小和总时长估算码率；优先用片源自己的时长（探测过才有）。

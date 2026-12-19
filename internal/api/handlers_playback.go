@@ -74,20 +74,6 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sources, err := h.db.MediaSourcesByItem(itemID)
-	if err != nil {
-		h.log.Error("load media sources", "item", itemID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if len(sources) == 0 {
-		writeError(w, http.StatusNotFound, "no media source")
-		return
-	}
-	for _, s := range sources {
-		h.refreshSourceFromSTRM(s)
-	}
-
 	// 客户端切换版本时会带 MediaSourceId，把指定版本放到第一位。
 	var req struct {
 		MediaSourceId string `json:"MediaSourceId"`
@@ -111,8 +97,8 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	cacheKey := user.ID + "|" + h.requestDeviceID(r) + "|" + itemID + "|" + wantSource + "|" +
 		h.streamBase(r) + "|" + strconv.FormatBool(h.mediaPathStrm(r)) + "|" + r.UserAgent() + "|" +
 		pref.Signature()
-	// 缓存命中放在探测之前：命中说明 30 秒内刚生成过完整响应，没必要
-	// 再为这次请求等一轮 ffprobe。
+	// 缓存命中放在查库、os.Stat 和探测之前：命中说明 30 秒内刚生成过完整响应，
+	// 没必要再读一次片源、刷新 STRM 或等一轮 ffprobe。
 	if cacheable {
 		if body, ok := h.playbackInfoCacheGet(cacheKey); ok {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -120,6 +106,20 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(body)
 			return
 		}
+	}
+
+	sources, err := h.db.MediaSourcesByItem(itemID)
+	if err != nil {
+		h.log.Error("load media sources", "item", itemID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if len(sources) == 0 {
+		writeError(w, http.StatusNotFound, "no media source")
+		return
+	}
+	for _, s := range sources {
+		h.refreshSourceFromSTRM(s)
 	}
 
 	// 首次播放时短暂等待 ffprobe，让客户端一次就拿到完整轨道信息。
