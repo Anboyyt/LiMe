@@ -1901,7 +1901,9 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   :root { --gutter: 16px; --card-w: 108px; }
   html { scroll-padding-top: 16px; }
 
-  /* 顶栏两行：品牌 + 操作 / 搜索；保留圆角玻璃卡片，但不悬浮。
+  /* 顶栏单行：品牌 + 搜索 + 操作，内容统一 38px 高做垂直居中。
+     上下留白取同一个 8px，胶囊在浏览器栏与正文之间的顶部区域里上下居中，
+     不再贴着下面的首屏大图。
      position 必须是 relative 而不是 static：static 下 z-index 失效，
      首页常驻磨砂层 .ambient-layer（fixed z-index:0）会盖到顶栏上面，
      把文字和图标洗淡；relative 保持文档流不变，同时让 z-index:40 生效。 */
@@ -1914,30 +1916,41 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "brand search actions";
     align-items: center;
+    align-content: center;
     gap: 10px;
-    height: auto;
-    margin: max(8px, env(safe-area-inset-top)) 10px 0;
-    padding: 8px 12px;
+    height: 56px;
+    margin: max(8px, env(safe-area-inset-top)) 10px 8px;
+    padding: 0 12px;
     border-radius: 20px;
     border-color: var(--glass-border-strong);
     background: var(--glass-bg-strong);
     box-shadow: var(--shadow-panel), var(--glass-highlight);
   }
-  .topbar .brand { grid-area: brand; font-size: 19px; font-weight: 600; gap: 0; min-width: 0; }
-  .topbar .brand .brand-mark { font-weight: 600; }
+  .topbar .brand {
+    grid-area: brand;
+    display: flex;
+    align-items: center;
+    height: 38px;
+    font-size: 19px;
+    font-weight: 600;
+    line-height: 1;
+    gap: 0;
+    min-width: 0;
+  }
+  .topbar .brand .brand-mark { font-weight: 600; line-height: 1; }
   .topbar .brand-sub { display: none; }
   .topbar .brand #brandVer { display: none; }
   .topbar nav,
   .topbar .spacer,
   .topbar #userName { display: none; }
-  .topbar-actions { grid-area: actions; gap: 2px; }
-  .topbar .icon-btn { width: 36px; height: 36px; color: var(--ink-2); }
+  .topbar-actions { grid-area: actions; gap: 2px; align-items: center; }
+  .topbar .icon-btn { width: 38px; height: 38px; color: var(--ink-2); }
   .topbar .search {
     grid-area: search;
     width: 100%;
-    height: auto;
+    height: 38px;
     min-height: 38px;
-    padding: 7px 11px;
+    padding: 0 12px;
     border: 1px solid var(--glass-border-strong);
     border-radius: var(--pill);
     background: color-mix(in srgb, var(--ink) 8%, transparent);
@@ -1949,7 +1962,7 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
     background: var(--panel);
   }
   .topbar .search input,
-  .topbar #search { font-size: 16px; }
+  .topbar #search { font-size: 16px; line-height: 1.2; }
   .topbar .search input::placeholder { font-size: 13px; color: var(--ink-2); opacity: .85; }
   .app.hero-top .topbar {
     background: rgba(10, 9, 7, .68);
