@@ -10,6 +10,7 @@ import (
 
 	"lime/internal/activity"
 	"lime/internal/store"
+	"lime/internal/upstream"
 )
 
 // VidHub 等客户端会缓存 /Shows/{id}/Episodes 响应，之后直接拿
@@ -26,6 +27,17 @@ func directURLFor(ctx context.Context, sourceID string) string {
 	return m[sourceID]
 }
 
+// 单次列表请求最多预热多少个未命中缓存的片源。剧集列表一次可能返回上千集，
+// 全部入队会让后台持续打 PanSave 并和真正起播抢资源；前几个预热，其余起播时按需解析。
+const maxListDirectWarm = 20
+
+// 预热队列每批最多处理多少个，避免大 batch 期间新来的详情页预热（urgent）等太久。
+const maxWarmBatch = 16
+
+// 后台预热单次的解析预算。比起播 auto 模式的 500ms 宽一些：
+// 预热在后台跑，超时太紧反而容易留下负缓存，起播加入 inflight 时也会跟着失败。
+const warmResolveBudget = 1500 * time.Millisecond
+
 // 预热批次按 (解析地址, UA) 合并。正在跑时新请求只入队，不再丢弃。
 type warmItem struct {
 	src *store.MediaSource
@@ -33,6 +45,9 @@ type warmItem struct {
 	// loc 非空时用已按请求计算好的解析地址（详情页兼容地址改写），
 	// 否则直接用 src.URL。
 	loc string
+	// urgent 标记详情页单条预热：优先处理并使用 Critical 优先级，
+	// 避免排在列表批量预热后面、或在背景槽位占满时被起播请求卡住。
+	urgent bool
 }
 
 func (it warmItem) raw() string {
@@ -45,8 +60,9 @@ func (it warmItem) raw() string {
 var warmState = struct {
 	sync.Mutex
 	pending map[string]warmItem
+	urgent  map[string]warmItem
 	running bool
-}{pending: make(map[string]warmItem)}
+}{pending: make(map[string]warmItem), urgent: make(map[string]warmItem)}
 
 // resolveDirectURLs 只把缓存命中的直链带进列表响应，未命中的片源
 // 丢给后台预热。以前这里同步等 600ms，剧集页会固定被拖慢。
@@ -72,7 +88,7 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 	}
 
 	out := make(map[string]string, len(items))
-	missing := make([]*store.MediaSource, 0, len(items))
+	missing := make([]*store.MediaSource, 0, maxListDirectWarm)
 	for _, it := range items {
 		srcs := sourcesByItem[it.ID]
 		if len(srcs) == 0 {
@@ -84,7 +100,9 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 			out[src.ID] = u
 			continue
 		}
-		missing = append(missing, src)
+		if len(missing) < maxListDirectWarm {
+			missing = append(missing, src)
+		}
 	}
 	if len(missing) > 0 {
 		h.warmDirectURLs(missing, ua)
@@ -99,6 +117,9 @@ func (h *Handler) warmDirectURLs(srcs []*store.MediaSource, ua string) {
 	if len(srcs) == 0 {
 		return
 	}
+	if len(srcs) > maxListDirectWarm {
+		srcs = srcs[:maxListDirectWarm]
+	}
 	items := make([]warmItem, 0, len(srcs))
 	for _, src := range srcs {
 		items = append(items, warmItem{src: src, ua: ua})
@@ -112,7 +133,7 @@ func (h *Handler) warmDirectLocation(src *store.MediaSource, loc, ua string) {
 	if src == nil || strings.TrimSpace(loc) == "" {
 		return
 	}
-	h.enqueueDirectWarm([]warmItem{{src: src, ua: ua, loc: loc}})
+	h.enqueueDirectWarm([]warmItem{{src: src, ua: ua, loc: loc, urgent: true}})
 }
 
 func (h *Handler) enqueueDirectWarm(items []warmItem) {
@@ -121,8 +142,20 @@ func (h *Handler) enqueueDirectWarm(items []warmItem) {
 	}
 	start := false
 	warmState.Lock()
+	if warmState.pending == nil {
+		warmState.pending = make(map[string]warmItem)
+	}
+	if warmState.urgent == nil {
+		warmState.urgent = make(map[string]warmItem)
+	}
 	for _, it := range items {
-		warmState.pending[it.raw()+"\x00"+it.ua] = it
+		key := it.raw() + "\x00" + it.ua
+		if it.urgent {
+			warmState.urgent[key] = it
+			delete(warmState.pending, key)
+		} else if _, exists := warmState.urgent[key]; !exists {
+			warmState.pending[key] = it
+		}
 	}
 	if !warmState.running {
 		warmState.running = true
@@ -137,15 +170,29 @@ func (h *Handler) enqueueDirectWarm(items []warmItem) {
 func (h *Handler) runDirectURLWarm() {
 	for {
 		warmState.Lock()
-		batch := make([]warmItem, 0, len(warmState.pending))
-		for key, it := range warmState.pending {
-			batch = append(batch, it)
-			delete(warmState.pending, key)
+		batch := make([]warmItem, 0, maxWarmBatch)
+		// 详情页预热优先，避免被列表批量预热的大 batch 卡住。
+		if len(warmState.urgent) > 0 {
+			for key, it := range warmState.urgent {
+				batch = append(batch, it)
+				delete(warmState.urgent, key)
+				if len(batch) >= maxWarmBatch {
+					break
+				}
+			}
+		} else {
+			for key, it := range warmState.pending {
+				batch = append(batch, it)
+				delete(warmState.pending, key)
+				if len(batch) >= maxWarmBatch {
+					break
+				}
+			}
 		}
 		warmState.Unlock()
 		if len(batch) == 0 {
 			warmState.Lock()
-			if len(warmState.pending) == 0 {
+			if len(warmState.pending) == 0 && len(warmState.urgent) == 0 {
 				warmState.running = false
 				warmState.Unlock()
 				return
@@ -179,7 +226,11 @@ func (h *Handler) processDirectURLWarm(batch []warmItem) {
 		go func(it warmItem) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if _, err := h.resolveBounded(ctx, it.raw(), it.ua, autoResolveTimeout); err != nil {
+			priority := upstream.Background
+			if it.urgent {
+				priority = upstream.Critical
+			}
+			if _, err := h.resolveBoundedPriority(ctx, it.raw(), it.ua, warmResolveBudget, priority); err != nil {
 				failed.Add(1)
 			}
 		}(it)

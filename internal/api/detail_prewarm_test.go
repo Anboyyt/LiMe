@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 	"lime/internal/config"
 	"lime/internal/dto"
 	"lime/internal/store"
+	"lime/internal/upstream"
 )
 
 func waitResolvedLink(t *testing.T, raw, ua, want string) {
@@ -33,12 +36,12 @@ func waitResolvedLink(t *testing.T, raw, ua, want string) {
 func TestDetailPrewarmMovie(t *testing.T) {
 	var hits atomic.Int32
 	const cdn = "https://cdn.example/movie.mp4"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Location", cdn)
 		w.WriteHeader(http.StatusFound)
 	}))
-	defer upstream.Close()
+	defer srv.Close()
 
 	f := newUserFixtureWithConfig(t, func(c *config.Config) {
 		c.ResolveRedirect = true
@@ -57,13 +60,13 @@ func TestDetailPrewarmMovie(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
-		ID: "src1", ItemID: "m1", URL: upstream.URL + "/strm/115/drive?pickcode=m1", Container: "mkv",
+		ID: "src1", ItemID: "m1", URL: srv.URL + "/strm/115/drive?pickcode=m1", Container: "mkv",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	ua := "SenPlayer/1.0"
-	raw := upstream.URL + "/strm/115/drive?pickcode=m1"
+	raw := srv.URL + "/strm/115/drive?pickcode=m1"
 	rr := f.doUA(http.MethodGet, "/Items/m1", nil, ua, f.adminTok)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("detail status = %d: %s", rr.Code, rr.Body.String())
@@ -106,12 +109,12 @@ func TestDetailPrewarmMovie(t *testing.T) {
 func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 	var hits atomic.Int32
 	const cdn = "https://cdn.example/episode.mp4"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Location", cdn)
 		w.WriteHeader(http.StatusFound)
 	}))
-	defer upstream.Close()
+	defer srv.Close()
 
 	f := newUserFixtureWithConfig(t, func(c *config.Config) {
 		c.ResolveRedirect = true
@@ -132,7 +135,7 @@ func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 	const episodes = 30
 	for i := 1; i <= episodes; i++ {
 		epID := "ep" + strconv.Itoa(i)
-		raw := upstream.URL + "/strm/115/drive?pickcode=" + epID
+		raw := srv.URL + "/strm/115/drive?pickcode=" + epID
 		mustUpsert(&store.Item{
 			ID: epID, LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
 			Name: epID, SortName: epID, SeriesID: "s1", SeasonID: "se1",
@@ -150,7 +153,7 @@ func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("detail status = %d: %s", rr.Code, rr.Body.String())
 	}
-	waitResolvedLink(t, upstream.URL+"/strm/115/drive?pickcode=ep5", ua, cdn)
+	waitResolvedLink(t, srv.URL+"/strm/115/drive?pickcode=ep5", ua, cdn)
 	time.Sleep(150 * time.Millisecond)
 	if n := hits.Load(); n != 1 {
 		t.Fatalf("upstream hits = %d, want only 1 (current episode)", n)
@@ -159,7 +162,7 @@ func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 		if i == 5 {
 			continue
 		}
-		if _, ok := lookupResolvedLink(upstream.URL+"/strm/115/drive?pickcode=ep"+strconv.Itoa(i), ua); ok {
+		if _, ok := lookupResolvedLink(srv.URL+"/strm/115/drive?pickcode=ep"+strconv.Itoa(i), ua); ok {
 			t.Fatalf("episode %d should not be prewarmed", i)
 		}
 	}
@@ -199,5 +202,121 @@ func TestPlaybackInfoCacheHitBeforeSourceQuery(t *testing.T) {
 	}
 	if rr.Body.String() != first {
 		t.Fatalf("cached response changed:\nfirst=%s\nsecond=%s", first, rr.Body.String())
+	}
+}
+
+func waitWarmIdle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		warmState.Lock()
+		idle := !warmState.running && len(warmState.pending) == 0 && len(warmState.urgent) == 0
+		warmState.Unlock()
+		if idle {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("warm queue did not become idle")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 剧集列表一次返回很多集时，单次请求最多预热 maxListDirectWarm 个片源，
+// 不会把上千集全部排进后台解析。
+func TestListPrewarmCap(t *testing.T) {
+	waitWarmIdle(t)
+	defer waitWarmIdle(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Location", "https://cdn.example"+r.URL.Path)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.ResolveRedirect = true
+		c.ResolveRedirectAuto = true
+		c.PlaybackDirectURL = true
+		c.PlaybackDirectURLAuto = true
+	})
+	lib, err := f.env.db.UpsertLibrary("长剧", "/strm/长剧", "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(&store.Item{ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries, Name: "长剧", SortName: "长剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(&store.Item{ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason, Name: "第 1 季", SeriesID: "s1", IndexNumber: 1}); err != nil {
+		t.Fatal(err)
+	}
+	const total = 35
+	for i := 1; i <= total; i++ {
+		epID := "ep" + strconv.Itoa(i)
+		if err := f.env.db.UpsertItem(&store.Item{
+			ID: epID, LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
+			Name: epID, SortName: epID, SeriesID: "s1", SeasonID: "se1",
+			IndexNumber: i, ParentIndexNumber: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+			ID: "src-" + epID, ItemID: epID,
+			URL: srv.URL + "/strm/115/drive?pickcode=" + epID, Container: "mkv",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rr := f.doUA(http.MethodGet, "/Shows/s1/Episodes", nil, "SenPlayer/1.0", f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("episodes status = %d: %s", rr.Code, rr.Body.String())
+	}
+	waitWarmIdle(t)
+	if n := hits.Load(); int(n) != maxListDirectWarm {
+		t.Fatalf("warm hits = %d, want %d (capped)", n, maxListDirectWarm)
+	}
+}
+
+// 起播（Critical）不应被后台预热失败留下的负缓存挡住；后台仍遵守负缓存。
+func TestCriticalResolveBypassesNegativeCache(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Location", "https://cdn.example/ok")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	raw := srv.URL + "/strm/115/drive?pickcode=neg"
+	ua := "SenPlayer/1.0"
+	key := raw + "\x00" + ua
+	resolvedLinks.Lock()
+	resolvedLinks.m[key] = resolvedLinkEntry{err: errors.New("warm timeout"), expires: time.Now().Add(30 * time.Second)}
+	resolvedLinks.Unlock()
+	t.Cleanup(func() {
+		resolvedLinks.Lock()
+		delete(resolvedLinks.m, key)
+		resolvedLinks.Unlock()
+	})
+
+	if _, err := cachedResolveRedirect(context.Background(), raw, ua, nil, upstream.Background); err == nil {
+		t.Fatal("background should still see the negative cache")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("background hits = %d, want 0", hits.Load())
+	}
+
+	got, err := cachedResolveRedirect(context.Background(), raw, ua, nil, upstream.Critical)
+	if err != nil {
+		t.Fatalf("critical resolve err = %v", err)
+	}
+	if got != "https://cdn.example/ok" {
+		t.Fatalf("critical resolve = %q, want CDN", got)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("critical hits = %d, want 1", hits.Load())
 	}
 }

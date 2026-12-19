@@ -492,8 +492,13 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *
 
 	resolvedLinks.Lock()
 	if e, ok := resolvedLinks.m[key]; ok && now.Before(e.expires) {
-		resolvedLinks.Unlock()
-		return e.url, e.err
+		if e.err == nil || priority != upstream.Critical {
+			resolvedLinks.Unlock()
+			return e.url, e.err
+		}
+		// 播放起播（Critical）不复用后台预热/上次失败留下的负缓存：
+		// 预热超时后 5 秒内用户点播放，不能因此直接回退多一跳 302。
+		delete(resolvedLinks.m, key)
 	}
 	// 顺带清理过期项，避免 map 随片源无限增长。
 	for k, e := range resolvedLinks.m {
