@@ -260,7 +260,7 @@ func (h *Handler) rewriteTarget(r *http.Request) string {
 		return public
 	}
 
-	if ip := clientAddrIP(r); ip != nil && !isPrivateIP(ip) {
+	if ip := accessClientIP(r); ip != nil && !isPrivateIP(ip) {
 		return public
 	}
 	if !isPrivateHost(r.Host) {

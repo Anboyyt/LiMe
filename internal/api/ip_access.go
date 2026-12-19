@@ -291,12 +291,64 @@ func remoteAddrIP(r *http.Request) net.IP {
 	return net.ParseIP(strings.Trim(host, "[]"))
 }
 
+// trustedProxyNets 非 nil 时只信任这些代理地址发来的转发头；
+// 未配置（nil）时沿用旧行为：连接来自私网就信任转发头。
+var trustedProxyNets atomic.Pointer[[]*net.IPNet]
+
+// SetTrustedProxies 解析 LIME_TRUSTED_PROXIES 的 IP/CIDR 列表并热更新。
+// 传空列表恢复默认的「私网即代理」判定。
+func SetTrustedProxies(raw []string) {
+	if len(raw) == 0 {
+		trustedProxyNets.Store(nil)
+		return
+	}
+	nets := make([]*net.IPNet, 0, len(raw))
+	for _, item := range raw {
+		v := strings.TrimSpace(item)
+		if v == "" {
+			continue
+		}
+		if strings.Contains(v, "/") {
+			if _, n, err := net.ParseCIDR(v); err == nil {
+				nets = append(nets, n)
+				continue
+			}
+			continue
+		}
+		if ip := net.ParseIP(v); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				ip = ip.To4()
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	trustedProxyNets.Store(&nets)
+}
+
+func isTrustedProxy(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if nets := trustedProxyNets.Load(); nets != nil {
+		for _, n := range *nets {
+			if n.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	return isPrivateIP(ip)
+}
+
 // accessClientIP 在 clientAddrIP 的基础上加了信任边界：
-// 只有连接来自内网（说明前面有 cloudflared / nginx 反代）才采信转发头，
-// 公网直连时一律用连接地址，防止伪造 CF-Connecting-IP 绕过地域限制。
+// 只有连接来自可信代理（默认是内网来源，可用 LIME_TRUSTED_PROXIES 收紧）
+// 才采信转发头；公网直连一律用连接地址，防止伪造 CF-Connecting-IP
+// 绕过地域限制、登录限速和无密码账号限制。
 func accessClientIP(r *http.Request) net.IP {
 	remote := remoteAddrIP(r)
-	if remote != nil && isPrivateIP(remote) {
+	if remote != nil && isTrustedProxy(remote) {
 		return clientAddrIP(r)
 	}
 	return remote

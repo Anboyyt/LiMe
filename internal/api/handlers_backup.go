@@ -38,6 +38,8 @@ func (h *Handler) backupKeep() int {
 }
 
 // webBackup 立即生成一份数据库备份（管理员）。
+// 如果有扫描/刮削等独占任务在跑，不阻塞 HTTP 请求，转为后台排队并返回 202；
+// 真正的备份结果会写进任务记录。
 func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
@@ -47,7 +49,25 @@ func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, dir, size, removed, err := h.doBackup()
+	if !nightly.TryLock("backup") {
+		if h.backupQueued.CompareAndSwap(false, true) {
+			go func() {
+				defer h.backupQueued.Store(false)
+				if _, _, _, _, err := h.doBackup(); err != nil {
+					h.log.Error("queued backup failed", "err", err)
+				}
+			}()
+			writeJSON(w, http.StatusAccepted, map[string]any{"Queued": true})
+		} else {
+			writeJSON(w, http.StatusAccepted, map[string]any{"Queued": true, "AlreadyQueued": true})
+		}
+		return
+	}
+	defer nightly.Unlock("backup")
+	h.backupMu.Lock()
+	defer h.backupMu.Unlock()
+
+	name, dir, size, removed, err := h.backupBody()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -63,13 +83,17 @@ func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 // doBackup 执行一次数据库备份。备份是重 IO 操作，同一时间只允许一个，
 // 面板「立即备份」和后台任务卡片的「立即执行」都走这里。
 func (h *Handler) doBackup() (name, dir string, size int64, removed int, err error) {
-	h.backupMu.Lock()
-	defer h.backupMu.Unlock()
 	if !nightly.Lock(context.Background(), "backup") {
 		return "", "", 0, 0, fmt.Errorf("backup canceled")
 	}
 	defer nightly.Unlock("backup")
+	h.backupMu.Lock()
+	defer h.backupMu.Unlock()
+	return h.backupBody()
+}
 
+// backupBody 执行备份并清理旧备份；调用方必须持有 backupMu 和 nightly 独占门。
+func (h *Handler) backupBody() (name, dir string, size int64, removed int, err error) {
 	start := time.Now()
 	dir = h.backupDir()
 	if err = os.MkdirAll(dir, 0o755); err != nil {

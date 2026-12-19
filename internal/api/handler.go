@@ -173,7 +173,8 @@ type Handler struct {
 	probeCountsMu sync.RWMutex
 	probeCounts   [3]int // [0]=全部 [1]=收藏 [2]=收藏+在追
 
-	backupMu sync.Mutex
+	backupMu     sync.Mutex
+	backupQueued atomic.Bool
 
 	loginLimiter *loginLimiter
 }
@@ -276,6 +277,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.prober.SetConcurrency(h.backgroundConcurrencyValue(), h.playbackReserveValue())
 	h.reloadGeo()
 	h.loadAccessControl()
+	SetTrustedProxies(cfg.TrustedProxies)
 	h.log.Info("playback acceleration", "event", "startup.playback",
 		"resolve", h.resolveModeLabel(),
 		"direct_stream_url", h.directModeLabel(),

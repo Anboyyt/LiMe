@@ -207,80 +207,96 @@ func (h *Handler) serveScaledImage(w http.ResponseWriter, r *http.Request, full 
 
 	// 列表首屏会并发请求同一张图（不同列表、返回重进）；同一缓存键只解码一次。
 	// 再用信号量把解码并发压到 4，避免冷缓存时几十张大图同时解码把 NAS CPU 打满。
-	call := &scaleCall{done: make(chan struct{})}
-	if prev, loaded := scaleCalls.LoadOrStore(cachePath, call); loaded {
-		<-prev.(*scaleCall).done
+	// follower 等前一个请求结束后要重新竞争 leader，不能绕过信号量直接解码。
+	for attempt := 0; attempt < 3; attempt++ {
 		if serveScaledCache(w, r, cachePath) {
 			return
 		}
-		// 前一个请求解码失败：自己再试一次，不让客户端直接拿到错误。
-	} else {
+		call := &scaleCall{done: make(chan struct{})}
+		if prev, loaded := scaleCalls.LoadOrStore(cachePath, call); loaded {
+			select {
+			case <-prev.(*scaleCall).done:
+			case <-r.Context().Done():
+				return
+			}
+			continue
+		}
+		select {
+		case scaleSlots <- struct{}{}:
+		case <-r.Context().Done():
+			scaleCalls.Delete(cachePath)
+			close(call.done)
+			return
+		}
+		if serveScaledCache(w, r, cachePath) {
+			<-scaleSlots
+			scaleCalls.Delete(cachePath)
+			close(call.done)
+			return
+		}
 		defer func() {
 			scaleCalls.Delete(cachePath)
 			close(call.done)
+			<-scaleSlots
 		}()
-		select {
-		case scaleSlots <- struct{}{}:
-			defer func() { <-scaleSlots }()
-		case <-r.Context().Done():
+
+		f, err := os.Open(full)
+		if err != nil {
+			http.NotFound(w, r)
 			return
 		}
-	}
+		img, _, err := image.Decode(f)
+		_ = f.Close()
+		if err != nil {
+			// 解码不了就退回原图，不影响客户端。
+			http.ServeFile(w, r, full)
+			return
+		}
 
-	f, err := os.Open(full)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	img, _, err := image.Decode(f)
-	_ = f.Close()
-	if err != nil {
-		// 解码不了就退回原图，不影响客户端。
-		http.ServeFile(w, r, full)
-		return
-	}
+		b := img.Bounds()
+		srcW, srcH := b.Dx(), b.Dy()
+		if srcW <= 0 || srcH <= 0 {
+			http.ServeFile(w, r, full)
+			return
+		}
+		scale := math.Min(float64(maxW)/float64(srcW), float64(maxH)/float64(srcH))
+		if scale >= 1 {
+			http.ServeFile(w, r, full)
+			return
+		}
+		dstW := int(float64(srcW) * scale)
+		dstH := int(float64(srcH) * scale)
+		if dstW < 1 {
+			dstW = 1
+		}
+		if dstH < 1 {
+			dstH = 1
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
 
-	b := img.Bounds()
-	srcW, srcH := b.Dx(), b.Dy()
-	if srcW <= 0 || srcH <= 0 {
-		http.ServeFile(w, r, full)
-		return
-	}
-	scale := math.Min(float64(maxW)/float64(srcW), float64(maxH)/float64(srcH))
-	if scale >= 1 {
-		http.ServeFile(w, r, full)
-		return
-	}
-	dstW := int(float64(srcW) * scale)
-	dstH := int(float64(srcH) * scale)
-	if dstW < 1 {
-		dstW = 1
-	}
-	if dstH < 1 {
-		dstH = 1
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
-
-	tmp, err := os.CreateTemp(cacheDir, "img-*.jpg")
-	if err != nil {
-		http.ServeFile(w, r, full)
-		return
-	}
-	tmpName := tmp.Name()
-	if err := jpeg.Encode(tmp, dst, &jpeg.Options{Quality: 85}); err != nil {
+		tmp, err := os.CreateTemp(cacheDir, "img-*.jpg")
+		if err != nil {
+			http.ServeFile(w, r, full)
+			return
+		}
+		tmpName := tmp.Name()
+		if err := jpeg.Encode(tmp, dst, &jpeg.Options{Quality: 85}); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			http.ServeFile(w, r, full)
+			return
+		}
 		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		http.ServeFile(w, r, full)
-		return
-	}
-	_ = tmp.Close()
-	if err := os.Rename(tmpName, cachePath); err != nil {
-		_ = os.Remove(tmpName)
-		http.ServeFile(w, r, full)
-		return
-	}
+		if err := os.Rename(tmpName, cachePath); err != nil {
+			_ = os.Remove(tmpName)
+			http.ServeFile(w, r, full)
+			return
+		}
 
-	w.Header().Set("Content-Type", "image/jpeg")
-	http.ServeFile(w, r, cachePath)
+		w.Header().Set("Content-Type", "image/jpeg")
+		http.ServeFile(w, r, cachePath)
+		return
+	}
+	http.ServeFile(w, r, full)
 }

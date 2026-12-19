@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -19,8 +20,8 @@ var migrationsFS embed.FS
 type DB struct {
 	*sql.DB
 	// searchReady 为 true 时，长度 >= 3 的搜索词走 FTS5 trigram 索引；
-	// 建索引失败时保持 false，查询退回 LIKE。
-	searchReady bool
+	// 建索引失败时保持 false，查询退回 LIKE。启动时后台重建会并发读写，用原子量。
+	searchReady atomic.Bool
 }
 
 // OpenOptions 控制 SQLite 的连接数与页缓存。CacheMB 是每个连接的页缓存，

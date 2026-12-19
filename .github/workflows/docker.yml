@@ -37,7 +37,7 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        run: go test ./internal/... -count=1 -timeout 10m
+        run: go test ./... -count=1 -timeout 10m
 
   build:
     needs: test

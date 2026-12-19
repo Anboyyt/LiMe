@@ -4274,6 +4274,10 @@
       }
       case 'backup-now': {
         const r = await api('/web/api/backup', { method: 'POST' });
+        if (r && r.Queued) {
+          toast(r.AlreadyQueued ? '已有备份在排队等待执行' : '有后台任务正在运行，备份已排队等待执行');
+          break;
+        }
         toast(`备份完成：${r.File}（${r.MB} MB）→ ${r.Dir || ''}`);
         break;
       }

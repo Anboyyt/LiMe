@@ -31,7 +31,9 @@ const maxUploadImage = 64 << 20
 // 目标既可能是媒体条目，也可能是媒体库（生成器给库换封面时用库 ID）。
 // Emby 约定成功返回 204，响应体为空。
 func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.requireUser(w, r)
+	// 图片写回会改所有用户共享的元数据，且 APNG 转换会调用 ffmpeg；
+	// 和人物头像写回保持一致，只允许管理员/管理员 API Key 调用。
+	user, ok := h.requireAdmin(w, r)
 	if !ok {
 		return
 	}
@@ -156,7 +158,7 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 // deleteItemImage 处理 DELETE /Items/{id}/Images/{type}[/{index}]。
 // 生成器替换封面前可能先删旧图；删完 GET 会回落到自动生成的库封面。
 func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.requireUser(w, r)
+	user, ok := h.requireAdmin(w, r)
 	if !ok {
 		return
 	}
@@ -342,9 +344,18 @@ func isAnimatedPNG(b []byte) bool {
 	return bytes.Contains(b[:n], []byte("acTL"))
 }
 
+// apngConvertSlots 限制 APNG→GIF 同时只跑一个 ffmpeg，避免并发上传把 CPU 占满。
+var apngConvertSlots = make(chan struct{}, 1)
+
 // apngToGIF 用容器里的 ffmpeg 把 APNG 转成 GIF。
 // 12fps / 128 色 / bayer 抖动：实测 28MB APNG -> 1.9MB GIF，10 秒左右。
 func apngToGIF(body []byte) ([]byte, error) {
+	select {
+	case apngConvertSlots <- struct{}{}:
+		defer func() { <-apngConvertSlots }()
+	case <-time.After(30 * time.Second):
+		return nil, errors.New("apng conversion busy")
+	}
 	dir, err := os.MkdirTemp("", "apng-*")
 	if err != nil {
 		return nil, err

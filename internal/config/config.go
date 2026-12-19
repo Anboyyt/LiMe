@@ -192,6 +192,10 @@ type Config struct {
 	// ---- 访问控制 ----
 	// GeoIPDir 存放 ip2region 的 v4/v6 xdb 文件，空表示 data/geoip。
 	GeoIPDir string
+	// TrustedProxies 是可信反向代理的 IP/CIDR 列表（逗号分隔）。留空时
+	// 沿用旧行为：连接来自私网就信任转发头；公网直连一律不信任。
+	// 走 frp/nginx 等本地转发时建议显式列出代理地址，避免外部伪造转发头。
+	TrustedProxies []string
 
 	// ---- Telegram 播放通知 ----
 	// Token/ChatID 也可在面板里配置（数据库优先于环境变量）。
@@ -292,6 +296,7 @@ func Load() Config {
 		TMDBImageBase:              getenv("LIME_TMDB_IMAGE_BASE", "https://image.tmdb.org/t/p"),
 		TMDBProxy:                  strings.TrimSpace(os.Getenv("LIME_TMDB_PROXY")),
 		GeoIPDir:                   strings.TrimSpace(os.Getenv("LIME_GEOIP_DIR")),
+		TrustedProxies:             splitClients(os.Getenv("LIME_TRUSTED_PROXIES")),
 		TelegramToken:              strings.TrimSpace(os.Getenv("LIME_TG_BOT_TOKEN")),
 		TelegramChatID:             strings.TrimSpace(os.Getenv("LIME_TG_CHAT_ID")),
 		TelegramProxy:              strings.TrimSpace(os.Getenv("LIME_TG_PROXY")),

@@ -447,7 +447,14 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.saveScanStatus()
 		return 0, ctx.Err()
 	}
-	defer nightly.Unlock("scan")
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			nightly.Unlock("scan")
+		}
+	}
+	defer unlock()
 	s.saveScanStatus()
 	runStart := time.Now()
 
@@ -525,6 +532,9 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.setScanPhase("optimize")
 		_ = s.db.Optimize()
 		s.clearScanPhase()
+		// 图片引用核对可能扫大量文件和全表引用，放到释放独占门之后，
+		// 不阻塞其他后台任务；回调仍在返回前同步执行。
+		unlock()
 		s.notifyScanDone()
 	}
 	return total, ctx.Err()
@@ -563,7 +573,14 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		s.saveScanStatus()
 		return 0, ctx.Err()
 	}
-	defer nightly.Unlock("scan")
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			nightly.Unlock("scan")
+		}
+	}
+	defer unlock()
 	s.saveScanStatus()
 	// 单库扫描不经过 resetProgress 之外的重置路径，先清空失败统计，
 	// 避免 GetLibrary 失败时把上一轮的数字记到这次任务里。
@@ -626,6 +643,7 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	s.setScanPhase("optimize")
 	_ = s.db.Optimize()
 	s.clearScanPhase()
+	unlock()
 	s.notifyScanDone()
 	s.log.Info("library scanned", "event", "scan.library_done", "library", lib.Name, "strm", n, "fast", fast)
 	return n, nil

@@ -729,12 +729,16 @@ LIMIT ?`
 	return out, rows.Err()
 }
 
+// probeRetryableSQL 是后台探测/预热可选的片源条件：从未探测过的，以及
+// 失败超过 24 小时可以再试一次的（失败时间记在 updated_at）。
+const probeRetryableSQL = `((ms.probe_status = 'none' OR (ms.probe_status = 'failed' AND ms.updated_at < strftime('%s','now') - 86400)) AND ms.url <> '')`
+
 func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 
-	where := `ms.probe_status = 'none' AND ms.url <> ''`
+	where := probeRetryableSQL
 	args := make([]any, 0, 2)
 	switch strings.ToLower(mode) {
 	case "all":
@@ -868,7 +872,7 @@ func (d *DB) probeScopeUnion(mode string) (string, []any) {
 	if err == nil {
 		if len(items) > 0 {
 			parts = append(parts, `SELECT ms.id FROM media_sources ms
-WHERE ms.probe_status = 'none' AND ms.url <> ''
+WHERE `+probeRetryableSQL+`
   AND ms.item_id IN (`+placeholders(len(items))+`)`)
 			for _, id := range items {
 				args = append(args, id)
@@ -877,7 +881,7 @@ WHERE ms.probe_status = 'none' AND ms.url <> ''
 		if len(series) > 0 {
 			parts = append(parts, `SELECT ms.id FROM media_sources ms
 JOIN items e ON e.id = ms.item_id
-WHERE ms.probe_status = 'none' AND ms.url <> ''
+WHERE `+probeRetryableSQL+`
   AND e.type = 'Episode' AND e.series_id IN (`+placeholders(len(series))+`)`)
 			for _, id := range series {
 				args = append(args, id)
@@ -890,7 +894,7 @@ WHERE ms.probe_status = 'none' AND ms.url <> ''
 		if aerr == nil && len(active) > 0 {
 			parts = append(parts, `SELECT ms.id FROM media_sources ms
 JOIN items e ON e.id = ms.item_id
-WHERE ms.probe_status = 'none' AND ms.url <> ''
+WHERE `+probeRetryableSQL+`
   AND e.type = 'Episode' AND e.series_id IN (`+placeholders(len(active))+`)`)
 			for _, id := range active {
 				args = append(args, id)

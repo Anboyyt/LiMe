@@ -355,3 +355,32 @@ func TestPlaybackProbeWaitCapped(t *testing.T) {
 		t.Fatalf("probe wait = %v, want 0 (disabled)", got)
 	}
 }
+
+// 原始地址直接 2xx（没有跳转）时也缓存结果，避免每次起播都再探测 CDN。
+func TestCachedResolveCachesDirectNonRedirect(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	raw := srv.URL + "/strm/direct.mp4"
+	ua := "SenPlayer/1.0"
+	key := raw + "\x00" + ua
+	t.Cleanup(func() {
+		resolvedLinks.Lock()
+		delete(resolvedLinks.m, key)
+		resolvedLinks.Unlock()
+	})
+
+	for i := 0; i < 2; i++ {
+		got, err := cachedResolveRedirect(context.Background(), raw, ua, nil, upstream.Critical)
+		if err != nil || got != "" {
+			t.Fatalf("call %d: got=%q err=%v, want empty/nil", i, got, err)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("server hits = %d, want 1 (second call should hit cache)", hits.Load())
+	}
+}

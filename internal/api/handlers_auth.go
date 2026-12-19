@@ -15,8 +15,9 @@ import (
 )
 
 // loginLimitKeys 返回 IP 和 IP+用户名 两个限速键。
+// 用 accessClientIP 走信任边界，公网直连伪造转发头不能绕过限速。
 func loginLimitKeys(r *http.Request, username string) (ipKey, userKey string) {
-	ipKey = "ip:" + clientAddrIP(r).String()
+	ipKey = "ip:" + ipString(accessClientIP(r))
 	userKey = ipKey + "|u:" + strings.ToLower(username)
 	return ipKey, userKey
 }
@@ -184,16 +185,8 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// clientIP 返回用于日志的客户端地址，和访问控制共用同一套信任边界，
+// 避免公网直连伪造 X-Forwarded-For 污染日志。
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return host
+	return ipString(accessClientIP(r))
 }

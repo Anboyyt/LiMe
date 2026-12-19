@@ -1344,14 +1344,15 @@ func (d *DB) searchTitleCond(term string) (string, []any) {
 	// 3 个字符以上走 FTS5 trigram；两字走 bigram；单字走 unigram。
 	// 索引不可用（重建失败）时才退回全表 LIKE。
 	n := utf8.RuneCountInString(term)
+	ready := d.searchReady.Load()
 	switch {
-	case d.searchReady && n >= 3:
+	case ready && n >= 3:
 		return "items.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)",
 			[]any{ftsPhrase(term)}
-	case d.searchReady && n == 2:
+	case ready && n == 2:
 		return "items.rowid IN (SELECT rowid FROM items_bigram WHERE items_bigram MATCH ?)",
 			[]any{ftsPhrase(term)}
-	case d.searchReady && n == 1:
+	case ready && n == 1:
 		return "items.rowid IN (SELECT rowid FROM items_unigram WHERE items_unigram MATCH ?)",
 			[]any{ftsPhrase(term)}
 	default:

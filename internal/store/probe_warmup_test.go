@@ -179,3 +179,40 @@ func TestSourcesForSeriesWarm(t *testing.T) {
 		t.Fatalf("after done = %v, %v", srcs, err)
 	}
 }
+
+// 探测失败的片源 24 小时后允许重试；刚失败的不重复排队。
+func TestSourcesForProbeWarmupRetriesFailedAfterCooldown(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+
+	now := time.Now()
+	for _, s := range []*MediaSource{
+		{ID: "src-fail-old", ItemID: "m1", URL: "http://example/old", ProbeStatus: "failed"},
+		{ID: "src-fail-new", ItemID: "e1", URL: "http://example/new", ProbeStatus: "failed"},
+	} {
+		if err := db.UpsertMediaSource(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE media_sources SET updated_at = ? WHERE id = 'src-fail-old'`, now.Add(-25*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media_sources SET updated_at = ? WHERE id = 'src-fail-new'`, now.Add(-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	srcs, err := db.SourcesForProbeWarmup(0, 10, "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, s := range srcs {
+		got[s.ID] = true
+	}
+	if !got["src-fail-old"] {
+		t.Fatalf("old failed source should be retried: %v", got)
+	}
+	if got["src-fail-new"] {
+		t.Fatalf("recent failed source should be skipped: %v", got)
+	}
+}

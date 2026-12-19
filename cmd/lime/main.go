@@ -205,11 +205,15 @@ func main() {
 			purgeOld()
 		}
 	}()
-	if rebuilt, err := db.EnsureSearchIndex(); err != nil {
-		logger.Warn("search index unavailable, fallback to LIKE", "err", err)
-	} else if rebuilt {
-		logger.Info("search index built")
-	}
+	// 搜索索引首次/版本变化重建要扫全库，放后台执行；重建完成前搜索自动退回 LIKE，
+	// 不再挡住 HTTP 启动。
+	go func() {
+		if rebuilt, err := db.EnsureSearchIndex(); err != nil {
+			logger.Warn("search index unavailable, fallback to LIKE", "err", err)
+		} else if rebuilt {
+			logger.Info("search index built")
+		}
+	}()
 	if err := db.EnsureItemPersonsIndex(); err != nil {
 		logger.Warn("item persons index unavailable", "err", err)
 	}
@@ -529,8 +533,19 @@ type dailyTask struct {
 	defaultAt  string
 	settingKey string
 	offAllowed bool
-	run        func()
+	run        func() error
 }
+
+type dailyResult struct {
+	taskKey     string
+	scheduleKey string
+	err         error
+}
+
+const (
+	dailyRetryDelay = 10 * time.Minute
+	dailyRetryMax   = 3
+)
 
 // dailySettingAt 返回任务当前生效的时间；off 或非法返回空串。
 func dailySettingAt(db *store.DB, settingKey, def string, offAllowed bool) string {
@@ -567,7 +582,8 @@ func nextDailyDue(now time.Time, at, lastKey string) (due bool, key string, next
 
 // runDailyScheduler 统一调度每日扫描、刮削、封面和备份。
 // 用 timer 等到精确的下次时间，不靠每分钟字符串比较；任务在 goroutine 里执行，
-// 不会阻塞调度循环；最后一次执行时间写入 settings，重启后可以补跑/防重。
+// 不会阻塞调度循环；任务成功后才写入 daily_last_*，失败（含撞上其他运行中任务）
+// 按间隔补跑，最多尝试 dailyRetryMax 次；重启后仍可补跑/防重。
 func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, coverGen *api.Handler, baseLogger *slog.Logger) {
 	scanLog := baseLogger.With("component", "scan")
 	scrapeLog := baseLogger.With("component", "scrape")
@@ -577,45 +593,82 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 	tasks := []dailyTask{
 		{
 			key: "scan", defaultAt: cfg.ScanDailyAt, settingKey: "scan_daily_at",
-			run: func() {
-				err := runDailyScanOnce(cfg, db, scanner, scraper, scanLog)
-				if err != nil && strings.Contains(err.Error(), "scan already running") {
-					go retryDailyScan(cfg, db, scanner, scraper, scanLog, 3)
-				}
+			run: func() error {
+				return runDailyScanOnce(cfg, db, scanner, scraper, scanLog)
 			},
 		},
 		{
 			key: "scrape", defaultAt: cfg.ScrapeDailyAt, settingKey: "scrape_daily_at",
-			run: func() {
+			run: func() error {
 				if !scraper.Enabled() {
 					scrapeLog.Warn("daily scrape skipped: TMDB key not configured")
-					return
+					return nil
 				}
 				n, err := scraper.Run()
 				if err != nil {
-					scrapeLog.Warn("daily scrape failed", "err", err)
-					return
+					return fmt.Errorf("daily scrape failed: %w", err)
 				}
 				scrapeLog.Info("daily scrape done", "items", n)
 				if scraper.StartArtworkBackfill() {
 					scrapeLog.Info("daily artwork backfill started")
 				}
+				return nil
 			},
 		},
 		{
 			key: "covers", defaultAt: api.DefaultCoverDailyAt, settingKey: "cover_daily_at", offAllowed: true,
-			run: func() { coverGen.RunPreGenerateCovers("每日") },
+			run: func() error { coverGen.RunPreGenerateCovers("每日"); return nil },
 		},
 		{
 			key: "backup", defaultAt: cfg.BackupDailyAt, settingKey: "backup_daily_at", offAllowed: true,
-			run: func() {
+			run: func() error {
 				dir, keep := backupTarget(cfg, db)
-				runBackupOnce(dir, db, keep, backupLog)
+				return runBackupOnce(dir, db, keep, backupLog)
 			},
 		},
 	}
 
+	results := make(chan dailyResult, len(tasks))
+	running := make(map[string]bool, len(tasks))
+	attempts := make(map[string]int, len(tasks))
+	retryAt := make(map[string]time.Time, len(tasks))
+
 	for {
+		// 先收取已经结束的任务结果。成功才写 daily_last_*；失败留空以便重试。
+		for {
+			drained := false
+			select {
+			case res := <-results:
+				running[res.taskKey] = false
+				if res.err != nil {
+					attempts[res.taskKey]++
+					logger.Warn("daily task failed", "task", res.taskKey,
+						"attempt", attempts[res.taskKey], "err", res.err)
+					if attempts[res.taskKey] < dailyRetryMax {
+						retryAt[res.taskKey] = time.Now().Add(dailyRetryDelay)
+					} else {
+						// 今天不再重试，记成已处理，等下一个周期。
+						_ = db.SetSetting("daily_last_"+res.taskKey, res.scheduleKey)
+						logger.Warn("daily task giving up for today", "task", res.taskKey,
+							"attempts", attempts[res.taskKey])
+						attempts[res.taskKey] = 0
+						delete(retryAt, res.taskKey)
+					}
+				} else {
+					if err := db.SetSetting("daily_last_"+res.taskKey, res.scheduleKey); err != nil {
+						logger.Warn("record daily last run failed", "task", res.taskKey, "err", err)
+					}
+					attempts[res.taskKey] = 0
+					delete(retryAt, res.taskKey)
+				}
+			default:
+				drained = true
+			}
+			if drained {
+				break
+			}
+		}
+
 		now := time.Now()
 		wake := now.Add(30 * time.Second) // 面板改时间后最迟 30 秒生效
 		for _, t := range tasks {
@@ -625,12 +678,34 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 			}
 			lastKey, _ := db.GetSetting("daily_last_" + t.key)
 			due, key, next := nextDailyDue(now, at, lastKey)
-			if due {
-				if err := db.SetSetting("daily_last_"+t.key, key); err != nil {
-					logger.Warn("record daily last run failed", "task", t.key, "err", err)
+			if due && !running[t.key] {
+				if rt := retryAt[t.key]; !rt.IsZero() && now.Before(rt) {
+					if rt.Before(wake) {
+						wake = rt
+					}
+					continue
 				}
-				logger.Info("daily task triggered", "task", t.key, "at", at)
-				go t.run()
+				running[t.key] = true
+				logger.Info("daily task triggered", "task", t.key, "at", at,
+					"attempt", attempts[t.key]+1)
+				run := t.run
+				tk, sk := t.key, key
+				go func() {
+					var err error
+					func() {
+						defer func() {
+							if v := recover(); v != nil {
+								err = fmt.Errorf("panic: %v", v)
+							}
+						}()
+						err = run()
+					}()
+					results <- dailyResult{taskKey: tk, scheduleKey: sk, err: err}
+				}()
+				continue
+			}
+			if due {
+				// 正在运行：结果写入缓冲通道，下一轮（≤30 秒）收取。
 				continue
 			}
 			if !next.IsZero() && next.Before(wake) {
@@ -677,19 +752,6 @@ func runDailyScanOnce(cfg config.Config, db *store.DB, scanner *library.Scanner,
 	logger.Info("daily scan done", "event", "scan.daily_finish", "strm", count, "dur", time.Since(start).String())
 	cleanupImageCache(cfg.DataDir, logger)
 	return nil
-}
-
-// retryDailyScan 在每日扫描撞上其他扫描时补跑。每次间隔 10 分钟。
-func retryDailyScan(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, logger *slog.Logger, attempts int) {
-	for i := 0; i < attempts; i++ {
-		time.Sleep(10 * time.Minute)
-		if err := runDailyScanOnce(cfg, db, scanner, scraper, logger); err == nil {
-			return
-		} else if !strings.Contains(err.Error(), "scan already running") {
-			return
-		}
-	}
-	logger.Warn("daily scan retry exhausted; will run at next scheduled time")
 }
 
 // cleanupImageCache 清理 90 天没有访问过的缩略图缓存。
@@ -768,9 +830,9 @@ func parseClock(v string) (int, bool) {
 }
 
 // runBackupOnce 做一次 SQLite 快照并清理旧备份；备份属于重 IO 独占任务。
-func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) {
+func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) error {
 	if !nightly.Lock(context.Background(), "backup") {
-		return
+		return fmt.Errorf("backup canceled")
 	}
 	defer nightly.Unlock("backup")
 	start := time.Now()
@@ -778,13 +840,13 @@ func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
 		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
-		return
+		return fmt.Errorf("备份目录不可用：%w", err)
 	}
 	dest := filepath.Join(dir, name)
 	if err := db.BackupTo(dest); err != nil {
 		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
 		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
-		return
+		return fmt.Errorf("备份失败：%w", err)
 	}
 	if removed, err := store.PruneBackups(dir, keep); err != nil {
 		log.Warn("prune old backups failed", "dir", dir, "err", err)
@@ -799,4 +861,5 @@ func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) {
 		"file", name, "dir", dir, "mb", size>>20, "dur", time.Since(start).Round(time.Second).String())
 	_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "ok",
 		fmt.Sprintf("自动备份 %s（%d MB）", name, size>>20))
+	return nil
 }

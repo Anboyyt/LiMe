@@ -122,6 +122,42 @@ func TestAccessClientIPIgnoresSpoofedHeader(t *testing.T) {
 	}
 }
 
+// 登录限速键必须走信任边界，公网直连伪造 CF/XFF 头不能换 IP 绕过限速。
+func TestLoginLimitKeysUseTrustBoundary(t *testing.T) {
+	r, _ := http.NewRequest(http.MethodPost, "/Users/AuthenticateByName", nil)
+	r.RemoteAddr = "203.0.113.9:1234"
+	r.Header.Set("CF-Connecting-IP", "198.51.100.7")
+	r.Header.Set("X-Forwarded-For", "198.51.100.8")
+	ipKey, _ := loginLimitKeys(r, "alice")
+	if ipKey != "ip:203.0.113.9" {
+		t.Fatalf("public remote ipKey = %q, want ip:203.0.113.9", ipKey)
+	}
+
+	r.RemoteAddr = "172.17.0.1:1234"
+	ipKey, _ = loginLimitKeys(r, "alice")
+	if ipKey != "ip:198.51.100.7" {
+		t.Fatalf("proxy ipKey = %q, want ip:198.51.100.7", ipKey)
+	}
+}
+
+// 配置 LIME_TRUSTED_PROXIES 后只信任指定代理发来的转发头。
+func TestTrustedProxiesRestrictForwardedHeaders(t *testing.T) {
+	SetTrustedProxies([]string{"10.0.0.0/8"})
+	t.Cleanup(func() { SetTrustedProxies(nil) })
+
+	r, _ := http.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "172.17.0.1:1234"
+	r.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	if got := accessClientIP(r); got == nil || got.String() != "172.17.0.1" {
+		t.Fatalf("untrusted proxy client IP = %v, want 172.17.0.1", got)
+	}
+
+	r.RemoteAddr = "10.1.2.3:1234"
+	if got := accessClientIP(r); got == nil || got.String() != "203.0.113.9" {
+		t.Fatalf("trusted proxy client IP = %v, want 203.0.113.9", got)
+	}
+}
+
 func TestWebAccessControlDryRunDoesNotPersist(t *testing.T) {
 	isolateGeo(t)
 	f := newUserFixture(t)

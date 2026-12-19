@@ -129,7 +129,7 @@ func (d *DB) EnsureSearchIndex() (bool, error) {
 			"version", searchIndexVersion, "dur", time.Since(start).Round(time.Millisecond).String())
 		rebuilt = true
 	}
-	d.searchReady = true
+	d.searchReady.Store(true)
 	return rebuilt, nil
 }
 

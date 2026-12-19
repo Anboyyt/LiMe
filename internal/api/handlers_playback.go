@@ -614,6 +614,7 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *
 	delete(resolveInflight.m, key)
 	resolveInflight.Unlock()
 
+	finished := time.Now()
 	resolvedLinks.Lock()
 	switch {
 	case err != nil:
@@ -630,10 +631,14 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *
 					ttl = 5 * time.Second
 				}
 			}
-			resolvedLinks.m[key] = resolvedLinkEntry{err: err, expires: now.Add(ttl)}
+			resolvedLinks.m[key] = resolvedLinkEntry{err: err, expires: finished.Add(ttl)}
 		}
 	case final != "":
-		resolvedLinks.m[key] = resolvedLinkEntry{url: final, expires: now.Add(resolvedLinkTTL)}
+		resolvedLinks.m[key] = resolvedLinkEntry{url: final, expires: finished.Add(resolvedLinkTTL)}
+	default:
+		// 2xx 表示原始地址本身就是可直连地址（没有跳转可跟）。缓存一个
+		// 「无需跳转」的空成功结果，避免每次 PlaybackInfo/stream 都再探测一次 CDN。
+		resolvedLinks.m[key] = resolvedLinkEntry{expires: finished.Add(resolvedLinkTTL)}
 	}
 	resolvedLinks.Unlock()
 	return final, err

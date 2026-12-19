@@ -395,7 +395,7 @@ func TestMediaPathStrmKeepsProxyHostOverInternalURL(t *testing.T) {
 	}
 	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm",
-		URL: "http://192.168.50.10:16868/strm/115/drive?pickcode=abc",
+		URL:       "http://192.168.50.10:16868/strm/115/drive?pickcode=abc",
 		Container: "mp4", FileName: "m1.mp4",
 	}); err != nil {
 		t.Fatal(err)

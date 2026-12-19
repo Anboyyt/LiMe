@@ -42,13 +42,13 @@ func TestRewriteHost(t *testing.T) {
 func TestIsPrivateHost(t *testing.T) {
 	cases := map[string]bool{
 		"192.168.50.133:886": true,
-		"10.0.0.2":          true,
-		"127.0.0.1:886":     true,
-		"[::1]:886":         true,
-		"nas":               true,
-		"nas.local":         false,
-		"lime.example.com":  false,
-		"8.8.8.8":           false,
+		"10.0.0.2":           true,
+		"127.0.0.1:886":      true,
+		"[::1]:886":          true,
+		"nas":                true,
+		"nas.local":          false,
+		"lime.example.com":   false,
+		"8.8.8.8":            false,
 	}
 	for host, want := range cases {
 		if got := isPrivateHost(host); got != want {
