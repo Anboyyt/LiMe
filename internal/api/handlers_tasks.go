@@ -297,25 +297,39 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			}
 			parts = append(parts, txt)
 		}
+		stats := strings.Join(parts, " · ")
+		full := h.prober.FullRequested()
+		immediate := full && h.prober.FullImmediate()
 		state := "idle"
 		switch {
 		case qs.Paused:
 			state = "paused"
-		case qs.Inflight > 0 || qs.Pending > 0:
+		case qs.Inflight > 0 || qs.Pending > 0 || (full && (immediate || h.prober.NightlyOpen())):
 			state = "running"
 		}
-		detail := strings.Join(parts, " · ")
-		full := h.prober.FullRequested()
+		detail := stats
 		if full {
-			if !h.prober.NightlyOpen() {
-				detail = "全量探测 · 等待夜间窗口"
-			} else if detail == "" {
-				detail = "全量探测 · 即将开始"
-			} else {
-				detail = "全量探测 · " + detail
+			name := "全量探测"
+			if immediate {
+				name = "立即全量探测"
 			}
-		}
-		if qs.Paused {
+			switch {
+			case qs.Paused:
+				detail = "已暂停 · " + name
+				if stats != "" {
+					detail += " · " + stats
+				}
+			case !immediate && !h.prober.NightlyOpen():
+				detail = name + " · 等待夜间窗口"
+				if stats != "" {
+					detail += " · " + stats
+				}
+			case stats != "":
+				detail = name + " · " + stats
+			default:
+				detail = name + " · 即将开始"
+			}
+		} else if qs.Paused {
 			if detail == "" {
 				detail = "已暂停"
 			} else {
@@ -330,9 +344,14 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		}
 		actions := []taskAction{action}
 		if full {
+			if !immediate {
+				actions = append(actions, taskAction{Key: "probe-full-now", Label: "立即全量"})
+			}
 			actions = append(actions, taskAction{Key: "probe-full-cancel", Label: "取消全量"})
 		} else {
-			actions = append(actions, taskAction{Key: "probe-full-start", Label: "全量探测"})
+			actions = append(actions,
+				taskAction{Key: "probe-full-now", Label: "立即全量"},
+				taskAction{Key: "probe-full-start", Label: "夜间全量"})
 		}
 		schedule, next := nightlyProbeSchedule(h.warmupConfig())
 		processed, total := h.prober.FullProgress()
@@ -674,6 +693,11 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 			}
 		case "start", "probe-full-start":
 			if err := h.prober.RequestFullProbe(); err != nil {
+				failed(err)
+				return
+			}
+		case "probe-full-now":
+			if err := h.prober.RequestFullProbeNow(); err != nil {
 				failed(err)
 				return
 			}

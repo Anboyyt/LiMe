@@ -3297,7 +3297,7 @@
         <div class="sys-actions">
           <button class="primary" data-action="save-settings" data-save-group="probe">保存探测设置</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">即时探测只处理播放、详情页和小批量入库；夜间探测在时间窗内批量补历史片源，09:00 停止并保留进度。全量探测也只会在夜间窗口运行。</p>
+        <p class="muted" style="margin:8px 0 0">即时探测只处理播放、详情页和小批量入库；夜间探测在时间窗内批量补历史片源，09:00 停止并保留进度。概览「后台任务」可点「立即全量」马上开始，或点「夜间全量」只在时间窗内执行。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片头片尾</h3>
         <div class="kv">
@@ -4293,10 +4293,19 @@
           };
           if (!confirm(`确定${labels[ctrl]}${names[key] || '该任务'}？`)) break;
         }
+        if (ctrl === 'probe-full-now' &&
+            !confirm('立即全量探测会马上占用后台并发处理所有未探测片源，可能持续较长时间。确定现在开始？')) break;
+        if (ctrl === 'probe-full-start' &&
+            !confirm('登记夜间全量探测？会在夜间时间窗内处理所有未探测片源。')) break;
         await api('/web/api/tasks/action', {
           method: 'POST', body: JSON.stringify({ Key: key, Action: ctrl }),
         });
-        toast(`已${labels[ctrl] || '执行'}`);
+        const done = {
+          'probe-full-now': '立即全量探测已开始',
+          'probe-full-start': '已登记夜间全量探测，将在时间窗内开始',
+          'probe-full-cancel': '已取消全量探测',
+        };
+        toast(done[ctrl] || `已${labels[ctrl] || '执行'}`);
         setTimeout(route, key === 'scan' || key === 'scrape' ? 800 : 0);
         break;
       }

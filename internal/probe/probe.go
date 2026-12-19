@@ -82,6 +82,10 @@ type Prober struct {
 	paused        atomic.Bool
 	fpRunning     atomic.Bool
 	fullRequested atomic.Bool
+	// fullImmediate 表示「立即全量探测」：不受夜间时间窗和夜间开关限制。
+	fullImmediate atomic.Bool
+	// schedWake 唤醒 runNightly，让全量探测登记、取消和设置修改立即生效。
+	schedWake chan struct{}
 	// fpSeasonLast 记录每季上次指纹分析时间，避免新集连续入库时反复扫同一季。
 	// fpSeasonFocus 记录上次分析覆盖的集；同一季里又来了新集时放行，
 	// 否则连续入库的第二集会因为 30 分钟去重被永久跳过。
@@ -116,6 +120,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		queue:                  make(chan probeJob, 4096),
 		lowQueue:               make(chan probeJob, 4096),
 		lowWake:                make(chan struct{}, 1),
+		schedWake:              make(chan struct{}, 1),
 		ingestMax:              cfg.ProbeIngestMax,
 		recentDays:             cfg.ProbeRecentDays,
 		inflight:               make(map[string]chan struct{}),
@@ -216,6 +221,7 @@ func (p *Prober) SetPaused(on bool) {
 		p.log.Info("media probe paused", "event", "probe.pause")
 	} else {
 		p.log.Info("media probe resumed", "event", "probe.resume")
+		p.wakeScheduler()
 	}
 }
 
@@ -260,9 +266,44 @@ func (p *Prober) QueueStats() QueueStats {
 	return st
 }
 
-// FullRequested 表示用户点了「全量探测」，夜间探测会强制 scope=all。
+// FullRequested 表示用户登记了全量探测，实际处理会强制 scope=all。
 func (p *Prober) FullRequested() bool {
 	return p != nil && p.fullRequested.Load()
+}
+
+// FullImmediate 表示全量探测要求立即执行（不受夜间时间窗与夜间开关限制）。
+func (p *Prober) FullImmediate() bool {
+	return p != nil && p.fullImmediate.Load()
+}
+
+func (p *Prober) wakeScheduler() {
+	if p == nil || p.schedWake == nil {
+		return
+	}
+	select {
+	case p.schedWake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Prober) schedWakeCh() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	return p.schedWake
+}
+
+// waitScheduler 最多等 d，期间被唤醒会立即返回；nil 通道时退化为纯计时。
+func (p *Prober) waitScheduler(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-p.schedWakeCh():
+	}
 }
 
 // FullProgress 返回全量探测的已处理/总数，用于面板进度条。
@@ -290,16 +331,35 @@ func (p *Prober) FullProgress() (int, int) {
 
 // RequestFullProbe 登记全量探测；实际执行仍受夜间时间窗限制。
 func (p *Prober) RequestFullProbe() error {
+	return p.requestFullProbe(false)
+}
+
+// RequestFullProbeNow 登记全量探测并立即执行，不受夜间时间窗和夜间开关限制；
+// 仍受手动暂停与共享并发上限约束，可由 CancelFullProbe 取消。
+func (p *Prober) RequestFullProbeNow() error {
+	return p.requestFullProbe(true)
+}
+
+func (p *Prober) requestFullProbe(immediate bool) error {
 	if p == nil || !p.enabled {
 		return fmt.Errorf("probe disabled")
 	}
-	p.fullRequested.Store(true)
 	if err := p.db.SetSetting("probe_full_requested", "true"); err != nil {
 		return err
 	}
+	if err := p.db.SetSetting("probe_full_immediate", strconv.FormatBool(immediate)); err != nil {
+		return err
+	}
+	p.fullRequested.Store(true)
+	p.fullImmediate.Store(immediate)
 	total, _, _ := p.db.ProbePendingCounts()
 	_ = p.db.SetSetting("probe_full_total", strconv.Itoa(total))
-	p.log.Info("nightly probe full requested", "pending", total)
+	if immediate {
+		p.log.Info("instant probe full requested", "pending", total)
+	} else {
+		p.log.Info("nightly probe full requested", "pending", total)
+	}
+	p.wakeScheduler()
 	return nil
 }
 
@@ -309,12 +369,13 @@ func (p *Prober) CancelFullProbe() error {
 		return nil
 	}
 	p.fullRequested.Store(false)
-	if err := p.db.SetSetting("probe_full_requested", "false"); err != nil {
-		return err
-	}
+	p.fullImmediate.Store(false)
+	err := p.db.SetSetting("probe_full_requested", "false")
+	_ = p.db.SetSetting("probe_full_immediate", "false")
 	_ = p.db.SetSetting("probe_full_total", "0")
-	p.log.Info("nightly probe full cancelled")
-	return nil
+	p.log.Info("probe full cancelled")
+	p.wakeScheduler()
+	return err
 }
 
 // NightlyOpen 表示当前是否在夜间探测时间窗内。
@@ -331,9 +392,11 @@ func (p *Prober) finishFullProbeIfDone() {
 		return
 	}
 	p.fullRequested.Store(false)
+	p.fullImmediate.Store(false)
 	_ = p.db.SetSetting("probe_full_requested", "false")
+	_ = p.db.SetSetting("probe_full_immediate", "false")
 	_ = p.db.SetSetting("probe_full_total", "0")
-	p.log.Info("nightly probe full done")
+	p.log.Info("probe full done")
 }
 
 func (p *Prober) ingestLimit() int {
@@ -631,6 +694,9 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	p.SetWarmupConfig(cfg)
 	if v, err := p.db.GetSetting("probe_full_requested"); err == nil && (v == "true" || v == "1") {
 		p.fullRequested.Store(true)
+		if iv, err := p.db.GetSetting("probe_full_immediate"); err == nil && (iv == "true" || iv == "1") {
+			p.fullImmediate.Store(true)
+		}
 	}
 
 	p.warmupMu.Lock()
@@ -699,7 +765,7 @@ func (p *Prober) runRuntimeBackfill() {
 				busyCount++
 				continue
 			}
-			if p.Enqueue(s) != nil {
+			if p.EnqueueLow(s) != nil {
 				queued++
 			}
 		}
@@ -811,6 +877,7 @@ func (p *Prober) SetWarmupConfig(cfg WarmupConfig) {
 	p.log.Info("nightly probe scheduled",
 		"enabled", cfg.Enabled, "scope", cfg.Scope, "window", window,
 		"max_run", cfg.MaxRun.String(), "batch", cfg.Batch)
+	p.wakeScheduler()
 }
 
 func (p *Prober) warmupConfig() WarmupConfig {
@@ -819,14 +886,36 @@ func (p *Prober) warmupConfig() WarmupConfig {
 	return p.warmupCfg
 }
 
+// schedAllowed 表示调度器当前是否应该跑一批：
+// 立即全量忽略夜间开关和时间窗；夜间全量只受时间窗限制；普通夜间探测两者都要满足。
+func (p *Prober) schedAllowed(cfg WarmupConfig, now time.Time) bool {
+	if p == nil || p.paused.Load() {
+		return false
+	}
+	if p.FullRequested() {
+		if p.FullImmediate() {
+			return true
+		}
+		return cfg.open(now)
+	}
+	return cfg.Enabled && cfg.open(now)
+}
+
 // runNightly 是常驻调度：只在时间窗内跑，每次激活最多跑 MaxRun。
 func (p *Prober) runNightly() {
-	// 启动后先让扫描/刮削忙完，再开始夜间探测。
-	time.Sleep(2 * time.Minute)
+	// 启动后先让扫描/刮削忙完，再开始夜间探测；登记了立即全量则直接开跑。
+	startupUntil := time.Now().Add(2 * time.Minute)
+	for !(p.FullRequested() && p.FullImmediate()) {
+		left := time.Until(startupUntil)
+		if left <= 0 {
+			break
+		}
+		p.waitScheduler(left)
+	}
 	for {
 		cfg := p.warmupConfig()
-		if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
-			time.Sleep(time.Minute)
+		if !p.schedAllowed(cfg, time.Now()) {
+			p.waitScheduler(time.Minute)
 			continue
 		}
 
@@ -836,30 +925,33 @@ func (p *Prober) runNightly() {
 		}
 		for {
 			cfg = p.warmupConfig() // 面板改了参数立即生效
-			if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
+			if !p.schedAllowed(cfg, time.Now()) {
 				break
 			}
+			full := p.FullRequested()
+			immediate := full && p.FullImmediate()
 			// 全量探测不受单次 MaxRun 限制，只在夜间窗口结束时停。
 			// 全量探测中途被取消后，恢复普通夜间探测的 MaxRun。
-			if !p.FullRequested() && cfg.MaxRun > 0 && deadline.IsZero() {
+			if !full && cfg.MaxRun > 0 && deadline.IsZero() {
 				deadline = time.Now().Add(cfg.MaxRun)
 			}
-			if !deadline.IsZero() && time.Now().After(deadline) && !p.FullRequested() {
+			if !deadline.IsZero() && time.Now().After(deadline) && !full {
 				p.log.Info("nightly probe run limit reached", "max_run", cfg.MaxRun.String())
 				break
 			}
 			// 夜间维护任务共用一把锁：扫描/备份/刮削/封面没结束时先等。
 			if !nightly.Mu.TryLock() {
-				time.Sleep(time.Second)
+				p.waitScheduler(time.Second)
 				continue
 			}
 			scope := cfg.Scope
-			if p.FullRequested() {
+			if full {
 				scope = "all"
 			}
 			n := p.warmupOnce(cfg.Batch, scope)
 			m := 0
-			if cfg.Segments {
+			// 立即全量只跑片源探测，不顺带压章节回填；章节随探测本身已顺带取回。
+			if cfg.Segments && !immediate {
 				m = p.warmupSegmentsOnce(cfg.Batch, cfg.SegmentScope)
 			}
 			nightly.Mu.Unlock()
@@ -872,9 +964,9 @@ func (p *Prober) runNightly() {
 			if n == 0 {
 				delay = time.Second
 			}
-			time.Sleep(delay)
+			p.waitScheduler(delay)
 		}
-		time.Sleep(time.Minute)
+		p.waitScheduler(time.Minute)
 	}
 }
 

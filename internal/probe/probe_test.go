@@ -523,6 +523,78 @@ func TestFullProbeRequestPersistsAndWindow(t *testing.T) {
 	}
 }
 
+func TestFullProbeImmediatePersistsAndWakes(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "lime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	p := &Prober{
+		db:        db,
+		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		enabled:   true,
+		queue:     make(chan probeJob, 8),
+		inflight:  make(map[string]chan struct{}),
+		schedWake: make(chan struct{}, 1),
+	}
+	if err := p.RequestFullProbeNow(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.FullRequested() || !p.FullImmediate() {
+		t.Fatal("immediate full probe should be requested")
+	}
+	if v, _ := db.GetSetting("probe_full_immediate"); v != "true" {
+		t.Fatalf("persisted immediate = %q, want true", v)
+	}
+	select {
+	case <-p.schedWake:
+	default:
+		t.Fatal("requesting full probe should wake the scheduler")
+	}
+	if err := p.CancelFullProbe(); err != nil {
+		t.Fatal(err)
+	}
+	if p.FullRequested() || p.FullImmediate() {
+		t.Fatal("cancel should clear requested and immediate")
+	}
+	if v, _ := db.GetSetting("probe_full_immediate"); v != "false" {
+		t.Fatalf("persisted immediate after cancel = %q, want false", v)
+	}
+}
+
+func TestSchedAllowedFullProbe(t *testing.T) {
+	closedCfg := WarmupConfig{Enabled: false, StartMin: 180, EndMin: 360}
+	openCfg := WarmupConfig{Enabled: true, StartMin: 180, EndMin: 360}
+	inWindow := time.Date(2026, 12, 19, 3, 0, 0, 0, time.Local)
+	daytime := time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local)
+
+	p := &Prober{}
+	if p.schedAllowed(closedCfg, inWindow) {
+		t.Fatal("disabled nightly probe should not run")
+	}
+	if !p.schedAllowed(openCfg, inWindow) || p.schedAllowed(openCfg, daytime) {
+		t.Fatal("normal nightly run should follow the window")
+	}
+	p.fullRequested.Store(true)
+	if !p.schedAllowed(closedCfg, inWindow) {
+		t.Fatal("registered nightly full probe should run in window even when nightly switch off")
+	}
+	if p.schedAllowed(closedCfg, daytime) {
+		t.Fatal("nightly full probe should wait for the window")
+	}
+	p.fullImmediate.Store(true)
+	if !p.schedAllowed(closedCfg, daytime) {
+		t.Fatal("immediate full probe should bypass window and nightly switch")
+	}
+	p.paused.Store(true)
+	if p.schedAllowed(closedCfg, daytime) {
+		t.Fatal("paused probe must stay stopped")
+	}
+}
+
 // 没有 focus 的整季回填：优先采样缺片头/片尾的集，并均匀铺开覆盖后段。
 func TestPickFingerprintSourcesSpreadAndMissing(t *testing.T) {
 	srcs := make([]store.SeasonEpisodeSource, 24)
