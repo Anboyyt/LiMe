@@ -51,7 +51,10 @@ func (g *Gate) Lock(ctx context.Context, owner string) bool {
 	}
 	g.mu.Lock()
 	for {
-		if g.exclusive == "" && g.shared == 0 && g.writersWaiting == 0 {
+		// 独占锁只需门空闲即可进入；不能再要求 writersWaiting==0，否则多个
+		// 独占任务同时排队时，每个都会看到「还有别的等待者」而互相等，形成死锁。
+		// 读者仍会被 writersWaiting>0 挡住，保持写者优先。
+		if g.exclusive == "" && g.shared == 0 {
 			g.exclusive = owner
 			g.mu.Unlock()
 			return true

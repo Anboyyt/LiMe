@@ -51,6 +51,50 @@ func TestGateExclusiveSharedAndWriterPriority(t *testing.T) {
 	g.RUnlock()
 }
 
+// 多个独占任务同时排队时必须逐个放行，不能互相等待死锁。
+func TestGateMultipleWaitingWritersDoNotDeadlock(t *testing.T) {
+	g := NewGate()
+	if !g.AttemptLock("holder") {
+		t.Fatal("holder lock failed")
+	}
+	done := make(chan string, 2)
+	for _, owner := range []string{"scan", "scrape"} {
+		go func(owner string) {
+			if !g.Lock(context.Background(), owner) {
+				done <- "failed:" + owner
+				return
+			}
+			done <- owner
+			g.Unlock(owner)
+		}(owner)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		_, waiting, _ := g.Stats()
+		if waiting >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("writers did not queue: waiting=%d", waiting)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	g.Unlock("holder")
+
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case name := <-done:
+			got[name] = true
+		case <-time.After(2 * time.Second):
+			t.Fatalf("writers deadlocked after releasing holder; got=%v", got)
+		}
+	}
+	if !got["scan"] || !got["scrape"] {
+		t.Fatalf("writers = %v, want scan and scrape", got)
+	}
+}
+
 func TestGateContextCancelWhileWaiting(t *testing.T) {
 	g := NewGate()
 	if !g.AttemptLock("scan") {
