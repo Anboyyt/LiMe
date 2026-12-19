@@ -55,3 +55,49 @@ func (d *DB) MarkArtworkChecked(id string, noSource bool) error {
 		time.Now().Unix(), v, id)
 	return err
 }
+
+// ClearImageRefs 把已经不存在的 images/ 引用从条目字段里清空，并重置对应
+// 的检查状态，让缺图回填 / 每日刮削重新补齐。只更新传入的缺失路径，
+// 其它条目和 local: 本地海报不受影响。
+func (d *DB) ClearImageRefs(missing []string) (int64, error) {
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const chunk = 400
+	var total int64
+	for start := 0; start < len(missing); start += chunk {
+		end := start + chunk
+		if end > len(missing) {
+			end = len(missing)
+		}
+		part := missing[start:end]
+		args := make([]any, 0, len(part))
+		for _, p := range part {
+			args = append(args, p)
+		}
+		ph := placeholders(len(part))
+		stmts := []string{
+			`UPDATE items SET image_path = '', art_checked_at = 0, art_missing = 0 WHERE image_path IN (` + ph + `)`,
+			`UPDATE items SET backdrop_path = '', art_checked_at = 0, art_missing = 0 WHERE backdrop_path IN (` + ph + `)`,
+			`UPDATE items SET logo_path = '', logo_checked = 0 WHERE logo_path IN (` + ph + `)`,
+		}
+		for _, stmt := range stmts {
+			res, err := tx.Exec(stmt, args...)
+			if err != nil {
+				return 0, err
+			}
+			n, _ := res.RowsAffected()
+			total += n
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}

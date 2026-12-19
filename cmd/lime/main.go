@@ -381,6 +381,13 @@ func main() {
 	}
 
 	scraper := scrape.New(cfg, db, baseLogger)
+	// 扫描结束后核对数据库里的 images/ 图片引用是否还在；
+	// 文件被删掉的引用会清空，随后「缺图回填」/每日刮削可以重新补齐。
+	scanner.SetOnScanDone(func() {
+		if _, err := scraper.ReconcileImageRefs(); err != nil {
+			logger.Warn("reconcile image refs failed", "err", err)
+		}
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

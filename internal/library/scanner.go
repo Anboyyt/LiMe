@@ -106,6 +106,9 @@ type Scanner struct {
 	// 面板的「无进度」和心跳告警都以它为准。
 	lastActivity atomic.Int64
 
+	// onScanDone 在顶层扫描成功结束后调用（例如校验丢失的图片缓存引用）。
+	onScanDone func()
+
 	// 判断目录是否「一部片一个目录」，决定电影能否按目录归并。
 	// 扁平仓库（按年份平铺）必须按标题归并，否则整个目录塌缩成一个条目。
 	dirMu       sync.Mutex
@@ -288,6 +291,22 @@ func New(db *store.DB, log *slog.Logger) *Scanner {
 const scanStatusKey = "scan_status"
 
 // loadScanStatus 恢复上次扫描结果；Running 在进程重启后一律视为 false。
+// SetOnScanDone 设置顶层扫描成功结束后的回调；应在启动扫描前设置。
+func (s *Scanner) SetOnScanDone(fn func()) {
+	s.mu.Lock()
+	s.onScanDone = fn
+	s.mu.Unlock()
+}
+
+func (s *Scanner) notifyScanDone() {
+	s.mu.Lock()
+	fn := s.onScanDone
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (s *Scanner) loadScanStatus() {
 	raw, err := s.db.GetSetting(scanStatusKey)
 	if err != nil || raw == "" {
@@ -490,6 +509,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.setScanPhase("optimize")
 		_ = s.db.Optimize()
 		s.clearScanPhase()
+		s.notifyScanDone()
 	}
 	return total, ctx.Err()
 }
@@ -578,6 +598,7 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	s.setScanPhase("optimize")
 	_ = s.db.Optimize()
 	s.clearScanPhase()
+	s.notifyScanDone()
 	s.log.Info("library scanned", "event", "scan.library_done", "library", lib.Name, "strm", n, "fast", fast)
 	return n, nil
 }

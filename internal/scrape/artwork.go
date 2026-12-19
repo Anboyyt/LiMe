@@ -51,6 +51,11 @@ func (s *Scraper) StopArtworkBackfill() bool {
 }
 
 func (s *Scraper) runArtworkBackfill(ctx context.Context) {
+	// 先清掉数据库里指向已删除缓存文件的引用，否则这些条目既不算缺图，
+	// 也永远不会进入下面的候选列表。
+	if _, err := s.ReconcileImageRefs(); err != nil {
+		s.log.Warn("artwork reconcile image refs failed", "err", err)
+	}
 	now := time.Now().Unix()
 	items, err := s.db.MissingArtworkCandidates(
 		now-int64(artworkNoSourceCooldown/time.Second),
