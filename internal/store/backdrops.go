@@ -51,3 +51,41 @@ func (d *DB) CountBackdropRefs(rel string) (int, error) {
 	err := d.QueryRow(`SELECT COUNT(*) FROM items WHERE backdrop_path = ?`, rel).Scan(&n)
 	return n, err
 }
+
+// BackdropBackfillItemsPage 按 id 游标分页返回背景图回填条目。
+func (d *DB) BackdropBackfillItemsPage(afterID string, limit int) ([]BackdropItem, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.Query(
+		`SELECT id, type, tmdb_id, backdrop_path
+		   FROM items
+		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND id > ?
+		  ORDER BY id LIMIT ?`,
+		TypeMovie, TypeSeries, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]BackdropItem, 0, limit)
+	for rows.Next() {
+		var it BackdropItem
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.BackdropPath); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// CountBackdropBackfillItems 返回背景图回填候选总数。
+func (d *DB) CountBackdropBackfillItems() (int, error) {
+	var n int
+	err := d.QueryRow(
+		`SELECT COUNT(*) FROM items
+		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL`,
+		TypeMovie, TypeSeries).Scan(&n)
+	return n, err
+}

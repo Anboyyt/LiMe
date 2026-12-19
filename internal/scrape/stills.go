@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -27,7 +28,11 @@ func (s *Scraper) StartStillBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	if !nightly.TryLock("still") {
+		s.backdropMu.Unlock()
+		return false
+	}
+	ctx, cancel := s.newBackfillContext()
 	s.still = BackfillStatus{Running: true}
 	s.stillCancel = cancel
 	s.backdropMu.Unlock()
@@ -50,14 +55,18 @@ func (s *Scraper) StopStillBackfill() bool {
 }
 
 func (s *Scraper) runStillBackfill(ctx context.Context) {
-	seasons, err := s.db.SeriesSeasonsForStills()
+	total, err := s.db.CountSeriesSeasonsForStills()
 	if err != nil {
 		s.finishStill(err)
 		return
 	}
 	s.backdropMu.Lock()
-	s.still.Total = len(seasons)
+	s.still.Total = total
 	s.backdropMu.Unlock()
+	if total == 0 {
+		s.finishStill(nil)
+		return
+	}
 
 	workers := s.cfg.BackdropWorkers
 	if workers <= 0 {
@@ -87,18 +96,40 @@ func (s *Scraper) runStillBackfill(ctx context.Context) {
 		}()
 	}
 
-loop:
-	for _, ss := range seasons {
-		select {
-		case jobs <- ss:
-		case <-ctx.Done():
-			break loop
+	afterID := ""
+	processedTotal := int64(0)
+	var feedErr error
+feed:
+	for {
+		seasons, qerr := s.db.SeriesSeasonsForStillsPage(afterID, 200)
+		if qerr != nil {
+			feedErr = qerr
+			break
+		}
+		if len(seasons) == 0 {
+			break
+		}
+		afterID = seasons[len(seasons)-1].SeasonID
+		processedTotal += int64(len(seasons))
+		for _, ss := range seasons {
+			select {
+			case jobs <- ss:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
-	if n := int64(len(seasons)); n > 0 && failed.Load() == n {
+	if ctx.Err() != nil {
+		s.finishStill(nil)
+		return
+	}
+	if feedErr != nil {
+		s.log.Warn("stills candidate page failed", "err", feedErr)
+	}
+	if processedTotal > 0 && failed.Load() == processedTotal {
 		s.finishStill(errors.New("全部单集剧照下载失败，检查 TMDB Key / 代理"))
 		return
 	}
@@ -111,15 +142,18 @@ func (s *Scraper) finishStill(err error) {
 	s.still.LastFinished = time.Now().Unix()
 	if err != nil {
 		s.still.LastError = err.Error()
+	} else {
+		s.still.LastError = ""
 	}
 	s.stillCancel = nil
 	s.backdropMu.Unlock()
+	nightly.Unlock("still")
 }
 
 // refreshSeasonStills 按当前尺寸重下一季的剧照。替换成功后删掉旧尺寸文件，
 // 每个单集只保留一个版本。
 func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason) error {
-	sd, err := s.client.SeasonDetail(ctx, ss.TmdbID, ss.Season)
+	sd, err := s.tmdb().SeasonDetail(ctx, ss.TmdbID, ss.Season)
 	if err != nil {
 		return err
 	}
@@ -134,7 +168,7 @@ func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason
 		if err != nil {
 			return err
 		}
-		still, err := s.client.DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir)
+		still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download episode still failed", "item", item.ID, "err", err)
 			continue

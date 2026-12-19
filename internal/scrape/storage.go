@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"lime/internal/nightly"
 )
 
 // StorageStats 是图片目录和缩放缓存的占用情况。
@@ -35,8 +37,19 @@ func (s *Scraper) maintenanceBusy() bool {
 		return true
 	}
 	s.backdropMu.Lock()
-	defer s.backdropMu.Unlock()
-	return s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
+		s.backdropMu.Unlock()
+		return true
+	}
+	s.backdropMu.Unlock()
+	s.retryMu.Lock()
+	retrying := s.retry.Running
+	s.retryMu.Unlock()
+	if retrying {
+		return true
+	}
+	// 其他独占任务（扫描/备份/封面）进行中也不做图片清理，避免和写库/读盘抢资源。
+	return nightly.ExclusiveBusy()
 }
 
 // StorageStats 统计 data/images 与 data/image-cache。孤儿文件是

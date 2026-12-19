@@ -247,9 +247,6 @@ func (h *Handler) ingestNotifiedPaths(paths []string, source string) {
 		h.log.Error(source+": list libraries", "err", err)
 		return
 	}
-	// 入库即刮削：解析完顺手补一次元数据。
-	defer h.scrapeAfterIngest(source)
-
 	localPaths := localizeNotificationPaths(libs, paths)
 	if len(localPaths) > 0 {
 		count, ids, err := h.scanner.RefreshFilesWithIDs(localPaths)
@@ -259,7 +256,9 @@ func (h *Handler) ingestNotifiedPaths(paths []string, source string) {
 		}
 		h.log.Info(source+": files refreshed",
 			"notified", len(paths), "matched", len(localPaths), "changed", count)
-		h.scrapeItems(ids)
+		// 精准刷新已经拿到受影响条目 ID，只补这些条目的刮削和探测，
+		// 不再每次入库通知都触发一轮整库刮削。
+		h.EnqueueIngestedItems(ids)
 		return
 	}
 
@@ -277,6 +276,8 @@ func (h *Handler) ingestNotifiedPaths(paths []string, source string) {
 		}
 		h.log.Info(source+": full fast scan done", "paths", len(paths), "changed", count)
 		h.notifyScanDone("", count)
+		// 退化为全库扫描时不知道具体新增了哪些条目，保留整库补刮削兜底。
+		h.scrapeAfterIngest(source)
 		return
 	}
 	for _, lib := range matched {
@@ -288,6 +289,8 @@ func (h *Handler) ingestNotifiedPaths(paths []string, source string) {
 		h.log.Info(source+": fast scan done", "library", lib.Name, "changed", count)
 		h.notifyScanDone(lib.Name, count)
 	}
+	// 通知路径没有映射到具体条目时只能靠扫描结果，补一轮整库刮削兜底。
+	h.scrapeAfterIngest(source)
 }
 
 // notifyScanDone 推送 scan_done 事件；没配 webhook 时是空操作。

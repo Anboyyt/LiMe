@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -29,6 +30,7 @@ import (
 	_ "golang.org/x/image/webp"
 
 	"lime/internal/config"
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -217,34 +219,79 @@ func NewCoverGenerator(cfg config.Config, db *store.DB, log *slog.Logger) *Handl
 	return &Handler{cfg: cfg, db: db, log: log}
 }
 
-// PreGenerateCovers 给所有库预生成封面，供每日夜间任务调用。
-// 生成失败只记日志，不影响其他库。
+// coverGenMu 是所有 Handler 实例共享的封面生成锁：每日后台生成和页面按需
+// 生成可能来自不同 Handler，必须共用同一把锁，避免同时写同一个封面文件。
+var (
+	coverGenMu   sync.Mutex
+	coverRunning atomic.Bool
+)
+
+// PreGenerateCovers 给所有库预生成封面，供启动预热/切换设置后调用，不写任务记录。
 func (h *Handler) PreGenerateCovers() {
+	h.preGenerateCovers(false, "prewarm")
+}
+
+// RunPreGenerateCovers 给每日任务/面板手动操作调用，记录到 task_runs。
+func (h *Handler) RunPreGenerateCovers(source string) {
+	h.preGenerateCovers(true, source)
+}
+
+func (h *Handler) preGenerateCovers(record bool, source string) {
+	start := time.Now()
+	if !nightly.Lock(nil, "covers") {
+		return
+	}
+	defer nightly.Unlock("covers")
+	coverRunning.Store(true)
+	defer coverRunning.Store(false)
+
 	libs, err := h.db.ListLibraries()
 	if err != nil {
 		h.log.Warn("pre-generate covers: list libraries failed", "err", err)
+		if record {
+			_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), "error", "读取媒体库失败："+err.Error())
+		}
 		return
 	}
-	for _, lib := range libs {
-		if h.libraryCoverStyle() == "latest" {
-			return
+	if h.libraryCoverStyle() == "latest" {
+		if record {
+			_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), "ok", "当前封面样式无需预生成")
 		}
-		start := time.Now()
+		return
+	}
+	done, failed := 0, 0
+	for _, lib := range libs {
+		libStart := time.Now()
 		rel, _, _, err := h.libraryCoverPoster(lib)
 		if err != nil {
+			failed++
 			h.log.Warn("pre-generate cover failed", "library", lib.Name, "err", err)
 			continue
 		}
+		done++
 		if rel != "" {
-			h.log.Info("library cover pre-generated", "library", lib.Name, "ms", time.Since(start).Milliseconds())
+			h.log.Info("library cover pre-generated", "library", lib.Name, "ms", time.Since(libStart).Milliseconds())
 		}
 	}
+	if record {
+		status := "ok"
+		detail := fmt.Sprintf("预生成 %d/%d 个库封面", done, len(libs))
+		if failed > 0 && done == 0 {
+			status = "error"
+			detail += "：全部生成失败"
+		} else if failed > 0 {
+			status = "partial"
+		}
+		_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), status, detail)
+	}
+	h.log.Info("pre-generate covers done", "source", source, "libraries", len(libs),
+		"done", done, "failed", failed, "dur", time.Since(start).Round(time.Millisecond).String())
 }
 
 // minimalLibraryPoster 生成/复用简约库封面，返回相对 data 的路径和 tag。
 func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, item *store.Item, err error) {
-	h.coverMu.Lock()
-	defer h.coverMu.Unlock()
+	coverGenMu.Lock()
+	defer coverGenMu.Unlock()
 
 	items, err := h.db.LibraryPosterCandidates(lib.ID, 1)
 	if err != nil {
@@ -291,8 +338,8 @@ func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, ite
 // collageLibraryPoster 生成/复用「斜角海报墙」封面：最新 9 张海报排三列，
 // 整体旋转后压在右侧。新条目入库会改变签名，下次请求自动重建。
 func (h *Handler) collageLibraryPoster(lib *store.Library) (rel, tag string, item *store.Item, err error) {
-	h.coverMu.Lock()
-	defer h.coverMu.Unlock()
+	coverGenMu.Lock()
+	defer coverGenMu.Unlock()
 
 	items, err := h.db.LibraryPosterCandidates(lib.ID, 9)
 	if err != nil {

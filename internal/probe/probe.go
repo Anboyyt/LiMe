@@ -64,6 +64,11 @@ type Prober struct {
 	bgLimit   atomic.Int32
 	reserve   atomic.Int32
 
+	// 独占任务（扫描/刮削等）占用共享门时，已取出的低优先级任务暂存到这里，
+	// 不能让 worker 卡在等门，否则起播关键任务没人处理。
+	deferredMu  sync.Mutex
+	deferredLow []probeJob
+
 	// 115/PanSave 全局并发上限，和 API 的直链解析共用。用 atomic 是因为
 	// worker 启动后才注入，不能在 goroutine 里裸读。
 	upstream atomic.Pointer[upstream.Limiter]
@@ -86,16 +91,20 @@ type Prober struct {
 	fullImmediate atomic.Bool
 	// schedWake 唤醒 runNightly，让全量探测登记、取消和设置修改立即生效。
 	schedWake chan struct{}
+	// segTargetWake 唤醒精准队列调度，避免没有任务时每分钟空查数据库。
+	segTargetWake chan struct{}
 	// fpSeasonLast 记录每季上次指纹分析时间，避免新集连续入库时反复扫同一季。
 	// fpSeasonFocus 记录上次分析覆盖的集；同一季里又来了新集时放行，
 	// 否则连续入库的第二集会因为 30 分钟去重被永久跳过。
-	fpMu          sync.Mutex
-	fpSeasonLast  map[string]time.Time
-	fpSeasonFocus map[string]map[string]bool
-	fpNowMu       sync.Mutex
-	fpNowSeries   string
-	fpNowSeason   int
-	fpNowStarted  time.Time
+	// fpRetryPending 合并「已有别的季在跑」时的延迟重试，避免每次触发各起一个定时器。
+	fpMu           sync.Mutex
+	fpSeasonLast   map[string]time.Time
+	fpSeasonFocus  map[string]map[string]bool
+	fpRetryPending map[string]map[string]bool
+	fpNowMu        sync.Mutex
+	fpNowSeries    string
+	fpNowSeason    int
+	fpNowStarted   time.Time
 
 	// fails 按类别聚合探测失败，日志限流并给面板提供失败计数。
 	fails *probeFailTracker
@@ -109,6 +118,9 @@ type probeJob struct {
 	// critical 表示用户在等这个结果（PlaybackInfo 同步等待），
 	// 占用上游槽位时走 Critical，并优先被 worker 取走。
 	critical bool
+	// low 表示夜间/回填队列，执行期间持有后台共享门：扫描/刮削等独占任务
+	// 到来后不再放行新的低优先级任务，避免和它们并发抢盘抢库。
+	low bool
 }
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
@@ -121,6 +133,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		lowQueue:               make(chan probeJob, 4096),
 		lowWake:                make(chan struct{}, 1),
 		schedWake:              make(chan struct{}, 1),
+		segTargetWake:          make(chan struct{}, 1),
 		ingestMax:              cfg.ProbeIngestMax,
 		recentDays:             cfg.ProbeRecentDays,
 		inflight:               make(map[string]chan struct{}),
@@ -128,6 +141,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 		segTriggers:            make(map[string]time.Time),
 		fpSeasonLast:           make(map[string]time.Time),
 		fpSeasonFocus:          make(map[string]map[string]bool),
+		fpRetryPending:         make(map[string]map[string]bool),
 		segConcurrency:         cfg.SegmentConcurrency,
 		segPreferLow:           cfg.SegmentPreferLowBitrate,
 		segExternalEnabled:     cfg.SegmentExternalEnabled,
@@ -234,6 +248,7 @@ type QueueStats struct {
 	Paused   bool `json:"Paused"`
 	Pending  int  `json:"Pending"`
 	High     int  `json:"High"`
+	Critical int  `json:"Critical,omitempty"`
 	Low      int  `json:"Low"`
 	Inflight int  `json:"Inflight"`
 	Workers  int  `json:"Workers"`
@@ -252,10 +267,10 @@ func (p *Prober) QueueStats() QueueStats {
 	}
 	st := QueueStats{
 		Enabled: p.enabled, Paused: p.paused.Load(),
-		High: len(p.queue), Low: len(p.lowQueue),
+		High: len(p.queue), Critical: len(p.criticalQueue), Low: len(p.lowQueue),
 		Workers: p.workers, LowLimit: p.lowLimit(), Playback: activity.Active(),
 	}
-	st.Pending = st.High + st.Low
+	st.Pending = st.High + st.Critical + st.Low
 	p.mu.Lock()
 	st.Inflight = len(p.inflight)
 	p.mu.Unlock()
@@ -466,7 +481,7 @@ func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical 
 	if q == nil {
 		q = p.queue
 	}
-	job := probeJob{key: src.ID, sourceID: src.ID, critical: critical}
+	job := probeJob{key: src.ID, sourceID: src.ID, critical: critical, low: q == p.lowQueue}
 	select {
 	case q <- job:
 		if q == p.lowQueue {
@@ -801,11 +816,12 @@ func (p *Prober) runSegmentTargets() {
 		t, err := p.db.NextQueuedSegmentTarget()
 		if err != nil {
 			p.log.Warn("segment target query failed", "err", err)
-			time.Sleep(time.Minute)
+			p.waitSegmentTarget(time.Minute)
 			continue
 		}
 		if t == nil {
-			time.Sleep(time.Minute)
+			// 没有排队目标时睡久一点，入队/面板操作会通过 segTargetWake 立即唤醒。
+			p.waitSegmentTarget(5 * time.Minute)
 			continue
 		}
 		if !p.startSeasonFingerprint(t.SeriesID, t.Season, nil) {
@@ -816,6 +832,26 @@ func (p *Prober) runSegmentTargets() {
 		_ = p.db.SetSegmentTargetStatus(t.SeriesID, t.Season, "running", "")
 		p.log.Info("segment target started", "series", t.SeriesID, "season", t.Season)
 		time.Sleep(10 * time.Second)
+	}
+}
+
+// WakeSegmentTargets 通知精准队列调度器有新目标入队。
+func (p *Prober) WakeSegmentTargets() {
+	if p == nil || p.segTargetWake == nil {
+		return
+	}
+	select {
+	case p.segTargetWake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Prober) waitSegmentTarget(d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-p.segTargetWake:
 	}
 }
 
@@ -939,9 +975,16 @@ func (p *Prober) runNightly() {
 				p.log.Info("nightly probe run limit reached", "max_run", cfg.MaxRun.String())
 				break
 			}
-			// 夜间维护任务共用一把锁：扫描/备份/刮削/封面没结束时先等。
-			if !nightly.Mu.TryLock() {
-				p.waitScheduler(time.Second)
+			// 扫描/备份/刮削/封面等独占任务在跑或排队时先等；探测低优先级任务本身
+			// 在 worker 里持有共享门，调度器不再拿着锁等整批完成。
+			if nightly.ExclusiveBusy() {
+				p.waitScheduler(5 * time.Second)
+				continue
+			}
+			// 低优先级队列已有积压（播放触发的回填、上一批超时未跑完）时不再追加，
+			// 避免调度器每轮都塞进新批次。
+			if len(p.lowQueue) >= cfg.Batch {
+				p.waitScheduler(2 * time.Second)
 				continue
 			}
 			scope := cfg.Scope
@@ -954,7 +997,6 @@ func (p *Prober) runNightly() {
 			if cfg.Segments && !immediate {
 				m = p.warmupSegmentsOnce(cfg.Batch, cfg.SegmentScope)
 			}
-			nightly.Mu.Unlock()
 			if n == 0 && m == 0 {
 				p.finishFullProbeIfDone()
 				break
@@ -1029,7 +1071,7 @@ func (p *Prober) enqueueSegments(src *store.MediaSource, high bool) <-chan struc
 	}
 	p.segQueued.Add(1)
 	select {
-	case q <- probeJob{key: key, sourceID: src.ID, segmentsOnly: true}:
+	case q <- probeJob{key: key, sourceID: src.ID, segmentsOnly: true, low: !high}:
 		if !high {
 			p.signalLow()
 		}
@@ -1053,12 +1095,20 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 		return
 	}
 	key := seriesID + "|" + itemID + "|" + strconv.Itoa(level)
+	now := time.Now()
 	p.segTrigMu.Lock()
-	if last, ok := p.segTriggers[key]; ok && time.Since(last) < 12*time.Hour {
+	if len(p.segTriggers) >= 2048 {
+		for k, t := range p.segTriggers {
+			if now.Sub(t) > 24*time.Hour {
+				delete(p.segTriggers, k)
+			}
+		}
+	}
+	if last, ok := p.segTriggers[key]; ok && now.Sub(last) < 12*time.Hour {
 		p.segTrigMu.Unlock()
 		return
 	}
-	p.segTriggers[key] = time.Now()
+	p.segTriggers[key] = now
 	p.segTrigMu.Unlock()
 
 	go func() {
@@ -1138,8 +1188,12 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 		all := chans
 		for len(rest) > 0 {
 			time.Sleep(10 * time.Second)
-			if !p.enabled || p.paused.Load() {
+			if !p.enabled {
 				break
+			}
+			if p.paused.Load() {
+				// 暂停期间保留剩余片源，恢复后继续分批排队，不再直接丢掉。
+				continue
 			}
 			n := limit
 			if n > len(rest) {
@@ -1336,8 +1390,56 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 	return len(chans)
 }
 
+func (p *Prober) deferLowJob(job probeJob) {
+	p.deferredMu.Lock()
+	p.deferredLow = append(p.deferredLow, job)
+	p.deferredMu.Unlock()
+	p.signalLow()
+}
+
+// restoreDeferredLow 在共享门空闲时把暂存的低优先级任务放回队列。
+// 先取出再尝试入队，队列满就放回待办避免丢任务。
+func (p *Prober) restoreDeferredLow() {
+	p.deferredMu.Lock()
+	n := len(p.deferredLow)
+	p.deferredMu.Unlock()
+	if n == 0 || nightly.ExclusiveBusy() {
+		return
+	}
+	for i := 0; i < n; i++ {
+		p.deferredMu.Lock()
+		if len(p.deferredLow) == 0 {
+			p.deferredMu.Unlock()
+			return
+		}
+		job := p.deferredLow[0]
+		p.deferredLow = p.deferredLow[1:]
+		p.deferredMu.Unlock()
+		select {
+		case p.lowQueue <- job:
+			p.signalLow()
+		default:
+			p.deferredMu.Lock()
+			p.deferredLow = append([]probeJob{job}, p.deferredLow...)
+			p.deferredMu.Unlock()
+			return
+		}
+		if nightly.ExclusiveBusy() {
+			return
+		}
+	}
+}
+
+func (p *Prober) hasDeferredLow() bool {
+	p.deferredMu.Lock()
+	n := len(p.deferredLow)
+	p.deferredMu.Unlock()
+	return n > 0
+}
+
 func (p *Prober) worker() {
 	for {
+		p.restoreDeferredLow()
 		// 起播探测 > 新入库/当前剧集 > 夜间/回填。
 		select {
 		case job := <-p.criticalQueue:
@@ -1375,17 +1477,38 @@ func (p *Prober) worker() {
 			}
 		}
 
+		// 暂存的低优先级任务在独占任务结束后会被 restoreDeferredLow 放回队列；
+		// 这里定时醒来检查一次，避免没有新事件时一直没人重试。
+		var retry <-chan time.Time
+		var retryTimer *time.Timer
+		if p.hasDeferredLow() {
+			retryTimer = time.NewTimer(time.Second)
+			retry = retryTimer.C
+		}
 		select {
 		case job := <-p.criticalQueue:
 			p.runJob(job)
 		case job := <-p.queue:
 			p.runJob(job)
 		case <-p.lowWake:
+		case <-retry:
+		}
+		if retryTimer != nil {
+			retryTimer.Stop()
 		}
 	}
 }
 
 func (p *Prober) runJob(job probeJob) {
+	if job.low {
+		// 后台共享门：独占任务在排队/执行时，把任务暂存回低优先级待办，
+		// 不占住 worker，起播 Critical/高优先级任务仍能立刻被处理。
+		if !nightly.TryRLock("probe") {
+			p.deferLowJob(job)
+			return
+		}
+		defer nightly.RUnlock()
+	}
 	if job.segmentsOnly {
 		p.segQueued.Add(-1)
 		p.segActive.Add(1)

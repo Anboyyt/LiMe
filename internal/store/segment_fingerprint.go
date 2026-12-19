@@ -42,7 +42,8 @@ WHERE e.type = 'Episode' AND e.parent_index_number > 0
     SELECT 1 FROM segment_fingerprint_runs r
     WHERE r.series_id = e.series_id
       AND r.season = e.parent_index_number
-      AND r.updated_at > ?)` + segmentLibraryAllowedSQL("e") + `
+      AND ((r.status <> 'failed' AND r.updated_at > ?)
+           OR (r.status = 'failed' AND r.updated_at > strftime('%s','now') - 3600)))` + segmentLibraryAllowedSQL("e") + `
 GROUP BY e.series_id, e.parent_index_number
 HAVING COUNT(*) >= 2
 ORDER BY MAX(e.created_at) DESC

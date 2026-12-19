@@ -102,6 +102,9 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "save targets failed")
 			return
 		}
+		if added > 0 && h.prober != nil {
+			h.prober.WakeSegmentTargets()
+		}
 		h.log.Info("segment targets queued", "event", "segment.target_add",
 			"series", seriesHit, "added", added, "skipped", skipped)
 		writeJSON(w, http.StatusAccepted, map[string]any{

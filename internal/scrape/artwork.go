@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 	"lime/internal/tmdb"
 )
@@ -31,11 +32,18 @@ func (s *Scraper) StartArtworkBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	if !nightly.TryLock("artwork") {
+		s.backdropMu.Unlock()
+		return false
+	}
+	ctx, cancel := s.newBackfillContext()
 	s.art = BackfillStatus{Running: true}
 	s.artCancel = cancel
 	s.backdropMu.Unlock()
-	go s.runArtworkBackfill(ctx)
+	go func() {
+		defer cancel()
+		s.runArtworkBackfill(ctx)
+	}()
 	return true
 }
 
@@ -57,17 +65,17 @@ func (s *Scraper) runArtworkBackfill(ctx context.Context) {
 		s.log.Warn("artwork reconcile image refs failed", "err", err)
 	}
 	now := time.Now().Unix()
-	items, err := s.db.MissingArtworkCandidates(
-		now-int64(artworkNoSourceCooldown/time.Second),
-		now-int64(artworkRetryCooldown/time.Second))
+	noSourceBefore := now - int64(artworkNoSourceCooldown/time.Second)
+	retryBefore := now - int64(artworkRetryCooldown/time.Second)
+	total, err := s.db.CountMissingArtworkCandidates(noSourceBefore, retryBefore)
 	if err != nil {
 		s.finishArtwork(err)
 		return
 	}
 	s.backdropMu.Lock()
-	s.art.Total = len(items)
+	s.art.Total = total
 	s.backdropMu.Unlock()
-	if len(items) == 0 {
+	if total == 0 {
 		s.finishArtwork(nil)
 		return
 	}
@@ -110,12 +118,27 @@ func (s *Scraper) runArtworkBackfill(ctx context.Context) {
 		}()
 	}
 
-loop:
-	for _, it := range items {
-		select {
-		case jobs <- it:
-		case <-ctx.Done():
-			break loop
+	afterID := ""
+	processedTotal := int64(0)
+	var feedErr error
+feed:
+	for {
+		items, qerr := s.db.MissingArtworkCandidatesPage(noSourceBefore, retryBefore, afterID, backfillPageSize)
+		if qerr != nil {
+			feedErr = qerr
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+		afterID = items[len(items)-1].ID
+		processedTotal += int64(len(items))
+		for _, it := range items {
+			select {
+			case jobs <- it:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 	}
 	close(jobs)
@@ -125,7 +148,10 @@ loop:
 		s.finishArtwork(nil)
 		return
 	}
-	if n := int64(len(items)); n > 0 && failed.Load() == n {
+	if feedErr != nil {
+		s.log.Warn("artwork candidate page failed", "err", feedErr)
+	}
+	if processedTotal > 0 && failed.Load() == processedTotal {
 		s.finishArtwork(errors.New("全部条目处理失败，检查 TMDB Key / 代理"))
 		return
 	}
@@ -143,6 +169,7 @@ func (s *Scraper) finishArtwork(err error) {
 	}
 	s.artCancel = nil
 	s.backdropMu.Unlock()
+	nightly.Unlock("artwork")
 }
 
 // refreshMissingArtwork 只补当前缺失的海报/背景图。
@@ -159,9 +186,9 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			err error
 		)
 		if it.Type == store.TypeMovie {
-			set, err = s.client.MovieImageSet(ctx, it.TmdbID)
+			set, err = s.tmdb().MovieImageSet(ctx, it.TmdbID)
 		} else {
-			set, err = s.client.TVImageSet(ctx, it.TmdbID)
+			set, err = s.tmdb().TVImageSet(ctx, it.TmdbID)
 		}
 		if err != nil {
 			s.recordAPIError(it.ID, it.TmdbID, err)
@@ -183,7 +210,7 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 			noSource = true
 		} else {
-			rel, err := s.client.DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
+			rel, err := s.tmdb().DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
 			if err != nil {
 				_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
 				return noSource, err
@@ -203,9 +230,9 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			err  error
 		)
 		if it.Type == store.TypeMovie {
-			path, err = s.client.MoviePoster(ctx, it.TmdbID)
+			path, err = s.tmdb().MoviePoster(ctx, it.TmdbID)
 		} else {
-			path, err = s.client.TVPoster(ctx, it.TmdbID)
+			path, err = s.tmdb().TVPoster(ctx, it.TmdbID)
 		}
 		if err != nil {
 			s.recordAPIError(it.ID, it.TmdbID, err)
@@ -220,7 +247,7 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 			noSource = true
 		} else {
-			rel, err := s.client.DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
+			rel, err := s.tmdb().DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
 			if err != nil {
 				_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
 				return noSource, err

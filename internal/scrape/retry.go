@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -34,15 +35,12 @@ func (s *Scraper) StartFailedRetry() bool {
 	if s == nil || !s.Enabled() {
 		return false
 	}
-	s.mu.Lock()
-	fullRunning := s.running
-	s.mu.Unlock()
-	if fullRunning {
-		return false
-	}
-
 	s.retryMu.Lock()
 	if s.retry.Running {
+		s.retryMu.Unlock()
+		return false
+	}
+	if !nightly.TryLock("scrape-retry") {
 		s.retryMu.Unlock()
 		return false
 	}
@@ -67,16 +65,16 @@ func (s *Scraper) StopFailedRetry() bool {
 }
 
 func (s *Scraper) runFailedRetry(ctx context.Context) {
-	items, err := s.db.FailedScrapeItems()
+	total, err := s.db.CountFailedScrapeItems()
 	if err != nil {
 		s.finishRetry(err, false)
 		return
 	}
 
 	s.retryMu.Lock()
-	s.retry.Total = len(items)
+	s.retry.Total = total
 	s.retryMu.Unlock()
-	if len(items) == 0 {
+	if total == 0 {
 		s.finishRetry(nil, false)
 		return
 	}
@@ -130,19 +128,37 @@ func (s *Scraper) runFailedRetry(ctx context.Context) {
 		}()
 	}
 
-loop:
-	for _, it := range items {
-		select {
-		case jobs <- it:
-		case <-ctx.Done():
-			break loop
+	afterID := ""
+	processedTotal := int64(0)
+	var feedErr error
+feed:
+	for {
+		items, qerr := s.db.FailedScrapeItemsPage(afterID, backfillPageSize)
+		if qerr != nil {
+			feedErr = qerr
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+		afterID = items[len(items)-1].ID
+		processedTotal += int64(len(items))
+		for _, it := range items {
+			select {
+			case jobs <- it:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
 	stopped := ctx.Err() != nil
-	if !stopped && failN.Load() == int64(len(items)) {
+	if feedErr != nil {
+		s.log.Warn("failed retry page query failed", "err", feedErr)
+	}
+	if !stopped && processedTotal > 0 && failN.Load() == processedTotal {
 		s.finishRetry(errors.New("全部条目重试仍失败，多为 TMDB ID 失效，请手动识别"), false)
 		return
 	}
@@ -201,4 +217,5 @@ func (s *Scraper) finishRetry(err error, stopped bool) {
 	}
 	s.retryCancel = nil
 	s.retryMu.Unlock()
+	nightly.Unlock("scrape-retry")
 }

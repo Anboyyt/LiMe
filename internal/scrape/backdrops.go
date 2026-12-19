@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 	"lime/internal/tmdb"
 )
@@ -40,7 +41,11 @@ func (s *Scraper) StartBackdropBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	if !nightly.TryLock("backdrop") {
+		s.backdropMu.Unlock()
+		return false
+	}
+	ctx, cancel := s.newBackfillContext()
 	s.backdrop = BackdropStatus{Running: true}
 	s.backdropCancel = cancel
 	s.backdropMu.Unlock()
@@ -63,14 +68,18 @@ func (s *Scraper) StopBackdropBackfill() bool {
 }
 
 func (s *Scraper) runBackdropBackfill(ctx context.Context) {
-	items, err := s.db.BackdropBackfillItems()
+	total, err := s.db.CountBackdropBackfillItems()
 	if err != nil {
 		s.finishBackdrop(err)
 		return
 	}
 	s.backdropMu.Lock()
-	s.backdrop.Total = len(items)
+	s.backdrop.Total = total
 	s.backdropMu.Unlock()
+	if total == 0 {
+		s.finishBackdrop(nil)
+		return
+	}
 
 	// 下载原图是纯 I/O；并发太高会让 TMDB 代理更容易超时。
 	workers := s.cfg.BackdropWorkers
@@ -101,18 +110,40 @@ func (s *Scraper) runBackdropBackfill(ctx context.Context) {
 		}()
 	}
 
-loop:
-	for _, it := range items {
-		select {
-		case jobs <- it:
-		case <-ctx.Done():
-			break loop
+	afterID := ""
+	processedTotal := int64(0)
+	var feedErr error
+feed:
+	for {
+		items, qerr := s.db.BackdropBackfillItemsPage(afterID, backfillPageSize)
+		if qerr != nil {
+			feedErr = qerr
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+		afterID = items[len(items)-1].ID
+		processedTotal += int64(len(items))
+		for _, it := range items {
+			select {
+			case jobs <- it:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
-	if n := int64(len(items)); n > 0 && failed.Load() == n {
+	if ctx.Err() != nil {
+		s.finishBackdrop(nil)
+		return
+	}
+	if feedErr != nil {
+		s.log.Warn("backdrop candidate page failed", "err", feedErr)
+	}
+	if processedTotal > 0 && failed.Load() == processedTotal {
 		s.finishBackdrop(errors.New("全部条目下载失败，检查 TMDB Key / 代理"))
 		return
 	}
@@ -125,9 +156,12 @@ func (s *Scraper) finishBackdrop(err error) {
 	s.backdrop.LastFinished = time.Now().Unix()
 	if err != nil {
 		s.backdrop.LastError = err.Error()
+	} else {
+		s.backdrop.LastError = ""
 	}
 	s.backdropCancel = nil
 	s.backdropMu.Unlock()
+	nightly.Unlock("backdrop")
 }
 
 // refreshBackdrop 为一部电影/剧集挑分辨率最高的背景图，按 original 重新下载。
@@ -140,9 +174,9 @@ func (s *Scraper) refreshBackdrop(ctx context.Context, it store.BackdropItem) er
 		err error
 	)
 	if it.Type == store.TypeMovie {
-		set, err = s.client.MovieImageSet(ctx, it.TmdbID)
+		set, err = s.tmdb().MovieImageSet(ctx, it.TmdbID)
 	} else {
-		set, err = s.client.TVImageSet(ctx, it.TmdbID)
+		set, err = s.tmdb().TVImageSet(ctx, it.TmdbID)
 	}
 	if err != nil {
 		s.recordAPIError(it.ID, it.TmdbID, err)
@@ -156,7 +190,7 @@ func (s *Scraper) refreshBackdrop(ctx context.Context, it store.BackdropItem) er
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		return nil
 	}
-	rel, err := s.client.DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
+	rel, err := s.tmdb().DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
 		return err

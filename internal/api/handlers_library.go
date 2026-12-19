@@ -200,15 +200,12 @@ func (h *Handler) mediaUpdated(w http.ResponseWriter, r *http.Request) {
 }
 
 // scrapeItems 只刮削刚入库的条目，避免等大批量刮削跑完。
+// 走入库合并队列，避免连续入库时每批各起一个 goroutine。
 func (h *Handler) scrapeItems(ids []string) {
 	if h.scraper == nil || !h.scraper.Enabled() || len(ids) == 0 {
 		return
 	}
-	go func() {
-		if _, err := h.scraper.ScrapeItems(ids); err != nil {
-			h.log.Debug("ingest scrape skipped", "items", len(ids), "err", err)
-		}
-	}()
+	h.EnqueueIngestedItems(ids)
 }
 
 // scrapeAfterIngest 在入库通知处理完后异步补刮削。

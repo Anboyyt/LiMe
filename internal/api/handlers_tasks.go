@@ -102,6 +102,9 @@ func failureKinds(reasons []library.FailureReason) string {
 const (
 	backupAtPrevKey = "backup_daily_at_prev"
 	coverAtPrevKey  = "cover_daily_at_prev"
+
+	// DefaultCoverDailyAt 是封面预生成的默认时间，调度器和面板共用。
+	DefaultCoverDailyAt = "02:30"
 )
 
 // webTasksActive 汇总当前后台在跑什么、定时任务下次什么时候跑。
@@ -527,7 +530,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 
 	// ---- 库封面预生成（每日定时）----
 	{
-		coverAt := "04:10"
+		coverAt := DefaultCoverDailyAt
 		if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 			coverAt = v
 		}
@@ -536,13 +539,24 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(coverAt), "off") {
 			state, detail, coverAt = "off", "已关闭定时预生成", ""
 			action = taskAction{Key: "enable", Label: "开启定时"}
+		} else if coverRunning.Load() {
+			state = "running"
+			detail = "正在预生成封面"
+		} else if t, ok := lastByKind["covers"]; ok {
+			detail = t.Detail
+			if t.Status == "error" {
+				state = "error"
+			} else if t.Status == "partial" {
+				state = "partial"
+			}
 		}
 		tasks = append(tasks, taskActivity{
 			Key: "covers", Title: "库封面预生成", Category: "task",
 			State: state, Detail: detail,
-			Schedule:  dailySchedule(coverAt),
-			NextRunAt: nextDailyUnix(coverAt, now),
-			Actions:   []taskAction{{Key: "run", Label: "立即生成"}, action},
+			LastFinished: lastFinished("covers"),
+			Schedule:     dailySchedule(coverAt),
+			NextRunAt:    nextDailyUnix(coverAt, now),
+			Actions:      []taskAction{{Key: "run", Label: "立即生成"}, action},
 		})
 	}
 
@@ -867,9 +881,9 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 	case "covers":
 		switch action {
 		case "run":
-			go h.PreGenerateCovers()
+			go h.RunPreGenerateCovers("手动")
 		case "disable":
-			cur := "02:30"
+			cur := DefaultCoverDailyAt
 			if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 				cur = strings.TrimSpace(v)
 			}
@@ -881,7 +895,7 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "enable":
-			at := "02:30"
+			at := DefaultCoverDailyAt
 			if v, err := h.db.GetSetting(coverAtPrevKey); err == nil {
 				if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
 					at = v

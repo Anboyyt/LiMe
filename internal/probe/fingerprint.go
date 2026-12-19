@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -32,8 +33,10 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 		return false
 	}
 	key := fmt.Sprintf("%s|%d", seriesID, season)
+	now := time.Now()
 	p.fpMu.Lock()
-	if last, ok := p.fpSeasonLast[key]; ok && time.Since(last) < 30*time.Minute {
+	p.pruneFingerprintMapsLocked(now)
+	if last, ok := p.fpSeasonLast[key]; ok && now.Sub(last) < 30*time.Minute {
 		// 上次已经覆盖了这批新集才跳过；有新集进来就放行。
 		covered := len(focus) == 0
 		if !covered {
@@ -54,11 +57,34 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 
 	if !p.fpRunning.CompareAndSwap(false, true) {
 		// 已有别的季在跑：新集入库触发的请求 5 分钟后再试一次，
-		// 避免刚好撞上就永久漏掉；播放触发的请求交给下次播放/夜间预热。
+		// 避免刚好撞上就永久漏掉。同一季的多个触发合并成一个待办，
+		// 不再每次触发都起一个定时器。
 		if len(focus) > 0 {
-			time.AfterFunc(5*time.Minute, func() {
-				p.startSeasonFingerprint(seriesID, season, focus)
-			})
+			schedule := false
+			p.fpMu.Lock()
+			set := p.fpRetryPending[key]
+			if set == nil {
+				set = make(map[string]bool, len(focus))
+				p.fpRetryPending[key] = set
+				schedule = true
+			}
+			for _, id := range focus {
+				set[id] = true
+			}
+			p.fpMu.Unlock()
+			if schedule {
+				time.AfterFunc(5*time.Minute, func() {
+					p.fpMu.Lock()
+					pending := p.fpRetryPending[key]
+					delete(p.fpRetryPending, key)
+					p.fpMu.Unlock()
+					ids := make([]string, 0, len(pending))
+					for id := range pending {
+						ids = append(ids, id)
+					}
+					p.startSeasonFingerprint(seriesID, season, ids)
+				})
+			}
 		}
 		return false
 	}
@@ -114,6 +140,20 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 		_ = p.db.SetSegmentTargetStatus(seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
 	}()
 	return true
+}
+
+// pruneFingerprintMapsLocked 定期清掉超过 24 小时的指纹去重/采样记录。
+// 调用方必须持有 fpMu。指纹本身最多重跑就是一天一次，旧记录没有保留价值。
+func (p *Prober) pruneFingerprintMapsLocked(now time.Time) {
+	if len(p.fpSeasonLast) < 1024 && len(p.fpSeasonFocus) < 1024 {
+		return
+	}
+	for k, t := range p.fpSeasonLast {
+		if now.Sub(t) > 24*time.Hour {
+			delete(p.fpSeasonLast, k)
+			delete(p.fpSeasonFocus, k)
+		}
+	}
 }
 
 // WarmMissingFingerprints 给夜间回填用：找一季还没有 Intro/Outro 的剧跑指纹。
@@ -725,6 +765,11 @@ func longestRun(a, b []float64, lag int) (fpSpan, fpSpan) {
 
 // audioEnvelope 取一段音频，压成 0.5 秒 RMS 包络（z-score 归一化）。
 func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, error) {
+	// 先拿后台共享门再拿上游槽位：独占任务（扫描/刮削/备份）排队时不再放行
+	// 新的音频分析，也不会占着上游槽位空等。
+	if nightly.RLock(context.Background(), "fingerprint") {
+		defer nightly.RUnlock()
+	}
 	release := p.acquireUpstream(false)
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -777,6 +822,9 @@ func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, er
 }
 
 func (p *Prober) probeRuntime(rawURL string) float64 {
+	if nightly.RLock(context.Background(), "fingerprint") {
+		defer nightly.RUnlock()
+	}
 	release := p.acquireUpstream(false)
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

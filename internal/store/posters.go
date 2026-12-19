@@ -114,3 +114,48 @@ func (d *DB) CountPosterRefs(rel string) (int, error) {
 	err := d.QueryRow(`SELECT COUNT(*) FROM items WHERE image_path = ?`, rel).Scan(&n)
 	return n, err
 }
+
+// PosterBackfillItemsPage 按 id 游标分页返回海报回填条目。
+// SQL 先排除 local: 和明显不是 TMDB 缓存的路径，再在 Go 里用 TMDBImagePath 校验。
+func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.Query(
+		`SELECT id, type, tmdb_id, image_path
+		   FROM items
+		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND id > ?
+		    AND (image_path IS NULL OR image_path = '' OR image_path LIKE 'images/%')
+		  ORDER BY id LIMIT ?`,
+		TypeMovie, TypeSeries, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PosterItem, 0, limit)
+	for rows.Next() {
+		var it PosterItem
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath); err != nil {
+			return nil, err
+		}
+		if it.ImagePath != "" && !TMDBImagePath(it.ImagePath) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// CountPosterBackfillItems 返回海报回填候选总数（面板上传封面不计入）。
+func (d *DB) CountPosterBackfillItems() (int, error) {
+	var n int
+	err := d.QueryRow(
+		`SELECT COUNT(*) FROM items
+		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND (image_path IS NULL OR image_path = ''
+		         OR (image_path LIKE 'images/%' AND image_path NOT LIKE '%-primary-%'))`,
+		TypeMovie, TypeSeries).Scan(&n)
+	return n, err
+}

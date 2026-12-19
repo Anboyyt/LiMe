@@ -15,15 +15,15 @@ func (s *Scraper) Search(ctx context.Context, kind, query, year string) ([]tmdb.
 	if !s.Enabled() {
 		return nil, errors.New("tmdb api key not configured")
 	}
-	return s.client.Search(ctx, kind, query, year)
+	return s.tmdb().Search(ctx, kind, query, year)
 }
 
 // ImageURL 拼出 TMDB 图片地址，供搜索结果缩略图使用。
 func (s *Scraper) ImageURL(path, size string) string {
-	if s.client == nil {
+	if s.tmdb() == nil {
 		return ""
 	}
-	return s.client.ImageURL(path, size)
+	return s.tmdb().ImageURL(path, size)
 }
 
 // Reidentify 手动指定 TMDB ID 并触发重新刮削。电影直接重刮；

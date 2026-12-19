@@ -101,3 +101,50 @@ func (d *DB) ClearImageRefs(missing []string) (int64, error) {
 	}
 	return total, nil
 }
+
+// MissingArtworkCandidatesPage 按 id 游标分页取缺图候选，避免一次性把
+// 大库的全部缺图条目加载进内存。
+func (d *DB) MissingArtworkCandidatesPage(noSourceBefore, retryBefore int64, afterID string, limit int) ([]MissingArtworkItem, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.Query(`
+SELECT id, type, tmdb_id, image_path, backdrop_path
+FROM items
+WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')
+  AND (art_checked_at = 0
+       OR (art_missing = 1 AND art_checked_at < ?)
+       OR (art_missing = 0 AND art_checked_at < ?))
+  AND id > ?
+ORDER BY id LIMIT ?`,
+		TypeMovie, TypeSeries, noSourceBefore, retryBefore, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]MissingArtworkItem, 0, limit)
+	for rows.Next() {
+		var it MissingArtworkItem
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath, &it.BackdropPath); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// CountMissingArtworkCandidates 返回缺图候选总数，供面板进度使用。
+func (d *DB) CountMissingArtworkCandidates(noSourceBefore, retryBefore int64) (int, error) {
+	var n int
+	err := d.QueryRow(`
+SELECT COUNT(*) FROM items
+WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')
+  AND (art_checked_at = 0
+       OR (art_missing = 1 AND art_checked_at < ?)
+       OR (art_missing = 0 AND art_checked_at < ?))`,
+		TypeMovie, TypeSeries, noSourceBefore, retryBefore).Scan(&n)
+	return n, err
+}

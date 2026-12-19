@@ -598,7 +598,8 @@ WHERE e.type = 'Episode' AND e.scraped_at > 0 AND s.tmdb_id <> ''
   AND e.parent_index_number > 0
   AND (e.image_path = '' OR e.image_path = s.image_path)
   AND se.episode_stills_checked_at < ?
-ORDER BY s.tmdb_id, e.parent_index_number`, checkedBefore)
+ORDER BY s.tmdb_id, e.parent_index_number
+LIMIT ?`, checkedBefore, maxBackfillBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -764,7 +765,8 @@ LEFT JOIN items se ON se.id = e.season_id
 WHERE e.type = 'Episode' AND e.run_time_ticks = 0 AND e.scraped_at > 0
   AND s.tmdb_id <> '' AND e.parent_index_number > 0
   AND COALESCE(se.episode_runtime_checked_at, 0) < ?
-ORDER BY s.tmdb_id, e.parent_index_number`, checkedBefore)
+ORDER BY s.tmdb_id, e.parent_index_number
+LIMIT ?`, checkedBefore, maxBackfillBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -1835,4 +1837,47 @@ func toAnyArgs(vals []string) []any {
 		out[i] = v
 	}
 	return out
+}
+
+// SeriesSeasonsForStillsPage 按季 id 游标分页取已刮削、带 TMDB ID 的季。
+func (d *DB) SeriesSeasonsForStillsPage(afterID string, limit int) ([]SeriesSeason, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := d.Query(`
+SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
+FROM items e
+JOIN items s ON s.id = e.series_id
+JOIN items se ON se.id = e.season_id
+WHERE e.type = 'Episode' AND e.scraped_at > 0 AND s.tmdb_id <> ''
+  AND se.id > ?
+ORDER BY se.id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]SeriesSeason, 0, limit)
+	for rows.Next() {
+		var ss SeriesSeason
+		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season); err != nil {
+			return nil, err
+		}
+		out = append(out, ss)
+	}
+	return out, rows.Err()
+}
+
+// CountSeriesSeasonsForStills 返回需要重下剧照的季总数。
+func (d *DB) CountSeriesSeasonsForStills() (int, error) {
+	var n int
+	err := d.QueryRow(`
+SELECT COUNT(*) FROM (
+  SELECT DISTINCT se.id
+  FROM items e
+  JOIN items s ON s.id = e.series_id
+  JOIN items se ON se.id = e.season_id
+  WHERE e.type = 'Episode' AND e.scraped_at > 0 AND s.tmdb_id <> ''
+)`).Scan(&n)
+	return n, err
 }

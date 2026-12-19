@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -63,6 +65,10 @@ func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) doBackup() (name, dir string, size int64, removed int, err error) {
 	h.backupMu.Lock()
 	defer h.backupMu.Unlock()
+	if !nightly.Lock(context.Background(), "backup") {
+		return "", "", 0, 0, fmt.Errorf("backup canceled")
+	}
+	defer nightly.Unlock("backup")
 
 	start := time.Now()
 	dir = h.backupDir()

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"lime/internal/config"
+	"lime/internal/nightly"
 	"lime/internal/store"
 	"lime/internal/tmdb"
 )
@@ -38,7 +39,7 @@ type Status struct {
 type Scraper struct {
 	cfg    config.Config
 	db     *store.DB
-	client *tmdb.Client
+	client atomic.Pointer[tmdb.Client]
 	log    *slog.Logger
 
 	mu           sync.Mutex
@@ -139,10 +140,11 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 		episodeStills = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
 	}
 	s := &Scraper{
-		cfg: cfg, db: db, client: client, log: log.With("component", "scrape"),
+		cfg: cfg, db: db, log: log.With("component", "scrape"),
 		workers: workers, paceInterval: interval, timeout: timeout,
 		posterSize: posterSize, backdropSize: backdropSize, stillSize: stillSize, episodeStills: episodeStills,
 	}
+	s.client.Store(client)
 	// 面板里保存的时长上限优先于环境变量，单位是秒；0 表示不限。
 	if v, err := db.GetSetting(scrapeTimeoutKey); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
@@ -341,6 +343,9 @@ func (s *Scraper) SetEpisodeStills(on bool) error {
 
 const scrapeStatusKey = "scrape_status"
 
+// backfillPageSize 是回填类任务每次从数据库读取的条目数，避免大库一次性加载全部候选。
+const backfillPageSize = 500
+
 // recheckInterval 是「补缺任务」的重试间隔。TMDB 本身没有评分/类型/
 // 时长的条目，每天重查没有意义；隔 30 天再试一次，也能覆盖
 // TMDB 后来补数据的情况。
@@ -386,7 +391,18 @@ func (s *Scraper) saveStatus() {
 	_ = s.db.SetSetting(scrapeStatusKey, string(raw))
 }
 
-func (s *Scraper) Enabled() bool { return s != nil && s.client.Enabled() }
+// tmdb 返回当前 TMDB 客户端。改 Key/代理时用原子替换，避免和正在跑的请求竞争。
+func (s *Scraper) tmdb() *tmdb.Client {
+	if s == nil {
+		return nil
+	}
+	return s.client.Load()
+}
+
+func (s *Scraper) Enabled() bool {
+	c := s.tmdb()
+	return c != nil && c.Enabled()
+}
 
 // Cancel 请求停止当前整库刮削。没有任务在跑时返回 false。
 func (s *Scraper) Cancel() bool {
@@ -565,7 +581,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 	if seasonNo < 0 {
 		seasonNo = 0
 	}
-	sd, err := s.client.SeasonDetail(ctx, it.TmdbID, seasonNo)
+	sd, err := s.tmdb().SeasonDetail(ctx, it.TmdbID, seasonNo)
 	if err != nil {
 		return err
 	}
@@ -587,7 +603,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 		}
 		image := poster
 		if s.EpisodeStills() && ep.StillPath != "" {
-			if still, err := s.client.DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err == nil && still != "" {
+			if still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err == nil && still != "" {
 				image = still
 			} else if err != nil {
 				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
@@ -622,6 +638,20 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 	s.aborted.Store(false)
 	s.mu.Unlock()
 	s.saveStatus()
+
+	// 和扫描/图片回填/重试/备份/封面等独占任务串行；等待期间可以取消。
+	if !nightly.Lock(ctx, "scrape") {
+		s.mu.Lock()
+		s.running = false
+		s.cancel = nil
+		s.lastFinished = time.Now().Unix()
+		s.mu.Unlock()
+		s.markPartial(0)
+		s.saveStatus()
+		s.log.Info(label+" stopped while waiting", "event", "scrape.cancel_wait")
+		return 0, nil
+	}
+	defer nightly.Unlock("scrape")
 
 	start := time.Now()
 	processed, err := fn(ctx)
@@ -664,6 +694,15 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 	s.log.Info(label+" finished", "event", "scrape.finish", "items", processed, "dur", time.Since(start).String(),
 		"err", err, "partial", partial, "note", note)
 	return processed, err
+}
+
+// newBackfillContext 给图片回填任务创建带单次超时的 ctx，和整库刮削共用同一设置。
+func (s *Scraper) newBackfillContext() (context.Context, context.CancelFunc) {
+	timeout := s.Timeout()
+	if timeout <= 0 {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithTimeout(context.Background(), timeout)
 }
 
 // newRunContext 创建本次运行的 ctx。timeout<=0 表示不设时长上限。
@@ -1088,7 +1127,7 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
-		m, err := s.client.Movie(ctx, it.TmdbID)
+		m, err := s.tmdb().Movie(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("rating movie failed", "item", it.ID, "err", err)
 			s.noteTMDBError(err)
@@ -1110,7 +1149,7 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
-		tv, err := s.client.TVShow(ctx, it.TmdbID)
+		tv, err := s.tmdb().TVShow(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("rating series failed", "item", it.ID, "err", err)
 			s.noteTMDBError(err)
@@ -1137,7 +1176,7 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 		if ctx.Err() != nil {
 			return count
 		}
-		sd, err := s.client.SeasonDetail(ctx, ss.TmdbID, ss.Season)
+		sd, err := s.tmdb().SeasonDetail(ctx, ss.TmdbID, ss.Season)
 		if err != nil {
 			s.log.Warn("stills season failed", "series", ss.SeriesID, "season", ss.Season, "err", err)
 			s.advance()
@@ -1155,7 +1194,7 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 			if err != nil {
 				continue
 			}
-			still, err := s.client.DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir)
+			still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir)
 			if err != nil {
 				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
 				continue
@@ -1186,7 +1225,7 @@ func (s *Scraper) backfillGenres(ctx context.Context, movies, series []*store.It
 		if ctx.Err() != nil {
 			return count
 		}
-		m, err := s.client.Movie(ctx, it.TmdbID)
+		m, err := s.tmdb().Movie(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("genres movie failed", "item", it.ID, "err", err)
 		} else {
@@ -1209,7 +1248,7 @@ func (s *Scraper) backfillGenres(ctx context.Context, movies, series []*store.It
 		if ctx.Err() != nil {
 			return count
 		}
-		tv, err := s.client.TVShow(ctx, it.TmdbID)
+		tv, err := s.tmdb().TVShow(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("genres series failed", "item", it.ID, "err", err)
 		} else {
@@ -1346,7 +1385,7 @@ func (s *Scraper) backfillAvatars(ctx context.Context, movies, series []*store.I
 				}
 				ok := false
 				if j.series {
-					tv, err := s.client.TVShow(ctx, j.item.TmdbID)
+					tv, err := s.tmdb().TVShow(ctx, j.item.TmdbID)
 					if err != nil {
 						s.log.Warn("avatar series failed", "item", j.item.ID, "err", err)
 					} else {
@@ -1358,7 +1397,7 @@ func (s *Scraper) backfillAvatars(ctx context.Context, movies, series []*store.I
 						}
 					}
 				} else {
-					m, err := s.client.Movie(ctx, j.item.TmdbID)
+					m, err := s.tmdb().Movie(ctx, j.item.TmdbID)
 					if err != nil {
 						s.log.Warn("avatar movie failed", "item", j.item.ID, "err", err)
 					} else {
@@ -1400,7 +1439,7 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 		if ctx.Err() != nil || s.aborted.Load() {
 			return count
 		}
-		m, err := s.client.Movie(ctx, it.TmdbID)
+		m, err := s.tmdb().Movie(ctx, it.TmdbID)
 		if err != nil {
 			s.log.Warn("runtime movie failed", "item", it.ID, "err", err)
 			s.noteTMDBError(err)
@@ -1425,14 +1464,14 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 		}
 		fallback, ok := tvRuntime[ss.TmdbID]
 		if !ok {
-			if tv, err := s.client.TVShow(ctx, ss.TmdbID); err == nil && len(tv.EpisodeRunTime) > 0 {
+			if tv, err := s.tmdb().TVShow(ctx, ss.TmdbID); err == nil && len(tv.EpisodeRunTime) > 0 {
 				fallback = tv.EpisodeRunTime[0]
 			}
 			tvRuntime[ss.TmdbID] = fallback
 			s.pace()
 		}
 
-		sd, err := s.client.SeasonDetail(ctx, ss.TmdbID, ss.Season)
+		sd, err := s.tmdb().SeasonDetail(ctx, ss.TmdbID, ss.Season)
 		if err != nil {
 			s.log.Warn("runtime season failed", "series", ss.SeriesID, "season", ss.Season, "err", err)
 			s.noteTMDBError(err)
@@ -1503,7 +1542,7 @@ func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID s
 		_ = s.db.ClearScrapeFailure(itemID, store.FailureLogo)
 		return "", true
 	}
-	rel, err := s.client.DownloadImage(ctx, path, tmdb.LogoSize, s.cfg.DataDir)
+	rel, err := s.tmdb().DownloadImage(ctx, path, tmdb.LogoSize, s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download logo failed", "item", itemID, "err", err)
 		_ = s.db.RecordScrapeFailure(itemID, store.FailureLogo, err.Error())
@@ -1514,13 +1553,13 @@ func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID s
 }
 
 func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
-	m, err := s.client.Movie(ctx, it.TmdbID)
+	m, err := s.tmdb().Movie(ctx, it.TmdbID)
 	if err != nil {
 		return err
 	}
 	s.savePeople(m.Credits.Cast)
 
-	poster, err := s.client.DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
+	poster, err := s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download poster failed", "item", it.ID, "err", err)
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
@@ -1549,7 +1588,7 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		return err
 	}
 
-	backdrop, err := s.client.DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+	backdrop, err := s.tmdb().DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
@@ -1571,9 +1610,9 @@ func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
 		err   error
 	)
 	if it.Type == store.TypeMovie {
-		logos, err = s.client.MovieImages(ctx, it.TmdbID)
+		logos, err = s.tmdb().MovieImages(ctx, it.TmdbID)
 	} else {
-		logos, err = s.client.TVImages(ctx, it.TmdbID)
+		logos, err = s.tmdb().TVImages(ctx, it.TmdbID)
 	}
 	if err != nil {
 		return err
@@ -1586,13 +1625,13 @@ func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
 }
 
 func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
-	tv, err := s.client.TVShow(ctx, it.TmdbID)
+	tv, err := s.tmdb().TVShow(ctx, it.TmdbID)
 	if err != nil {
 		return err
 	}
 	s.savePeople(tv.Credits.Cast)
 
-	poster, err := s.client.DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
+	poster, err := s.tmdb().DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download poster failed", "item", it.ID, "err", err)
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
@@ -1620,7 +1659,7 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		return err
 	}
 
-	backdrop, err := s.client.DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+	backdrop, err := s.tmdb().DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
@@ -1644,12 +1683,12 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		seasonNo = 0
 	}
 
-	sd, err := s.client.SeasonDetail(ctx, it.TmdbID, seasonNo)
+	sd, err := s.tmdb().SeasonDetail(ctx, it.TmdbID, seasonNo)
 	if err != nil {
 		return err
 	}
 
-	poster, err := s.client.DownloadImage(ctx, sd.PosterPath, s.PosterSize(), s.cfg.DataDir)
+	poster, err := s.tmdb().DownloadImage(ctx, sd.PosterPath, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download season poster failed", "item", it.ID, "err", err)
 	}
@@ -1693,7 +1732,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 			image = poster
 		}
 		if s.EpisodeStills() && ep.StillPath != "" {
-			if still, err := s.client.DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err != nil {
+			if still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err != nil {
 				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
 			} else if still != "" {
 				image = still
@@ -1738,19 +1777,11 @@ func (s *Scraper) pace() {
 
 // SetCredentials 运行时更新 TMDB Key/代理（面板修改后立即生效）。
 func (s *Scraper) SetCredentials(keys []string, proxy string) error {
-	s.retryMu.Lock()
-	retrying := s.retry.Running
-	s.retryMu.Unlock()
-	s.mu.Lock()
-	if s.running || s.quick > 0 || retrying {
-		s.mu.Unlock()
-		return errors.New("刮削进行中，稍后再修改")
+	if s.maintenanceBusy() || nightly.ExclusiveBusy() {
+		return errors.New("后台任务进行中，稍后再修改")
 	}
-	s.cfg.TMDBAPIKeys = keys
-	s.cfg.TMDBProxy = proxy
-	s.mu.Unlock()
-
-	s.client = tmdb.New(keys, s.cfg.TMDBLanguage, s.cfg.TMDBBaseURL,
+	client := tmdb.New(keys, s.cfg.TMDBLanguage, s.cfg.TMDBBaseURL,
 		s.cfg.TMDBImageBase, proxy, s.log)
+	s.client.Store(client)
 	return nil
 }

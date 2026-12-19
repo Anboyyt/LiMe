@@ -22,6 +22,7 @@ import (
 
 	"lime/internal/activity"
 	"lime/internal/nfo"
+	"lime/internal/nightly"
 	"lime/internal/pinyin"
 	"lime/internal/store"
 	"lime/internal/strm"
@@ -433,6 +434,20 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 	s.lastStarted = startedAt
 	s.lastError = ""
 	s.mu.Unlock()
+	// 和刮削/备份/封面/启动维护等独占任务串行，避免同时抢 SQLite 写锁和磁盘。
+	// 等待期间可被面板「停止」取消。
+	if !nightly.Lock(ctx, "scan") {
+		s.mu.Lock()
+		s.running = false
+		s.cancel = nil
+		s.canceled = true
+		s.lastFinished = time.Now().Unix()
+		s.lastError = ""
+		s.mu.Unlock()
+		s.saveScanStatus()
+		return 0, ctx.Err()
+	}
+	defer nightly.Unlock("scan")
 	s.saveScanStatus()
 	runStart := time.Now()
 
@@ -537,6 +552,18 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	s.lastStarted = startedAt
 	s.lastError = ""
 	s.mu.Unlock()
+	if !nightly.Lock(ctx, "scan") {
+		s.mu.Lock()
+		s.running = false
+		s.cancel = nil
+		s.canceled = true
+		s.lastFinished = time.Now().Unix()
+		s.lastError = ""
+		s.mu.Unlock()
+		s.saveScanStatus()
+		return 0, ctx.Err()
+	}
+	defer nightly.Unlock("scan")
 	s.saveScanStatus()
 	// 单库扫描不经过 resetProgress 之外的重置路径，先清空失败统计，
 	// 避免 GetLibrary 失败时把上一轮的数字记到这次任务里。

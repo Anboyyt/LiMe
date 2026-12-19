@@ -195,3 +195,42 @@ func (d *DB) ScrapeHealth() (ScrapeHealth, error) {
 		&h.MissingPoster, &h.MissingBackdrop, &h.MissingArtwork, &h.NoArtwork)
 	return h, err
 }
+
+// FailedScrapeItemsPage 按条目 id 游标分页取失败重试候选。
+func (d *DB) FailedScrapeItemsPage(afterID string, limit int) ([]FailedScrapeItem, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.Query(`
+SELECT DISTINCT i.id, i.type, i.tmdb_id, i.name
+FROM scrape_failures f
+JOIN items i ON i.id = f.item_id
+WHERE i.type IN (?, ?, ?, ?) AND i.id > ?
+ORDER BY i.id LIMIT ?`, TypeMovie, TypeSeries, TypeSeason, TypeEpisode, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]FailedScrapeItem, 0, limit)
+	for rows.Next() {
+		var it FailedScrapeItem
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// CountFailedScrapeItems 返回去重后的失败条目总数。
+func (d *DB) CountFailedScrapeItems() (int, error) {
+	var n int
+	err := d.QueryRow(`
+SELECT COUNT(*) FROM (
+  SELECT DISTINCT i.id FROM scrape_failures f
+  JOIN items i ON i.id = f.item_id
+  WHERE i.type IN (?, ?, ?, ?)
+)`, TypeMovie, TypeSeries, TypeSeason, TypeEpisode).Scan(&n)
+	return n, err
+}

@@ -391,6 +391,15 @@ func (w *Watcher) reconcile(ctx context.Context) {
 		case <-time.After(15 * time.Second):
 		}
 	}
+	// 启动扫描刚结束（或面板刚扫过）时，本轮扫描已经做过同样的对账和清理，
+	// 再全量走一遍目录树只是重复消耗磁盘和内存。
+	if st := w.scanner.Status(); st.LastFinished > 0 &&
+		time.Since(time.Unix(st.LastFinished, 0)) < 15*time.Minute &&
+		!st.Canceled && st.LastError == "" {
+		w.log.Info("realtime reconcile skipped: recent scan already reconciled",
+			"last_finished", st.LastFinished)
+		return
+	}
 
 	start := time.Now()
 	roots := w.libraryRoots()
@@ -405,30 +414,34 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			continue
 		}
 
-		disk := make(map[string]struct{}, 4096)
+		// 用路径哈希集合代替整批字符串 map；遍历复用 scanner 的 walkLibraryTree，
+		// 保持软链接目录、本地视频和跳过目录的规则一致。
+		disk := make(map[uint64]string, 4096)
 		walkIncomplete := false
-		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				// 子目录读不到时不中断遍历，但这次对账的 disk 集合不完整，
-				// 后面绝不能按「disk 里没有 = 已删除」来删片源。
-				walkIncomplete = true
-				return nil
+		if err := walkLibraryTree(root, func(path string, isDir bool, _ fs.FileInfo) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if d.IsDir() {
+			if isDir {
 				// trailers/extras/sample 是附加内容，扫描器本来就不入库。
-				// reconcile 必须用同一套跳过规则，否则每次启动都会把它们
-				// 当成「库里缺失的新文件」重新入库并触发入库通知，下一轮扫描
-				// 再清掉，形成「每次重启重复通知」的死循环。
-				if path != root && (skipDirName(d.Name()) || extraDirNames[strings.ToLower(d.Name())]) {
-					return filepath.SkipDir
+				if path != root && (skipDirName(filepath.Base(path)) || extraDirNames[strings.ToLower(filepath.Base(path))]) {
+					return fs.SkipDir
 				}
 				return nil
 			}
-			if isSTRM(path) {
-				disk[path] = struct{}{}
+			if isMediaFile(path) {
+				disk[store.PathHash(path)] = path
 			}
 			return nil
+		}, func(p string, walkErr error) {
+			// 子目录读不到时不中断遍历，但这次对账的集合不完整，
+			// 后面绝不能按「disk 里没有 = 已删除」来删片源。
+			walkIncomplete = true
+			w.log.Warn("realtime reconcile: unreadable dir", "root", root, "dir", p, "err", walkErr)
 		}); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			w.log.Warn("realtime reconcile: walk failed", "root", root, "err", err)
 			continue
 		}
@@ -452,17 +465,18 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			continue
 		}
 
-		known := make(map[string]struct{}, len(dbPaths))
+		known := make(map[uint64]struct{}, len(dbPaths))
 		gone := make([]string, 0)
 		for _, p := range dbPaths {
-			known[p] = struct{}{}
-			if _, ok := disk[p]; !ok {
+			h := store.PathHash(p)
+			known[h] = struct{}{}
+			if _, ok := disk[h]; !ok {
 				gone = append(gone, p)
 			}
 		}
 		fresh := make([]string, 0)
-		for p := range disk {
-			if _, ok := known[p]; !ok {
+		for h, p := range disk {
+			if _, ok := known[h]; !ok {
 				fresh = append(fresh, p)
 			}
 		}
@@ -691,7 +705,7 @@ func (w *Watcher) handleEvent(fsw *fsnotify.Watcher, ev fsnotify.Event, pending 
 		return
 	}
 
-	if !isSTRM(ev.Name) {
+	if !isMediaFile(ev.Name) {
 		return
 	}
 	// Chmod 也收：部分同步工具只改 mtime（touch/utimensat），
@@ -716,7 +730,7 @@ func (w *Watcher) queueDir(dir string, recursive bool, pending map[string]struct
 			continue
 		}
 		p := filepath.Join(dir, e.Name())
-		if isSTRM(p) {
+		if isMediaFile(p) {
 			pending[p] = struct{}{}
 		}
 	}
@@ -748,7 +762,7 @@ func (w *Watcher) queueTree(root string, pending map[string]struct{}) {
 			}
 			return nil
 		}
-		if isSTRM(path) {
+		if isMediaFile(path) {
 			pending[path] = struct{}{}
 		}
 		return nil
@@ -788,6 +802,15 @@ func isSTRM(path string) bool {
 		return false
 	}
 	return strings.EqualFold(filepath.Ext(path), ".strm")
+}
+
+// isMediaFile 是实时监控/对账需要处理的媒体文件：STRM 和本地视频。
+// 和扫描器保持同一套规则。
+func isMediaFile(path string) bool {
+	if strings.HasPrefix(filepath.Base(path), "._") {
+		return false
+	}
+	return isSTRM(path) || isLocalVideo(path)
 }
 
 func skipDirName(name string) bool {

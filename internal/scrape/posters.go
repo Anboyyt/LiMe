@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lime/internal/nightly"
 	"lime/internal/store"
 )
 
@@ -27,7 +28,11 @@ func (s *Scraper) StartPosterBackfill() bool {
 		s.backdropMu.Unlock()
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	if !nightly.TryLock("poster") {
+		s.backdropMu.Unlock()
+		return false
+	}
+	ctx, cancel := s.newBackfillContext()
 	s.poster = BackfillStatus{Running: true}
 	s.posterCancel = cancel
 	s.backdropMu.Unlock()
@@ -50,14 +55,18 @@ func (s *Scraper) StopPosterBackfill() bool {
 }
 
 func (s *Scraper) runPosterBackfill(ctx context.Context) {
-	items, err := s.db.PosterBackfillItems()
+	total, err := s.db.CountPosterBackfillItems()
 	if err != nil {
 		s.finishPoster(err)
 		return
 	}
 	s.backdropMu.Lock()
-	s.poster.Total = len(items)
+	s.poster.Total = total
 	s.backdropMu.Unlock()
+	if total == 0 {
+		s.finishPoster(nil)
+		return
+	}
 
 	workers := s.cfg.BackdropWorkers
 	if workers <= 0 {
@@ -87,18 +96,40 @@ func (s *Scraper) runPosterBackfill(ctx context.Context) {
 		}()
 	}
 
-loop:
-	for _, it := range items {
-		select {
-		case jobs <- it:
-		case <-ctx.Done():
-			break loop
+	afterID := ""
+	processedTotal := int64(0)
+	var feedErr error
+feed:
+	for {
+		items, qerr := s.db.PosterBackfillItemsPage(afterID, backfillPageSize)
+		if qerr != nil {
+			feedErr = qerr
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+		afterID = items[len(items)-1].ID
+		processedTotal += int64(len(items))
+		for _, it := range items {
+			select {
+			case jobs <- it:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
-	if n := int64(len(items)); n > 0 && failed.Load() == n {
+	if ctx.Err() != nil {
+		s.finishPoster(nil)
+		return
+	}
+	if feedErr != nil {
+		s.log.Warn("poster candidate page failed", "err", feedErr)
+	}
+	if processedTotal > 0 && failed.Load() == processedTotal {
 		s.finishPoster(errors.New("全部条目下载失败，检查 TMDB Key / 代理"))
 		return
 	}
@@ -111,9 +142,12 @@ func (s *Scraper) finishPoster(err error) {
 	s.poster.LastFinished = time.Now().Unix()
 	if err != nil {
 		s.poster.LastError = err.Error()
+	} else {
+		s.poster.LastError = ""
 	}
 	s.posterCancel = nil
 	s.backdropMu.Unlock()
+	nightly.Unlock("poster")
 }
 
 // refreshPoster 重新取该条目当前语言的海报路径，按面板选择的尺寸下载并替换旧图。
@@ -128,9 +162,9 @@ func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error 
 		err  error
 	)
 	if it.Type == store.TypeMovie {
-		path, err = s.client.MoviePoster(ctx, it.TmdbID)
+		path, err = s.tmdb().MoviePoster(ctx, it.TmdbID)
 	} else {
-		path, err = s.client.TVPoster(ctx, it.TmdbID)
+		path, err = s.tmdb().TVPoster(ctx, it.TmdbID)
 	}
 	if err != nil {
 		s.recordAPIError(it.ID, it.TmdbID, err)
@@ -142,7 +176,7 @@ func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error 
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 		return nil
 	}
-	rel, err := s.client.DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
+	rel, err := s.tmdb().DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {
 		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
 		return err

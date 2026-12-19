@@ -62,6 +62,10 @@ type Handler struct {
 	ingestSource  string
 	ingestRunning bool
 
+	// ingestScrapeQ / ingestProbeQ 合并入库后的精准刮削与即时探测。
+	ingestScrapeQ *idBatchQueue
+	ingestProbeQ  *idBatchQueue
+
 	// 入站 Webhook 连续输错 token 的节流状态。
 	ingestAuthMu    sync.Mutex
 	ingestAuthFails int
@@ -170,8 +174,6 @@ type Handler struct {
 	probeCounts   [3]int // [0]=全部 [1]=收藏 [2]=收藏+在追
 
 	backupMu sync.Mutex
-	// coverMu 串行化库封面生成，避免多个客户端同时请求时重复渲染。
-	coverMu sync.Mutex
 
 	loginLimiter *loginLimiter
 }
@@ -181,15 +183,40 @@ type personDownload struct {
 	err  error
 }
 
-// refreshProbeCounts 每 10 分钟刷新一次待探测数量（modernc 扫描较慢，不能放在请求里）。
-func (h *Handler) refreshProbeCounts() {
-	time.Sleep(20 * time.Second)
-	for {
-		total, fav, watching := h.db.ProbePendingCounts()
-		h.probeCountsMu.Lock()
-		h.probeCounts = [3]int{total, fav, watching}
-		h.probeCountsMu.Unlock()
-		time.Sleep(10 * time.Minute)
+// refreshProbeCountsOnce 刷新一次待探测数量（modernc 扫描较慢，不能放在请求里）。
+func (h *Handler) refreshProbeCountsOnce() {
+	total, fav, watching := h.db.ProbePendingCounts()
+	h.probeCountsMu.Lock()
+	h.probeCounts = [3]int{total, fav, watching}
+	h.probeCountsMu.Unlock()
+}
+
+// runOpsSnapshot 统一刷新运维面板用到的全库统计快照。
+// 原来 stats / 待处理 / 探测计数 / 待分析计数各自起循环，管理员打开页面时
+// 会在不同时间反复扫大表；现在合并成一个心跳，无人看面板时全部跳过。
+func (h *Handler) runOpsSnapshot() {
+	// 启动后错开预热，避免多个全表查询同时把 SQLite 页缓存填满。
+	time.Sleep(5 * time.Second)
+	h.refreshStats()
+	time.Sleep(3 * time.Second)
+	h.refreshAttentionCache()
+	time.Sleep(12 * time.Second)
+	h.refreshProbeCountsOnce()
+	h.segmentPendingCached()
+	lastProbe := time.Now()
+	ticker := time.NewTicker(45 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		if !h.adminRecentlyActive(time.Now()) {
+			continue
+		}
+		h.refreshStats()
+		h.refreshAttentionCache()
+		if time.Since(lastProbe) >= 10*time.Minute {
+			h.refreshProbeCountsOnce()
+			lastProbe = time.Now()
+		}
+		h.segmentPendingCached()
 	}
 }
 
@@ -253,26 +280,38 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		"resolve", h.resolveModeLabel(),
 		"direct_stream_url", h.directModeLabel(),
 		"stream_auth", h.streamAuth.Load())
-	// 全库统计和图片目录统计都不适合等用户点开页面才算；后台先热一次。
-	// 错开执行：多个全表扫描同时跑会把不同连接的 SQLite 页缓存一起填满，
-	// 启动瞬间容器内存会冲到很高，其实随后都会被回收。
-	go func() {
-		time.Sleep(5 * time.Second)
-		h.refreshStats()
-		ticker := time.NewTicker(45 * time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			if h.adminRecentlyActive(time.Now()) {
-				h.refreshStats()
-			}
-		}
-	}()
+	// 全库统计/待处理/探测/待分析计数的后台刷新统一在一个循环里。
+	go h.runOpsSnapshot()
 	if h.scraper != nil {
 		go func() {
 			time.Sleep(5 * time.Second)
 			_, _ = h.scraper.StorageStats()
 		}()
 	}
+	// 入库合并队列：刮削等 3 秒合并连续批次，探测等 1 秒尽快开始。
+	h.ingestScrapeQ = newIDBatchQueue(3*time.Second, func(ids []string) {
+		if h.scraper == nil || !h.scraper.Enabled() {
+			return
+		}
+		n, err := h.scraper.ScrapeItems(ids)
+		if err != nil {
+			h.log.Debug("ingest scrape skipped", "items", len(ids), "err", err)
+			return
+		}
+		h.log.Info("ingest scrape done", "items", len(ids), "scraped", n)
+	})
+	h.ingestProbeQ = newIDBatchQueue(time.Second, func(ids []string) {
+		if h.prober == nil {
+			return
+		}
+		for i, id := range ids {
+			if i >= 40 {
+				break
+			}
+			h.prober.PrefetchExternalItem(id)
+		}
+		h.prober.WarmIngestedItems(ids)
+	})
 	h.notifier = notify.New(h.tgConfig(), log)
 	h.ingestNotifier = notify.New(h.ingestTGConfig(), log)
 	h.webhook = notify.NewWebhook(h.webhookConfig(), log)
@@ -285,25 +324,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	h.prober.StartWarmup(h.warmupConfig())
 	go h.runHealthMonitor()
 	h.prober.SetSegmentsEnabled(h.segmentExtractEnabled())
-	// 待处理页的计数要扫一遍电影/剧集。启动后先算一次，之后每 50 秒
-	// 后台重算，保证用户打开面板时永远命中缓存，不会撞上冷启动。
-	go func() {
-		time.Sleep(8 * time.Second)
-		h.refreshAttentionCache()
-		ticker := time.NewTicker(50 * time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			if h.adminRecentlyActive(time.Now()) {
-				h.refreshAttentionCache()
-			}
-		}
-	}()
-	go h.refreshProbeCounts() // 内部先等 20 秒
 	go h.runLoginLogPrune()
-	go func() {
-		time.Sleep(10 * time.Second)
-		h.segmentPendingCached()
-	}()
 
 	appFS, err := webui.AppFS()
 	if err != nil {
@@ -313,9 +334,13 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 }
 
 // QueueIngestProbe 实时监控发现新条目后立即排队探测/片段分析，
-// 不再等夜间探测窗口。由 cmd/lime 的 onIngest 回调调用。
+// 不再等夜间探测窗口。保留给旧调用方，内部走合并队列。
 func (h *Handler) QueueIngestProbe(ids []string) {
 	if h == nil || h.prober == nil {
+		return
+	}
+	if h.ingestProbeQ != nil {
+		h.ingestProbeQ.Enqueue(ids)
 		return
 	}
 	n := 0

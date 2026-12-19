@@ -1,10 +1,180 @@
-// Package nightly 提供夜间维护任务的进程内互斥锁。
+// Package nightly 提供后台任务共享门控。
 //
-// 扫描、备份、刮削、封面和片源探测都跑在同一个进程里；用一把锁让它们
-// 顺序执行，避免大库上扫描和探测同时抢 CPU、磁盘和 115/123 CDN。
+// 扫描、备份、刮削、图片回填、封面和启动维护属于「独占」任务：同一时间只能
+// 跑一个，且会阻塞后台探测/指纹分析这类可暂停任务。探测低优先级批次和音频
+// 指纹分析属于「共享」任务：彼此可以并行，但独占任务到来后不再放行新任务，
+// 等在跑的一小步结束后独占任务即可进入。
+//
+// 用带写者优先的读写门实现：独占任务 = 写锁，后台小任务 = 读锁。
+// 这样探测调度不再需要拿着锁等 10 分钟，也不会在锁释放后仍有 worker 偷偷跑。
 package nightly
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
-// Mu 是夜间维护任务共享锁。探测每批结束时释放，其他任务可以插队。
-var Mu sync.Mutex
+// Gate 是写者优先的独占/共享门。
+type Gate struct {
+	mu             sync.Mutex
+	exclusive      string
+	writersWaiting int
+	shared         int
+	wake           chan struct{}
+}
+
+// NewGate 创建一个空门。
+func NewGate() *Gate {
+	return &Gate{wake: make(chan struct{})}
+}
+
+func (g *Gate) broadcastLocked() {
+	close(g.wake)
+	g.wake = make(chan struct{})
+}
+
+// AttemptLock 尝试立即获取独占权，不等待。成功时返回 true。
+func (g *Gate) AttemptLock(owner string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.exclusive != "" || g.shared > 0 || g.writersWaiting > 0 {
+		return false
+	}
+	g.exclusive = owner
+	return true
+}
+
+// Lock 等待获取独占权；ctx 取消时返回 false。nil ctx 视为 Background。
+func (g *Gate) Lock(ctx context.Context, owner string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	g.mu.Lock()
+	for {
+		if g.exclusive == "" && g.shared == 0 && g.writersWaiting == 0 {
+			g.exclusive = owner
+			g.mu.Unlock()
+			return true
+		}
+		g.writersWaiting++
+		wake := g.wake
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			g.mu.Lock()
+			g.writersWaiting--
+			g.broadcastLocked()
+			g.mu.Unlock()
+			return false
+		case <-wake:
+		}
+		g.mu.Lock()
+		g.writersWaiting--
+	}
+}
+
+// Unlock 释放独占权。owner 不匹配时保持原状，避免释放别的任务持有的锁。
+func (g *Gate) Unlock(owner string) {
+	g.mu.Lock()
+	if g.exclusive == owner {
+		g.exclusive = ""
+		g.broadcastLocked()
+	}
+	g.mu.Unlock()
+}
+
+// RLock 获取共享权：等待独占任务结束且没有排队的写者；ctx 取消返回 false。
+func (g *Gate) RLock(ctx context.Context, owner string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	g.mu.Lock()
+	for {
+		if g.exclusive == "" && g.writersWaiting == 0 {
+			g.shared++
+			g.mu.Unlock()
+			return true
+		}
+		wake := g.wake
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wake:
+		}
+		g.mu.Lock()
+	}
+}
+
+// TryRLock 尝试立即获取共享权，不等待；有独占任务或排队写者时返回 false。
+func (g *Gate) TryRLock(owner string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.exclusive != "" || g.writersWaiting > 0 {
+		return false
+	}
+	g.shared++
+	return true
+}
+
+// RUnlock 释放一次共享权。
+func (g *Gate) RUnlock() {
+	g.mu.Lock()
+	if g.shared > 0 {
+		g.shared--
+		if g.shared == 0 {
+			g.broadcastLocked()
+		}
+	}
+	g.mu.Unlock()
+}
+
+// ExclusiveBusy 表示当前是否有独占任务在持有或排队等待门。
+func (g *Gate) ExclusiveBusy() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.exclusive != "" || g.writersWaiting > 0
+}
+
+// Owner 返回当前独占任务名；没有时返回空串。
+func (g *Gate) Owner() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.exclusive
+}
+
+// Stats 返回 (独占任务名, 等待独占的任务数, 共享任务数)。
+func (g *Gate) Stats() (string, int, int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.exclusive, g.writersWaiting, g.shared
+}
+
+var defaultGate = NewGate()
+
+// Lock 等待全局门的独占权。
+func Lock(ctx context.Context, owner string) bool { return defaultGate.Lock(ctx, owner) }
+
+// TryLock 尝试立即获取全局门独占权。
+func TryLock(owner string) bool { return defaultGate.AttemptLock(owner) }
+
+// Unlock 释放全局门独占权。
+func Unlock(owner string) { defaultGate.Unlock(owner) }
+
+// RLock 获取全局门共享权。
+func RLock(ctx context.Context, owner string) bool { return defaultGate.RLock(ctx, owner) }
+
+// TryRLock 尝试立即获取全局门共享权。
+func TryRLock(owner string) bool { return defaultGate.TryRLock(owner) }
+
+// RUnlock 释放全局门共享权。
+func RUnlock() { defaultGate.RUnlock() }
+
+// ExclusiveBusy 表示全局门是否有独占任务在持有或等待。
+func ExclusiveBusy() bool { return defaultGate.ExclusiveBusy() }
+
+// Owner 返回全局门当前独占任务名。
+func Owner() string { return defaultGate.Owner() }
+
+// Stats 返回全局门状态。
+func Stats() (string, int, int) { return defaultGate.Stats() }
