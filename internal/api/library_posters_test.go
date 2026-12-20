@@ -138,3 +138,54 @@ func TestLibraryGIFCoverInfuseStatic(t *testing.T) {
 		t.Fatalf("animated content type = %q, want gif", ct)
 	}
 }
+
+// 大尺寸 GIF 库封面带 maxWidth 请求时也应原样返回 GIF，不能缩放转成 JPEG；
+// still=1 仍返回首帧 JPEG 供面板预览。
+func TestLibraryGIFCoverServedAnimated(t *testing.T) {
+	f := newUserFixture(t)
+	lib, err := f.env.db.UpsertLibrary("动画2", "/strm/动画2", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gifPath := filepath.Join(f.env.cfg.DataDir, "library-images", lib.ID+"-custom.gif")
+	if err := os.MkdirAll(filepath.Dir(gifPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(gifPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewPaletted(image.Rect(0, 0, 800, 450), color.Palette{color.Black, color.White})
+	if err := gif.Encode(out, img, nil); err != nil {
+		_ = out.Close()
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(gifPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rr := f.doUA(http.MethodGet, "/Items/"+lib.ID+"/Images/Primary?maxWidth=400", nil,
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("gif image = %d: %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/gif") {
+		t.Fatalf("web content type = %q, want gif", ct)
+	}
+	if string(rr.Body.Bytes()) != string(want) {
+		t.Fatalf("gif body changed: got %d bytes, want %d", rr.Body.Len(), len(want))
+	}
+
+	rr = f.doUA(http.MethodGet, "/Items/"+lib.ID+"/Images/Primary?maxWidth=400&still=1", nil,
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("still image = %d: %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/jpeg") {
+		t.Fatalf("still content type = %q, want jpeg", ct)
+	}
+}

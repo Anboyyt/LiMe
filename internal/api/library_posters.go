@@ -280,10 +280,15 @@ func (h *Handler) serveLibraryImage(w http.ResponseWriter, r *http.Request, lib 
 			return
 		}
 	}
-	// 面板预览用：still=1 时只取首帧压成小 JPEG。lime-cover 的 GIF
-	// 分辨率只有 320x180 但文件 2MB+，按宽度缩放不会变小，只能转静态图。
+	// 面板预览用：still=1 时只取首帧压成小 JPEG。
 	if r.URL.Query().Get("still") == "1" {
 		serveCoverStill(w, r, full, atoiDefault(r.URL.Query().Get("maxWidth"), 480))
+		return
+	}
+	// GIF 直接发原文件：浏览器 <img> 原生支持动图，也省掉每次请求
+	// 解码首帧再编码 JPEG 的 CPU；缩放会丢动画。
+	if ext == ".gif" {
+		http.ServeFile(w, r, full)
 		return
 	}
 	maxW := atoiDefault(r.URL.Query().Get("maxWidth"), 0)

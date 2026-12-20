@@ -284,12 +284,11 @@
       `&maxWidth=${w} ${w}w`).join(', ');
   }
 
-  // 媒体库封面是 16:9（自定义封面常是 2MB+ 的 GIF），
-  // still=1 让服务端只取首帧压成小 JPEG，首页十几张图不会拖慢。
+  // 媒体库封面支持动态 GIF：服务端对 .gif 直接发原文件，静态图仍按 maxWidth 缩放。
   function libraryCoverUrl(lib) {
     const tag = lib.ImageTags && lib.ImageTags.Primary;
     if (!tag) return '';
-    return `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(tag)}&still=1&maxWidth=400`;
+    return `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(tag)}&maxWidth=400`;
   }
 
   // 单集自己的 Primary 是 16:9 截图，放进 2:3 卡片会被裁得乱七八糟。
@@ -910,7 +909,7 @@
     const coverTag = lib && lib.ImageTags && lib.ImageTags.Primary;
     const first = (items || []).find((it) => it.BackdropImageTags && it.BackdropImageTags.length) || (items || [])[0];
     if (coverTag) {
-      url = `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(coverTag)}&still=1&maxWidth=1600`;
+      url = `/Items/${encodeURIComponent(lib.Id)}/Images/Primary?tag=${encodeURIComponent(coverTag)}&maxWidth=1600`;
     } else if (first && first.BackdropImageTags && first.BackdropImageTags.length) {
       url = imageUrl(first, 'Backdrop', 1920);
     } else if (first) {
