@@ -197,7 +197,7 @@ func (h *Handler) pushSessionSnapshot(c *wsClient) {
 	if c.user == nil {
 		return
 	}
-	sessions, err := h.sessionSnapshot(c.user)
+	sessions, err := h.sessionSnapshotForUser(c.user)
 	if err != nil {
 		h.log.Warn("build session snapshot", "err", err)
 		return

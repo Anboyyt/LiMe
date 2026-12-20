@@ -15,7 +15,7 @@ func (h *Handler) webSessions(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	out, err := h.sessionSnapshot(nil)
+	out, err := h.cachedSessionSnapshot()
 	if err != nil {
 		h.log.Error("list web sessions", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -40,6 +40,7 @@ func (h *Handler) webSessionDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	h.invalidateSessionSnapshot()
 	h.log.Info("session stopped by admin", "session", id)
 	w.WriteHeader(http.StatusNoContent)
 }

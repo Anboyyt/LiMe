@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.18** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.19** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.18**。
+当前版本 **v1.23.19**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.19 | 播放链路与后台任务优化：WebSocket 会话快照增加 1 秒短缓存并在进度/会话写入后立即失效，会话涉及的条目和剧集/季信息改为批量查询，多订阅者同时在线时不再每个心跳各查一轮库；实时监控增量入库改为先在事务外解析 STRM/NFO，再按 200 条/300ms（播放中 100ms）短事务批量写库，慢文件读取不再占着 SQLite 写锁拖慢进度心跳；PlaybackInfo 在首选片源已探测完成、无需等待时不再重复查一次片源列表；全量探测进度轮询只统计待探测片源总数，不再顺带执行收藏/在追聚合查询 |
 | v1.23.18 | 库列表 `SortBy=DateLastContentAdded` 显式强制 `idx_items_lib_type_sort_cover` 覆盖索引，防止大库优化器误选 `idx_items_library_type_year_premiere` 逐行回表 |
 | v1.23.17 | 修复启动回填末尾 `PRAGMA optimize` 在大库上执行完整 ANALYZE 持写锁约 50 秒导致的重启期进度写入 `SQLITE_BUSY`；改为同连接设置 `PRAGMA analysis_limit=400` 再 optimize |
 | v1.23.16 | 启动与查询性能优化：启动维护/回填改为先只读判断再有实际改动才写库（孤儿清理 24 小时节流、`sort_key` 空值检查、刮削失败清理），避免重启后约 2 分钟写锁阻塞进度上报；SenPlayer/Emby 库列表 `SortBy=DateLastContentAdded` 先按覆盖索引取一页 ID 再回表取完整条目，避免冷缓存全库大字段排序；`/web/api/storage` 缓存过期后先返回旧值并后台刷新；新增 `/embywebsocket` 路由兼容 Kodi |

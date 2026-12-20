@@ -333,7 +333,7 @@ func (p *Prober) FullProgress() (int, int) {
 	if total <= 0 {
 		return 0, 0
 	}
-	pending, _, _ := p.db.ProbePendingCounts()
+	pending := p.db.ProbePendingTotal()
 	done := total - pending
 	if done < 0 {
 		done = 0
@@ -367,7 +367,7 @@ func (p *Prober) requestFullProbe(immediate bool) error {
 	}
 	p.fullRequested.Store(true)
 	p.fullImmediate.Store(immediate)
-	total, _, _ := p.db.ProbePendingCounts()
+	total := p.db.ProbePendingTotal()
 	_ = p.db.SetSetting("probe_full_total", strconv.Itoa(total))
 	if immediate {
 		p.log.Info("instant probe full requested", "pending", total)
@@ -402,7 +402,7 @@ func (p *Prober) finishFullProbeIfDone() {
 	if p == nil || !p.fullRequested.Load() {
 		return
 	}
-	total, _, _ := p.db.ProbePendingCounts()
+	total := p.db.ProbePendingTotal()
 	if total > 0 {
 		return
 	}

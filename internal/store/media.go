@@ -795,6 +795,16 @@ LIMIT ?`
 	return out, rows.Err()
 }
 
+// ProbePendingTotal 只统计待探测片源总数。
+// 全量探测进度轮询/完成判断只需要总数，不再顺带跑收藏/在追的聚合查询。
+func (d *DB) ProbePendingTotal() int {
+	var total int
+	_ = d.QueryRow(
+		`SELECT COUNT(*) FROM media_sources WHERE probe_status = 'none' AND url <> ''`,
+	).Scan(&total)
+	return total
+}
+
 // ProbePendingCounts 返回待探测片源总数，以及收藏、收藏+在追范围的数量。
 func (d *DB) ProbePendingCounts() (total, favorites, watching int) {
 	_ = d.QueryRow(

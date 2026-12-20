@@ -2234,70 +2234,19 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 	}
 	s.resetMetaCaches()
 
-	count := 0
-	ids := make([]string, 0, len(paths))
-	seen := make(map[string]struct{}, len(paths))
-	add := func(id string) {
-		if id == "" {
+	// 先收集待解析文件（通知目录时展开里面的 .strm/本地视频）。
+	candidates := make([]string, 0, len(paths))
+	seenPath := make(map[string]struct{}, len(paths))
+	addPath := func(p string) {
+		if p == "" {
 			return
 		}
-		if _, ok := seen[id]; ok {
+		if _, ok := seenPath[p]; ok {
 			return
 		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
+		seenPath[p] = struct{}{}
+		candidates = append(candidates, p)
 	}
-
-	// PanSave 一次同步几百上千个文件时，逐个文件独立事务会产生几千次
-	// 提交和写锁切换。改成 200 条或 300ms 一个批次：解析 FUSE/网盘文件
-	// 偶尔很慢，纯按条数分批会把写锁占住几秒，播放进度上报跟着卡住。
-	const refreshBatchMaxAge = 300 * time.Millisecond
-	var batch *store.Batch
-	var batchStarted time.Time
-	pending := 0
-	flush := func() {
-		if batch == nil {
-			return
-		}
-		if pending > 0 {
-			if err := batch.Commit(); err != nil {
-				s.log.Warn("refresh batch commit", "pending", pending, "err", err)
-			}
-		} else {
-			_ = batch.Rollback()
-		}
-		batch = nil
-		batchStarted = time.Time{}
-		pending = 0
-	}
-	apply := func(p string) {
-		var app applier = s.db
-		if batch != nil {
-			app = batch
-		}
-		id, err := s.refreshOneFile(libs, p, app)
-		if err != nil || id == "" {
-			return
-		}
-		count++
-		add(id)
-		if batch != nil {
-			pending++
-			if pending >= 200 || time.Since(batchStarted) >= refreshBatchMaxAge {
-				flush()
-			}
-		}
-	}
-	defer flush()
-	begin := func() {
-		if batch == nil {
-			if nb, err := s.db.BeginBatch(); err == nil {
-				batch = nb
-				batchStarted = time.Now()
-			}
-		}
-	}
-
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -2317,14 +2266,92 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 				if !strings.EqualFold(filepath.Ext(p), ".strm") && !isLocalVideo(p) {
 					return nil
 				}
-				begin()
-				apply(p)
+				addPath(p)
 				return nil
 			}, nil)
 			continue
 		}
-		begin()
-		apply(path)
+		addPath(path)
+	}
+
+	// 文件解析（读 STRM/NFO、FUSE/网盘慢读）放在事务外。以前解析和写库
+	// 放在同一个 batch 事务里，碰到一个慢文件就把 SQLite 写锁占 1 秒以上，
+	// 播放进度心跳只能跟着等锁。现在写事务只做 SQLite 写入。
+	type refreshWork struct {
+		lib *store.Library
+		e   entry
+	}
+	works := make([]refreshWork, 0, len(candidates))
+	for _, path := range candidates {
+		lib, e, ok := s.parseRefreshFile(libs, path)
+		if !ok {
+			continue
+		}
+		works = append(works, refreshWork{lib: lib, e: e})
+	}
+
+	count := 0
+	ids := make([]string, 0, len(works))
+	seen := make(map[string]struct{}, len(works))
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+
+	// PanSave 一次同步几百上千个文件时，逐个文件独立事务会产生几千次
+	// 提交和写锁切换。改成 200 条或 300ms 一个批次；播放中把写锁窗口再压短。
+	const refreshBatchMaxAge = 300 * time.Millisecond
+	const refreshBatchMaxAgePlaying = 100 * time.Millisecond
+	var batch *store.Batch
+	var batchStarted time.Time
+	pending := 0
+	flush := func() {
+		if batch == nil {
+			return
+		}
+		if pending > 0 {
+			if err := batch.Commit(); err != nil {
+				s.log.Warn("refresh batch commit", "pending", pending, "err", err)
+			}
+		} else {
+			_ = batch.Rollback()
+		}
+		batch = nil
+		batchStarted = time.Time{}
+		pending = 0
+	}
+	defer flush()
+	for _, w := range works {
+		var app applier = s.db
+		if batch == nil {
+			if nb, err := s.db.BeginBatch(); err == nil {
+				batch = nb
+				batchStarted = time.Now()
+			}
+		}
+		if batch != nil {
+			app = batch
+		}
+		id, err := s.apply(app, w.lib, w.e, nil)
+		if err != nil || id == "" {
+			continue
+		}
+		count++
+		add(id)
+		if batch != nil {
+			pending++
+			age := time.Since(batchStarted)
+			if pending >= 200 || age >= refreshBatchMaxAge ||
+				(activity.Active() && age >= refreshBatchMaxAgePlaying) {
+				flush()
+			}
+		}
 	}
 	flush()
 	if len(ids) > 0 {
@@ -2412,15 +2439,17 @@ func (s *Scanner) pruneEmptyParents(it *store.Item) {
 	}
 }
 
-func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier) (string, error) {
+// parseRefreshFile 读取并解析一个变化文件，不触碰数据库。
+// 调用方随后在事务里 apply，这样慢文件 IO 不会占着 SQLite 写锁。
+func (s *Scanner) parseRefreshFile(libs []*store.Library, path string) (*store.Library, entry, bool) {
 	lib := libraryForFile(libs, path)
 	if lib == nil {
 		s.log.Debug("refresh file: no matching library", "path", path)
-		return "", nil
+		return nil, entry{}, false
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return nil, entry{}, false
 	}
 	root := lib.Path
 	for _, p := range lib.Paths {
@@ -2446,12 +2475,9 @@ func (s *Scanner) refreshOneFile(libs []*store.Library, path string, app applier
 		MetaSig: sig,
 	})
 	if err != nil {
-		return "", err
+		return nil, entry{}, false
 	}
-	if app == nil {
-		app = s.db
-	}
-	return s.apply(app, lib, e, nil)
+	return lib, e, true
 }
 
 func libraryForFile(libs []*store.Library, path string) *store.Library {

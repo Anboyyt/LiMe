@@ -97,6 +97,12 @@ type Handler struct {
 	probePlayedMu sync.Mutex
 	probePlayedAt map[string]time.Time
 
+	// Sessions 快照短缓存：WebSocket 订阅者每个心跳都会推一次快照，
+	// 多个客户端同时在线时共用一次查库结果；进度写入后主动失效。
+	sessionSnapMu sync.Mutex
+	sessionSnap   []*dto.SessionInfoDto
+	sessionSnapAt time.Time
+
 	// PlaybackInfo 响应短缓存。外网走 Cloudflare 时单次往返 1~2 秒，
 	// 客户端起播前往往连发多次，命中缓存能省掉重复的隧道往返。
 	pbCacheMu sync.Mutex

@@ -142,12 +142,16 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				h.prober.Enqueue(s)
 			}
 		}
-		probe.WaitAll([]<-chan struct{}{waitCh}, h.playbackProbeWait())
-		probeMS = time.Since(probeStart).Milliseconds()
-		// 探测结果只写回了数据库，已加载的 source 还是旧值（时长 0）。
-		// 重新读一次，让本次响应就能拿到刚探测到的时长/轨道。
-		if fresh, ferr := h.db.MediaSourcesByItem(itemID); ferr == nil && len(fresh) > 0 {
-			sources = fresh
+		// 片源已经探测完（或跳过探测）时 EnqueueCritical 返回 nil，没有等任何
+		// 结果，此时不必在查库前再多读一次同样的片源列表。
+		if waitCh != nil {
+			probe.WaitAll([]<-chan struct{}{waitCh}, h.playbackProbeWait())
+			probeMS = time.Since(probeStart).Milliseconds()
+			// 探测结果只写回了数据库，已加载的 source 还是旧值（时长 0）。
+			// 重新读一次，让本次响应就能拿到刚探测到的时长/轨道。
+			if fresh, ferr := h.db.MediaSourcesByItem(itemID); ferr == nil && len(fresh) > 0 {
+				sources = fresh
+			}
 		}
 	}
 
@@ -972,6 +976,8 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	}
 	// 续播位置/已播状态刚变化，淘汰该用户该条目的 PlaybackInfo 缓存。
 	h.playbackInfoCacheInvalidate(user.ID, itemID)
+	// 会话快照也变了；多个 WebSocket 订阅者共用下一次重建结果。
+	h.invalidateSessionSnapshot()
 
 	// 播放入口不一定经过 PlaybackInfo/stream（客户端可能直接用列表里的
 	// 直链 CDN 地址播放），但进度上报一定会到。这里兜底探测当前条目和
@@ -1152,13 +1158,59 @@ func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := h.sessionSnapshot(user)
+	out, err := h.sessionSnapshotForUser(user)
 	if err != nil {
 		h.log.Error("list sessions", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// sessionSnapshotTTL 是会话快照缓存的短有效期。
+// WebSocket 每个订阅者都会在进度心跳时重推快照；短缓存让并发订阅共用一次
+// 查库结果，同时兜底外部清理（过期会话、后台删除）最长 1 秒内生效。
+const sessionSnapshotTTL = time.Second
+
+// invalidateSessionSnapshot 在进度/会话写入后清掉快照缓存。
+func (h *Handler) invalidateSessionSnapshot() {
+	h.sessionSnapMu.Lock()
+	h.sessionSnap = nil
+	h.sessionSnapAt = time.Time{}
+	h.sessionSnapMu.Unlock()
+}
+
+func (h *Handler) cachedSessionSnapshot() ([]*dto.SessionInfoDto, error) {
+	h.sessionSnapMu.Lock()
+	defer h.sessionSnapMu.Unlock()
+	if !h.sessionSnapAt.IsZero() && time.Since(h.sessionSnapAt) < sessionSnapshotTTL {
+		return h.sessionSnap, nil
+	}
+	snap, err := h.sessionSnapshot(nil)
+	if err != nil {
+		return nil, err
+	}
+	h.sessionSnap = snap
+	h.sessionSnapAt = time.Now()
+	return snap, nil
+}
+
+// sessionSnapshotForUser 取共享快照并按用户过滤；非管理员只看自己的会话。
+func (h *Handler) sessionSnapshotForUser(user *store.User) ([]*dto.SessionInfoDto, error) {
+	snap, err := h.cachedSessionSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || user.IsAdmin {
+		return snap, nil
+	}
+	out := make([]*dto.SessionInfoDto, 0, len(snap))
+	for _, s := range snap {
+		if s.UserId == user.ID {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // sessionSnapshot 构造会话快照，HTTP /Sessions 和 WebSocket 推送共用。
@@ -1169,7 +1221,7 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 		return nil, err
 	}
 	if user != nil && !user.IsAdmin {
-		mine := sessions[:0]
+		mine := make([]*store.PlaybackSession, 0, len(sessions))
 		for _, s := range sessions {
 			if s.UserID == user.ID {
 				mine = append(mine, s)
@@ -1180,8 +1232,10 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 
 	// 一次取完这些会话涉及的播放状态，避免每个会话查一次。
 	itemsByUser := make(map[string][]string, len(sessions))
+	itemIDs := make([]string, 0, len(sessions))
 	for _, s := range sessions {
 		itemsByUser[s.UserID] = append(itemsByUser[s.UserID], s.ItemID)
+		itemIDs = append(itemIDs, s.ItemID)
 	}
 	statesByUser := make(map[string]map[string]store.Playstate, len(itemsByUser))
 	for uid, ids := range itemsByUser {
@@ -1191,6 +1245,27 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 			continue
 		}
 		statesByUser[uid] = states
+	}
+
+	// 条目和剧集/季名也批量取：每个会话单独 GetItem/ItemsByIDs 会在
+	// 多会话 + 多个 WebSocket 订阅者时放大成 N 倍查询。
+	itemsByID, _ := h.db.ItemsByIDs(itemIDs)
+	relatedIDs := make([]string, 0, len(sessions))
+	for _, s := range sessions {
+		it := itemsByID[s.ItemID]
+		if it == nil || it.Type != store.TypeEpisode {
+			continue
+		}
+		if it.SeriesID != "" {
+			relatedIDs = append(relatedIDs, it.SeriesID)
+		}
+		if it.SeasonID != "" {
+			relatedIDs = append(relatedIDs, it.SeasonID)
+		}
+	}
+	var relatedByID map[string]*store.Item
+	if len(relatedIDs) > 0 {
+		relatedByID, _ = h.db.ItemsByIDs(relatedIDs)
 	}
 
 	out := make([]*dto.SessionInfoDto, 0, len(sessions))
@@ -1219,7 +1294,7 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 				RepeatMode:    "RepeatNone",
 			},
 		}
-		if it, err := h.db.GetItem(s.ItemID); err == nil {
+		if it := itemsByID[s.ItemID]; it != nil {
 			var ps *store.Playstate
 			if state, ok := statesByUser[s.UserID][s.ItemID]; ok {
 				ps = &state
@@ -1228,24 +1303,15 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 			// 会话里的单集也要带剧名/季名，面板和客户端才能显示
 			// 「剧名 / S7:E3 单集名」，而不是只有一个「第 3 集」。
 			if d.Type == store.TypeEpisode {
-				ids := make([]string, 0, 2)
-				if it.SeriesID != "" {
-					ids = append(ids, it.SeriesID)
-				}
-				if it.SeasonID != "" {
-					ids = append(ids, it.SeasonID)
-				}
-				if byID, err := h.db.ItemsByIDs(ids); err == nil {
-					if series, ok := byID[it.SeriesID]; ok {
-						d.SeriesName = series.Name
-						if tag := imageTag(series.ImagePath); tag != "" {
-							d.SeriesPrimaryImageTag = tag
-							d.SeriesPrimaryImageItemId = series.ID
-						}
+				if series := relatedByID[it.SeriesID]; series != nil {
+					d.SeriesName = series.Name
+					if tag := imageTag(series.ImagePath); tag != "" {
+						d.SeriesPrimaryImageTag = tag
+						d.SeriesPrimaryImageItemId = series.ID
 					}
-					if season, ok := byID[it.SeasonID]; ok {
-						d.SeasonName = season.Name
-					}
+				}
+				if season := relatedByID[it.SeasonID]; season != nil {
+					d.SeasonName = season.Name
 				}
 			}
 			info.NowPlayingItem = d

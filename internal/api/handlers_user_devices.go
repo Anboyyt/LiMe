@@ -153,6 +153,7 @@ func (h *Handler) dropDeviceSessions(userID, deviceID string) {
 			}
 		}
 	}
+	h.invalidateSessionSnapshot()
 }
 
 // activeSessionCount 统计用户当前「正在播放」的会话数，排除同一台设备。
