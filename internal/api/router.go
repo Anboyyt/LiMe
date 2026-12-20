@@ -139,8 +139,10 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /web/api/notify/ingest-test", h.webIngestNotifyTest)
 	mux.HandleFunc("POST /web/api/notify/webhook-test", h.webhookTest)
 	mux.HandleFunc("POST /web/api/webhook/rotate", h.webhookRotate)
-	// Jellyfin 客户端的 WebSocket（官方客户端也会连），保持握手可用
+	// Jellyfin / Emby 客户端的 WebSocket（官方客户端也会连），保持握手可用
 	mux.HandleFunc("GET /socket", h.socket)
+	// Emby 插件（Kodi 等）连的是 /embywebsocket；没有这条路由会反复 404 轮询。
+	mux.HandleFunc("GET /embywebsocket", h.socket)
 
 	// 系统信息
 	mux.HandleFunc("GET /System/Info/Public", h.publicSystemInfo)

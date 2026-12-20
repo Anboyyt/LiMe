@@ -52,17 +52,51 @@ func (s *Scraper) maintenanceBusy() bool {
 	return nightly.ExclusiveBusy()
 }
 
+const storageStatsTTL = 2 * time.Minute
+
 // StorageStats 统计 data/images 与 data/image-cache。孤儿文件是
 // data/images 下没有被任何条目 image/backdrop/logo 引用的文件。
+// 缓存过期后先返回旧值并在后台刷新，避免面板打开时同步 walk 7 万文件卡 5 秒。
 func (s *Scraper) StorageStats() (StorageStats, error) {
 	s.storageMu.Lock()
-	if !s.storageCacheAt.IsZero() && time.Since(s.storageCacheAt) < 60*time.Second {
+	if !s.storageCacheAt.IsZero() {
 		st := s.storageCache
+		expired := time.Since(s.storageCacheAt) >= storageStatsTTL
+		if expired && !s.storageRefreshing {
+			s.storageRefreshing = true
+			go s.refreshStorageStats()
+		}
 		s.storageMu.Unlock()
 		return st, nil
 	}
 	s.storageMu.Unlock()
 
+	st, err := s.computeStorageStats()
+	if err != nil {
+		return StorageStats{}, err
+	}
+	s.storageMu.Lock()
+	s.storageCache = st
+	s.storageCacheAt = time.Now()
+	s.storageMu.Unlock()
+	return st, nil
+}
+
+func (s *Scraper) refreshStorageStats() {
+	st, err := s.computeStorageStats()
+	s.storageMu.Lock()
+	if err == nil {
+		s.storageCache = st
+		s.storageCacheAt = time.Now()
+	}
+	s.storageRefreshing = false
+	s.storageMu.Unlock()
+	if err != nil {
+		s.log.Debug("storage stats refresh failed", "err", err)
+	}
+}
+
+func (s *Scraper) computeStorageStats() (StorageStats, error) {
 	refs, err := s.db.ReferencedImagePaths()
 	if err != nil {
 		return StorageStats{}, err
@@ -74,10 +108,6 @@ func (s *Scraper) StorageStats() (StorageStats, error) {
 	if err := walkStorage(filepath.Join(s.cfg.DataDir, "image-cache"), "image-cache", nil, false, &st, nil); err != nil {
 		return st, err
 	}
-	s.storageMu.Lock()
-	s.storageCache = st
-	s.storageCacheAt = time.Now()
-	s.storageMu.Unlock()
 	return st, nil
 }
 

@@ -1012,11 +1012,12 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	if useCreatedTypeIndex(q, rank) {
 		from = "items INDEXED BY idx_items_created_type"
 	}
-	sqlText := `SELECT ` + itemColumns + ` FROM ` + from
+	baseSQL := `SELECT ` + itemColumns + ` FROM ` + from
 	if len(where) > 0 {
-		sqlText += " WHERE " + strings.Join(where, " AND ")
+		baseSQL += " WHERE " + strings.Join(where, " AND ")
 	}
 	randomWindow := q.Limit > 0 && strings.Contains(order, "RANDOM()")
+	items := make([]*Item, 0, 32)
 	if randomWindow {
 		// 大库上 ORDER BY RANDOM() 会全表排序。改成在 rowid 上取一个随机窗口，
 		// 再在窗口内随机排序；结果仍是随机的，但只扫 1000-10000 行。
@@ -1036,38 +1037,90 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			inner += " WHERE " + strings.Join(where, " AND ")
 		}
 		inner += fmt.Sprintf(" ORDER BY rowid LIMIT %d OFFSET %s", cand, offset)
-		sqlText = "SELECT * FROM (" + inner + ") ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
+		sqlText := "SELECT * FROM (" + inner + ") ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
+		rows, err := d.Query(sqlText, args...)
+		if err != nil {
+			return nil, 0, err
+		}
+		for rows.Next() {
+			it, err := scanItem(rows)
+			if err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			items = append(items, it)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, 0, err
+		}
+	} else if q.Limit > 0 && deferOrderFetch(order) {
+		// 排序键需要逐行计算 CASE/相关子查询时，SQLite 无法走索引顺序，
+		// 会先把整库候选的完整 itemColumns（overview/people 等大字段）读进
+		// 临时 B 树再排序。这里先只按排序表达式取一页 id，再按 id 回表取
+		// 完整条目，冷缓存下避免成千上万次随机大字段读取。
+		queryArgs := append([]any{}, args...)
+		queryArgs = append(queryArgs, orderArgs...)
+		idSQL := "SELECT id FROM " + from
+		if len(where) > 0 {
+			idSQL += " WHERE " + strings.Join(where, " AND ")
+		}
+		idSQL += " ORDER BY " + order + fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
+		idRows, err := d.Query(idSQL, queryArgs...)
+		if err != nil {
+			return nil, 0, err
+		}
+		ids := make([]string, 0, q.Limit)
+		for idRows.Next() {
+			var id string
+			if err := idRows.Scan(&id); err != nil {
+				idRows.Close()
+				return nil, 0, err
+			}
+			ids = append(ids, id)
+		}
+		if err := idRows.Err(); err != nil {
+			idRows.Close()
+			return nil, 0, err
+		}
+		idRows.Close()
+		byID, err := d.ItemsByIDs(ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, id := range ids {
+			if it, ok := byID[id]; ok {
+				items = append(items, it)
+			}
+		}
 	} else {
-		sqlText += " ORDER BY " + order
+		sqlText := baseSQL + " ORDER BY " + order
 		if q.Limit > 0 {
 			sqlText += fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
 		} else if q.StartIndex > 0 {
 			sqlText += fmt.Sprintf(" LIMIT -1 OFFSET %d", q.StartIndex)
 		}
-	}
-
-	// ORDER BY 里可能带占位符（DatePlayed 的用户 ID），追加在 WHERE 参数之后。
-	// 随机窗口分支的 SQL 里没有 ORDER BY，不能带这部分参数。
-	queryArgs := append([]any{}, args...)
-	if !randomWindow {
+		// ORDER BY 里可能带占位符（DatePlayed 的用户 ID），追加在 WHERE 参数之后。
+		queryArgs := append([]any{}, args...)
 		queryArgs = append(queryArgs, orderArgs...)
-	}
-	rows, err := d.Query(sqlText, queryArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	items := make([]*Item, 0, 32)
-	for rows.Next() {
-		it, err := scanItem(rows)
+		rows, err := d.Query(sqlText, queryArgs...)
 		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		for rows.Next() {
+			it, err := scanItem(rows)
+			if err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			items = append(items, it)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 
 	total := counted
@@ -1140,6 +1193,12 @@ func useCreatedTypeIndex(q ItemQuery, rank *searchRank) bool {
 		return false
 	}
 	return true
+}
+
+// deferOrderFetch 表示排序键里有 CASE/子查询等表达式，无法直接按索引顺序
+// 取一页；先只取 id 排序再回表取完整字段，避免把全库大字段都参与临时排序。
+func deferOrderFetch(order string) bool {
+	return strings.Contains(order, "CASE ") || strings.Contains(order, "SELECT ")
 }
 
 // buildItemWhere 返回 WHERE 条件、参数和搜索命中来源排序。

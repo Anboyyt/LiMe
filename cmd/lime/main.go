@@ -488,6 +488,23 @@ func main() {
 // 超过窗口则等下一个周期，避免白天重启把凌晨任务突然跑起来。
 const dailyCatchUpWindow = time.Hour
 
+// orphanPurgeInterval 限制启动时的孤儿条目兜底清理频率。
+// 正常删除由扫描/监控即时完成，这项只用于修复历史版本遗留的脏数据；
+// 每次启动都全表扫描 30 万条会在冷盘上耗几十秒并干扰启动后的首页响应。
+const orphanPurgeInterval = 24 * time.Hour
+
+func shouldRunOrphanPurge(db *store.DB) bool {
+	last, err := db.GetSetting("orphan_purge_at")
+	if err != nil || last == "" {
+		return true
+	}
+	ts, err := strconv.ParseInt(last, 10, 64)
+	if err != nil {
+		return true
+	}
+	return time.Since(time.Unix(ts, 0)) >= orphanPurgeInterval
+}
+
 // runStartupMaintenance 把历史数据修复/清理从启动阻塞路径挪到后台独占任务，
 // 和启动扫描/每日任务通过 nightly 门串行。
 func runStartupMaintenance(ctx context.Context, db *store.DB, logger *slog.Logger) {
@@ -514,10 +531,15 @@ func runStartupMaintenance(ctx context.Context, db *store.DB, logger *slog.Logge
 	} else if n > 0 {
 		logger.Info("source tombstones pruned", "count", n)
 	}
-	if n, err := db.PurgeOrphanItems(); err != nil {
-		logger.Warn("purge orphan items", "err", err)
-	} else if n > 0 {
-		logger.Info("orphan items removed", "count", n)
+	if shouldRunOrphanPurge(db) {
+		if n, err := db.PurgeOrphanItems(); err != nil {
+			logger.Warn("purge orphan items", "err", err)
+		} else {
+			if n > 0 {
+				logger.Info("orphan items removed", "count", n)
+			}
+			_ = db.SetSetting("orphan_purge_at", strconv.FormatInt(time.Now().Unix(), 10))
+		}
 	}
 	if n, err := db.PurgeOrphanScrapeFailures(); err != nil {
 		logger.Warn("purge orphan scrape failures", "err", err)

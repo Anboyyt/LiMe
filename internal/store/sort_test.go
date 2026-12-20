@@ -89,6 +89,54 @@ func TestSortByDateLastContentAdded(t *testing.T) {
 	}
 }
 
+// 分页 + Limit 会走「先按排序表达式取 id，再回表取条目」路径，顺序不能乱。
+func TestSortByDateLastContentAddedPaged(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+
+	if _, err := db.Exec(`UPDATE items SET created_at = 1000 WHERE type = 'Series'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE items SET created_at = 900 WHERE id IN ('e1','e2')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
+		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE items SET created_at = 2000 WHERE id = 'e21'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE items SET created_at = 500 WHERE id = 'm1'`); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, want := range []string{"s2", "s1"} {
+		items, total, err := db.QueryItems(ItemQuery{
+			ParentID:   "lib",
+			Recursive:  true,
+			Types:      []string{TypeSeries, TypeMovie, "Video", "MusicVideo", "MusicAlbum"},
+			SortBy:     []string{"DateLastContentAdded", "DateCreated", "SortName"},
+			Descending: true,
+			Limit:      1,
+			StartIndex: i,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 3 || len(items) != 1 || items[0].ID != want {
+			t.Fatalf("page %d: total=%d order=%v, want %s", i, total, itemIDs(items), want)
+		}
+	}
+}
+
 // 播放日期按当前用户的 playstates.updated_at 排；没有播放记录的条目
 // 在降序时排最后。
 func TestSortByDatePlayed(t *testing.T) {

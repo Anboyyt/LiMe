@@ -562,17 +562,32 @@ func (d *DB) PurgeOrphanItems() (int, error) {
 		return 0, nil
 	}
 
-	steps := []string{
-		`DELETE FROM items WHERE type IN ('Movie', 'Episode')
-		 AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id)`,
-		`DELETE FROM items WHERE type = 'Season'
-		 AND NOT EXISTS (SELECT 1 FROM items e WHERE e.parent_id = items.id)`,
-		`DELETE FROM items WHERE type = 'Series'
-		 AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = items.id)`,
+	steps := []struct{ check, del string }{
+		{`SELECT 1 FROM items WHERE type IN ('Movie', 'Episode')
+		 AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id) LIMIT 1`,
+			`DELETE FROM items WHERE type IN ('Movie', 'Episode')
+		 AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id)`},
+		{`SELECT 1 FROM items WHERE type = 'Season'
+		 AND NOT EXISTS (SELECT 1 FROM items e WHERE e.parent_id = items.id) LIMIT 1`,
+			`DELETE FROM items WHERE type = 'Season'
+		 AND NOT EXISTS (SELECT 1 FROM items e WHERE e.parent_id = items.id)`},
+		{`SELECT 1 FROM items WHERE type = 'Series'
+		 AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = items.id) LIMIT 1`,
+			`DELETE FROM items WHERE type = 'Series'
+		 AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = items.id)`},
 	}
 	total := 0
-	for _, q := range steps {
-		res, err := d.Exec(q)
+	for _, step := range steps {
+		// 先只读确认有孤儿再写：全表扫描不拿写锁，避免启动时堵住播放进度/活动写入。
+		var one int
+		err := d.QueryRow(step.check).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return total, err
+		}
+		res, err := d.Exec(step.del)
 		if err != nil {
 			return total, err
 		}
