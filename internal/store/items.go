@@ -1011,6 +1011,19 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	from := "items"
 	if useCreatedTypeIndex(q, rank) {
 		from = "items INDEXED BY idx_items_created_type"
+	} else if useLibrarySortCover(q, rank) {
+		libID := q.LibraryID
+		if libID == "" && q.ParentID != "" {
+			if _, err := d.GetLibrary(q.ParentID); err == nil {
+				libID = q.ParentID
+			}
+		}
+		if libID != "" {
+			// 大库上优化器仍会误选 idx_items_library_type_year_premiere，
+			// 每行回表读大字段；强制用覆盖两个排序键的索引，配合下面的
+			// 先取 id 再回表，冷缓存不再扫全库大字段。
+			from = "items INDEXED BY idx_items_lib_type_sort_cover"
+		}
 	}
 	baseSQL := `SELECT ` + itemColumns + ` FROM ` + from
 	if len(where) > 0 {
@@ -1199,6 +1212,31 @@ func useCreatedTypeIndex(q ItemQuery, rank *searchRank) bool {
 // 取一页；先只取 id 排序再回表取完整字段，避免把全库大字段都参与临时排序。
 func deferOrderFetch(order string) bool {
 	return strings.Contains(order, "CASE ") || strings.Contains(order, "SELECT ")
+}
+
+// useLibrarySortCover 判断库列表按「最近添加内容」排序的场景：
+// 强制走 idx_items_lib_type_sort_cover，内层只读覆盖列取 id，外层只回表一页。
+func useLibrarySortCover(q ItemQuery, rank *searchRank) bool {
+	if rank != nil || len(q.SortBy) == 0 {
+		return false
+	}
+	s := q.SortBy[0]
+	if s != "DateLastContentAdded" && s != "DateLastMediaAdded" {
+		return false
+	}
+	if q.LibraryID == "" && q.ParentID == "" {
+		return false
+	}
+	if q.NoResults || len(q.IDs) > 0 || q.NameStartsWith != "" ||
+		q.SeriesID != "" || q.SeasonID != "" || len(q.ExcludeTypes) > 0 ||
+		len(q.Genres) > 0 || len(q.GenreIDs) > 0 || len(q.Years) > 0 ||
+		len(q.OfficialRatings) > 0 || q.MaxRating > 0 || len(q.AnyProviderIDs) > 0 ||
+		q.ScrapeState != "" || len(q.Persons) > 0 || len(q.ActorNames) > 0 ||
+		q.SearchTerm != "" || q.FavoriteOnly || q.PlayedOnly || q.UnplayedOnly ||
+		q.ResumableOnly {
+		return false
+	}
+	return true
 }
 
 // buildItemWhere 返回 WHERE 条件、参数和搜索命中来源排序。
