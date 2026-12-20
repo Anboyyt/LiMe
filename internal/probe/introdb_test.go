@@ -123,3 +123,40 @@ func TestExternalBackoffRemaining(t *testing.T) {
 		t.Fatalf("expired backoff = %v, want 0", d)
 	}
 }
+
+// 带 duration_ms 遇到 5xx 时自动去掉时长重试一次（TheIntroDB 曾出现该参数导致 500）。
+func TestFetchTheIntroDBRetriesWithoutDurationOn5xx(t *testing.T) {
+	if theIntroDBBaseURL != "https://api.theintrodb.org/v4/media" {
+		t.Skip("base url overridden by another test")
+	}
+	var calls int
+	var sawDuration, sawNoDuration bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Query().Get("duration_ms") != "" {
+			sawDuration = true
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"failed to check usage limits"}`))
+			return
+		}
+		sawNoDuration = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"intro":[{"start_ms":30000,"end_ms":90000}]}`))
+	}))
+	defer srv.Close()
+	old := theIntroDBBaseURL
+	theIntroDBBaseURL = srv.URL + "/media"
+	t.Cleanup(func() { theIntroDBBaseURL = old })
+
+	runtime := int64(2400) * 10_000_000
+	segs, err := fetchTheIntroDB(context.Background(), srv.Client(), "", "1399", 1, 1, runtime)
+	if err != nil {
+		t.Fatalf("retry without duration failed: %v", err)
+	}
+	if calls != 2 || !sawDuration || !sawNoDuration {
+		t.Fatalf("calls=%d sawDuration=%v sawNoDuration=%v, want 2 (with then without)", calls, sawDuration, sawNoDuration)
+	}
+	if len(segs) != 1 || segs[0].Type != store.SegmentIntro {
+		t.Fatalf("segments = %+v, want 1 intro", segs)
+	}
+}

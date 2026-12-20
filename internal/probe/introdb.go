@@ -748,7 +748,21 @@ func parseRetryAfter(v string) time.Duration {
 }
 
 // fetchTheIntroDB 请求单个条目并转换成 store.MediaSegment；404/无数据返回空。
+// 曾经出现过带 duration_ms 返回 HTTP 500、不带时 200 的情况，所以带时长
+// 请求遇到 5xx 时去掉 duration_ms 再试一次。
 func fetchTheIntroDB(ctx context.Context, client *http.Client, apiKey, tmdbID string, season, episode int, runtimeTicks int64) ([]store.MediaSegment, error) {
+	segs, err := fetchTheIntroDBOnce(ctx, client, apiKey, tmdbID, season, episode, runtimeTicks, runtimeTicks > 0)
+	if err == nil || runtimeTicks <= 0 {
+		return segs, err
+	}
+	var he *introDBHTTPError
+	if errors.As(err, &he) && he.status >= 500 {
+		return fetchTheIntroDBOnce(ctx, client, apiKey, tmdbID, season, episode, runtimeTicks, false)
+	}
+	return segs, err
+}
+
+func fetchTheIntroDBOnce(ctx context.Context, client *http.Client, apiKey, tmdbID string, season, episode int, runtimeTicks int64, withDuration bool) ([]store.MediaSegment, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -758,7 +772,7 @@ func fetchTheIntroDB(ctx context.Context, client *http.Client, apiKey, tmdbID st
 		q.Set("season", strconv.Itoa(season))
 		q.Set("episode", strconv.Itoa(episode))
 	}
-	if runtimeTicks > 0 {
+	if withDuration && runtimeTicks > 0 {
 		q.Set("duration_ms", strconv.FormatInt(runtimeTicks/10000, 10))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, theIntroDBBaseURL+"?"+q.Encode(), nil)

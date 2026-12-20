@@ -3556,6 +3556,57 @@
     });
   }
 
+  // 保存某个面板后 route() 会整页重绘；先把其他面板还没保存的表单值快照下来，
+  // 重绘后再填回去，避免「保存 A 面板顺手丢掉 B 面板的输入」。
+  // 无 id 的源名称字段/片头片尾规则字段用 data 属性拼出稳定 key。
+  function formFieldKey(el) {
+    if (!el) return '';
+    if (el.id) return 'id:' + el.id;
+    if (el.dataset && el.dataset.snField) return 'sn:' + el.dataset.snField;
+    if (el.dataset && el.dataset.f) {
+      const box = el.closest ? el.closest('.seg-lib') : null;
+      const lid = box && box.dataset ? (box.dataset.libId || '') : '';
+      return 'seg:' + lid + ':' + el.dataset.f;
+    }
+    return '';
+  }
+
+  function snapshotFormValues(root, skipPanel) {
+    if (!root) return [];
+    const snap = [];
+    root.querySelectorAll('input, select, textarea').forEach((el) => {
+      if (skipPanel && skipPanel.contains(el)) return;
+      if (el.type === 'file' || el.type === 'hidden') return;
+      const key = formFieldKey(el);
+      if (!key) return;
+      snap.push({ key, type: el.type, value: el.value, checked: !!el.checked });
+    });
+    return snap;
+  }
+
+  function restoreFormValues(snap) {
+    if (!snap || !snap.length) return;
+    const root = $('#view') || document;
+    const byKey = new Map();
+    root.querySelectorAll('input, select, textarea').forEach((el) => {
+      const key = formFieldKey(el);
+      if (key && !byKey.has(key)) byKey.set(key, el);
+    });
+    snap.forEach((item) => {
+      const el = byKey.get(item.key);
+      if (!el || el.type === 'file') return;
+      if (item.type === 'checkbox' || item.type === 'radio') {
+        if (el.checked === item.checked) return;
+        el.checked = item.checked;
+        try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+        return;
+      }
+      if (el.value === item.value) return;
+      el.value = item.value;
+      try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+    });
+  }
+
   // ---------- 通知 ----------
   async function renderNotify() {
     $('#crumb').textContent = '通知';
@@ -3998,11 +4049,15 @@
         if (key) body.ApiKey = key;
         // 保存后 route() 会整页重绘；长页面（系统 → 播放）在底部点保存时
         // 不能把滚动位置弹回顶部，否则每改一项都要重新滚一遍。
+        // 同时保留其他面板未保存的编辑（当前按钮所在面板以服务端结果为准）。
         const viewEl = $('#view');
         const keepScroll = viewEl ? viewEl.scrollTop : 0;
+        const savedPanel = el && el.closest ? el.closest('.panel') : null;
+        const formSnap = snapshotFormValues(viewEl, savedPanel);
         await api('/web/api/settings', { method: 'PUT', body: JSON.stringify(body) });
         toast('配置已保存');
         await route();
+        restoreFormValues(formSnap);
         requestAnimationFrame(() => {
           const v = $('#view');
           if (v) v.scrollTop = keepScroll;

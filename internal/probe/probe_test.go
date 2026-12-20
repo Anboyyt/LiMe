@@ -636,3 +636,35 @@ func TestPickFingerprintSourcesSpreadAndMissing(t *testing.T) {
 		t.Fatalf("fresh spread = %v, want 8 samples incl. e20", got)
 	}
 }
+
+func TestEnqueueDetailBacksOffWhenCriticalBacklogged(t *testing.T) {
+	p := &Prober{
+		enabled:       true,
+		criticalQueue: make(chan probeJob, 4),
+		queue:         make(chan probeJob, 4),
+		lowQueue:      make(chan probeJob, 4),
+		inflight:      make(map[string]chan struct{}),
+		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if ch := p.EnqueueDetail(&store.MediaSource{ID: "d1"}); ch == nil {
+		t.Fatal("first detail enqueue returned nil")
+	}
+	if len(p.criticalQueue) != 1 || len(p.queue) != 0 {
+		t.Fatalf("below threshold: critical=%d queue=%d, want 1/0", len(p.criticalQueue), len(p.queue))
+	}
+	// 积压到一半后，详情预热退回普通高优先级队列，不占用 critical。
+	p.criticalQueue <- probeJob{key: "busy", sourceID: "busy", critical: true}
+	if ch := p.EnqueueDetail(&store.MediaSource{ID: "d2"}); ch == nil {
+		t.Fatal("second detail enqueue returned nil")
+	}
+	if len(p.criticalQueue) != 2 || len(p.queue) != 1 {
+		t.Fatalf("at threshold: critical=%d queue=%d, want 2/1", len(p.criticalQueue), len(p.queue))
+	}
+	if p.queue == nil {
+		t.Fatal("unreachable")
+	}
+	job := <-p.queue
+	if job.critical || job.sourceID != "d2" {
+		t.Fatalf("fallback job = %+v, want non-critical d2", job)
+	}
+}

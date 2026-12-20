@@ -451,6 +451,18 @@ func (p *Prober) EnqueueCritical(src *store.MediaSource) <-chan struct{} {
 	return p.enqueueProbe(src, p.criticalQueue, true)
 }
 
+// EnqueueDetail 给详情页预热用：critical 队列积压超过一半时改走普通高优先级
+// 队列，避免快速连开多个详情把真正起播（PlaybackInfo）要等的探测挤到后面。
+func (p *Prober) EnqueueDetail(src *store.MediaSource) <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	if len(p.criticalQueue) >= cap(p.criticalQueue)/2 {
+		return p.Enqueue(src)
+	}
+	return p.enqueueProbe(src, p.criticalQueue, true)
+}
+
 // EnqueueLow 把片源放进夜间/回填队列。播放活动时这类任务让出预留并发。
 func (p *Prober) EnqueueLow(src *store.MediaSource) <-chan struct{} {
 	return p.enqueueProbe(src, p.lowQueue, false)

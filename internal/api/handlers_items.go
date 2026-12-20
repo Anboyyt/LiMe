@@ -1137,8 +1137,10 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 		for i, s := range sources {
 			// 详情页首选片源走高优先级探测，用户很快点播放时通常已探测完；
 			// 其余版本维持普通队列。只处理当前条目，不扩展整剧/整季。
+			// 详情打开的探测走 EnqueueDetail：critical 积压时退回普通队列，
+			// 把 critical 留给真正等待起播的 PlaybackInfo。
 			if i == 0 {
-				h.prober.EnqueueCritical(s)
+				h.prober.EnqueueDetail(s)
 			} else {
 				h.prober.Enqueue(s)
 			}

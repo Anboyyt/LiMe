@@ -1901,7 +1901,7 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   :root { --gutter: 16px; --card-w: 108px; }
   html { scroll-padding-top: 16px; }
 
-  /* 顶栏单行：品牌 + 搜索 + 操作，内容统一 38px 高做垂直居中。
+  /* 顶栏单行：品牌 + 搜索 + 操作，内容统一 42px 高做垂直居中（触控目标更宽松）。
      上下留白取同一个 8px，胶囊在浏览器栏与正文之间的顶部区域里上下居中，
      不再贴着下面的首屏大图。
      position 必须是 relative 而不是 static：static 下 z-index 失效，
@@ -1917,8 +1917,8 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
     grid-template-areas: "brand search actions";
     align-items: center;
     align-content: center;
-    gap: 10px;
-    height: 56px;
+    gap: 6px;
+    height: 60px;
     margin: max(8px, env(safe-area-inset-top)) 10px 8px;
     padding: 0 12px;
     border-radius: 20px;
@@ -1930,7 +1930,7 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
     grid-area: brand;
     display: flex;
     align-items: center;
-    height: 38px;
+    height: 42px;
     font-size: 19px;
     font-weight: 600;
     line-height: 1;
@@ -1944,13 +1944,14 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .topbar .spacer,
   .topbar #userName { display: none; }
   .topbar-actions { grid-area: actions; gap: 2px; align-items: center; }
-  .topbar .icon-btn { width: 38px; height: 38px; color: var(--ink-2); }
+  .topbar .icon-btn { width: 42px; height: 42px; color: var(--ink-2); }
   .topbar .search {
     grid-area: search;
     width: 100%;
-    height: 38px;
-    min-height: 38px;
-    padding: 0 12px;
+    height: 42px;
+    min-height: 42px;
+    padding: 0 10px;
+    gap: 6px;
     border: 1px solid var(--glass-border-strong);
     border-radius: var(--pill);
     background: color-mix(in srgb, var(--ink) 8%, transparent);
@@ -2070,35 +2071,39 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .library-toolbar { margin-top: 0; }
   .page-head { gap: 6px 8px; margin-bottom: 14px; padding-bottom: 10px; }
   .page-head h1 { font-size: 21px; }
-  .page-head .btn { height: 32px; padding: 0 11px; font-size: 11.5px; }
+  .page-head .btn { height: 40px; padding: 0 12px; font-size: 12px; }
   .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 9px; }
+  /* 手机端筛选改成两列两行，不再横向滚动截断「排序/清除筛选」。 */
   .filters {
-    flex-wrap: nowrap;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
     margin-bottom: 12px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding-bottom: 2px;
   }
-  .filters::-webkit-scrollbar { display: none; }
   .filters select,
   .filters input,
-  .filters input[type="number"],
-  .filters .btn {
-    flex: 0 0 auto;
-    width: auto;
+  .filters input[type="number"] {
+    width: 100%;
     min-width: 0;
-    height: 36px;
-    padding: 0 10px;
+    height: 42px;
+    padding: 0 12px;
     font-size: 16px;
   }
+  .filters .btn {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 42px;
+    padding: 0 12px;
+    font-size: 15px;
+  }
+  .filters .btn[hidden] { display: none; }
 
   .detail-hero {
     min-height: 0;
     margin-top: 0;
     padding: 54px 16px 28px;
   }
-  .back-btn { top: 10px; left: 10px; height: 32px; min-width: 38px; padding: 0 11px; }
+  .back-btn { top: 10px; left: 10px; height: 40px; min-width: 44px; padding: 0 13px; }
   .detail-layout { width: 100%; min-width: 0; grid-template-columns: 1fr; gap: 14px; }
   .detail-poster { width: 92px; border-radius: var(--radius-sm); }
   .detail-info { width: 100%; }
@@ -2106,7 +2111,7 @@ select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .detail-logo { max-width: 70%; max-height: 56px; margin-bottom: 6px; }
   .detail-info .meta { margin-top: 10px; gap: 6px; font-size: 12px; }
   .detail-actions { margin-top: 16px; gap: 8px; }
-  .detail-actions .btn { flex: 1 1 auto; padding: 0 12px; height: 38px; font-size: 12.5px; }
+  .detail-actions .btn { flex: 1 1 auto; padding: 0 12px; height: 42px; font-size: 12.5px; }
   .genre-row {
     gap: 6px;
     flex-wrap: nowrap;

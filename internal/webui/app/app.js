@@ -620,6 +620,12 @@
     const raw = (location.hash || '#/').replace(/^#\/?/, '');
     const [name, ...rest] = raw.split('/');
     const arg = rest.join('/');
+    // 直接进入/刷新/返回搜索页时把关键词写回顶栏搜索框，避免页面显示
+    // 「搜索：测试」而输入框还是占位文字。
+    if (searchEl && name === 'search') {
+      const term = decodeURIComponent(arg);
+      if (searchEl.value !== term) searchEl.value = term;
+    }
     try {
       switch (name) {
         case 'library': await renderLibrary(decodeURIComponent(arg), undefined, seq); break;
@@ -643,11 +649,10 @@
       // 变短时浏览器再向上夹紧，看起来像画面自己往上跑。
       requestAnimationFrame(() => {
         window.scrollTo({ top: restoreScrollY || 0 });
-        const active = document.activeElement;
-        // 搜索页渲染后如果焦点掉到 body，主动还给搜索框，否则空格/删除键
-        // 会落到页面上（空格滚一屏、Backspace 走历史）。
-        const lostFocus = !active || active === document.body || active === document.documentElement;
-        if (searchEl && (keepSearchFocus || (name === 'search' && lostFocus))) {
+        // 只恢复「路由前本来就在输入框里」的焦点（输入后按回车或手机点搜索按钮）：
+        // WebView 重绘后可能丢焦点，空格/删除键会落到页面上；从详情返回搜索页
+        // 或直接打开搜索链接时不自动聚焦，避免手机端弹起键盘挡住结果。
+        if (searchEl && keepSearchFocus) {
           try { searchEl.focus({ preventScroll: true }); } catch (e) { searchEl.focus(); }
         }
       });
@@ -1120,7 +1125,7 @@
           <option value="year" ${f.sort === 'year' ? 'selected' : ''}>年份</option>
           <option value="rating" ${f.sort === 'rating' ? 'selected' : ''}>评分</option>
         </select>
-        <button class="btn" id="fReset">清除筛选</button>
+        <button class="btn" id="fReset"${(f.type !== 'Movie,Series,Episode' || f.genre || f.year || (f.sort && f.sort !== 'recent')) ? '' : ' hidden'}>清除筛选</button>
       </div>
       <div class="grid" id="searchGrid">${(data.Items || []).map(card).join('') || '<div class="empty" style="grid-column:1/-1">没有结果</div>'}</div>
       <div style="text-align:center;margin-top:24px" id="searchMore"></div>
