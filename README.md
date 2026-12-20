@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.16** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.17** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.16**。
+当前版本 **v1.23.17**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.17 | 修复启动回填末尾 `PRAGMA optimize` 在大库上执行完整 ANALYZE 持写锁约 50 秒导致的重启期进度写入 `SQLITE_BUSY`；改为同连接设置 `PRAGMA analysis_limit=400` 再 optimize |
 | v1.23.16 | 启动与查询性能优化：启动维护/回填改为先只读判断再有实际改动才写库（孤儿清理 24 小时节流、`sort_key` 空值检查、刮削失败清理），避免重启后约 2 分钟写锁阻塞进度上报；SenPlayer/Emby 库列表 `SortBy=DateLastContentAdded` 先按覆盖索引取一页 ID 再回表取完整条目，避免冷缓存全库大字段排序；`/web/api/storage` 缓存过期后先返回旧值并后台刷新；新增 `/embywebsocket` 路由兼容 Kodi |
 | v1.23.15 | Web 首页 / 媒体库页支持动态 GIF 封面：库封面 `.gif` 直接发原文件不再缩放转 JPEG（省掉每请求解码首帧再编码的 CPU），首页「放映室」与媒体库顶部大图去掉 `still=1`；Infuse 仍按 UA 返回首帧静态 JPEG，面板封面预览仍用 `still=1` 静态图 |
 | v1.23.14 | Web 媒体库首次打开卡顿修复：首页「最近添加」多类型查询（类型 + 按入库时间倒序）改走 `(created_at, type)` 覆盖索引顺序扫描，不再临时排序整库并逐行回表（大库冷缓存 4 秒级）；首页剧集「最新」改为按入库时间倒序流式去重，不再 GROUP BY 整库单集；首页大图候选只取 id / 库 ID 轮转并跳过非电影/剧集索引项，最终只回表 20 条（迁移 0063） |

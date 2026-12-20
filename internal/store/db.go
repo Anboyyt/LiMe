@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
@@ -165,7 +166,18 @@ func splitStatements(text string) []string {
 
 // Optimize 让 SQLite 更新统计信息；大库扫描/刮削后调用，
 // 避免查询规划器一直用旧的表大小估计。
+// analysis_limit 必须和 optimize 在同一连接上生效：不限制时 30 万条 +
+// 多索引的 ANALYZE 会持写锁几十秒，重启时阻塞播放进度写入。
 func (d *DB) Optimize() error {
-	_, err := d.Exec(`PRAGMA optimize`)
+	ctx := context.Background()
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA analysis_limit=400`); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `PRAGMA optimize`)
 	return err
 }
