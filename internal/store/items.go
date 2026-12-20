@@ -805,33 +805,39 @@ const itemColumns = `id, library_id, parent_id, type, name, original_title, sort
 // LatestSeries 返回某库中「最近有新单集」的剧集，按最新单集添加时间倒序。
 // 首页「最新」横排要的是剧集卡片，而不是同一部剧的每一集。
 //
-// 先 GROUP BY 出每个 series_id 的最新时间（34k 单集约 40ms），再按 ID 批量取
-// 剧集。不要用相关子查询逐部剧求 MAX，实测 640 部剧要 2 秒，首页会卡住。
+// 走 (library_id, type, created_at DESC, series_id) 覆盖索引按入库时间
+// 倒序扫描，同一部剧只取第一次出现，凑够 limit 就停；以前 GROUP BY 扫
+// 整库单集，大库首页「加载更多」要几百毫秒。
 func (d *DB) LatestSeries(libraryID string, limit int) ([]*Item, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 
 	rows, err := d.Query(`
-SELECT series_id, MAX(created_at) AS latest
-FROM items
+SELECT series_id
+FROM items INDEXED BY idx_items_lib_type_created
 WHERE library_id = ? AND type = ? AND series_id <> ''
-GROUP BY series_id
-ORDER BY latest DESC
-LIMIT ?`, libraryID, TypeEpisode, limit)
+ORDER BY created_at DESC`, libraryID, TypeEpisode)
 	if err != nil {
 		return nil, err
 	}
 
 	ids := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
 	for rows.Next() {
 		var id string
-		var latest int64
-		if err := rows.Scan(&id, &latest); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
 		ids = append(ids, id)
+		if len(ids) >= limit {
+			break
+		}
 	}
 	err = rows.Err()
 	rows.Close()
@@ -1002,7 +1008,11 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		}
 	}
 
-	sqlText := `SELECT ` + itemColumns + ` FROM items`
+	from := "items"
+	if useCreatedTypeIndex(q, rank) {
+		from = "items INDEXED BY idx_items_created_type"
+	}
+	sqlText := `SELECT ` + itemColumns + ` FROM ` + from
 	if len(where) > 0 {
 		sqlText += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -1108,6 +1118,28 @@ func (d *DB) genreSearchNames(term string) []string {
 type searchRank struct {
 	expr string
 	args []any
+}
+
+// useCreatedTypeIndex 判断是否强制走 (created_at DESC, type) 覆盖索引。
+// 多类型 + 只按入库时间排序且没有其他筛选时，SQLite 会误选
+// idx_items_missing_art 过滤类型再临时排序并整段回表（大库冷缓存 4–7 秒）。
+// 按时间倒序扫 idx_items_created_type 时直接从索引判断类型，LIMIT 很小
+// 只需要回表最终命中的几条。
+func useCreatedTypeIndex(q ItemQuery, rank *searchRank) bool {
+	if rank != nil || len(q.Types) < 2 || len(q.SortBy) != 1 || q.SortBy[0] != "DateCreated" {
+		return false
+	}
+	if q.NoResults || len(q.IDs) > 0 || q.NameStartsWith != "" ||
+		q.LibraryID != "" || len(q.LibraryIDs) > 0 || q.ParentID != "" ||
+		q.SeriesID != "" || q.SeasonID != "" || len(q.ExcludeTypes) > 0 ||
+		len(q.Genres) > 0 || len(q.GenreIDs) > 0 || len(q.Years) > 0 ||
+		len(q.OfficialRatings) > 0 || q.MaxRating > 0 || len(q.AnyProviderIDs) > 0 ||
+		q.ScrapeState != "" || len(q.Persons) > 0 || len(q.ActorNames) > 0 ||
+		q.SearchTerm != "" || q.FavoriteOnly || q.PlayedOnly || q.UnplayedOnly ||
+		q.ResumableOnly {
+		return false
+	}
+	return true
 }
 
 // buildItemWhere 返回 WHERE 条件、参数和搜索命中来源排序。

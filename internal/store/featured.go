@@ -12,23 +12,53 @@ func (d *DB) HeroCandidates(limit int) ([]*Item, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	// 强制走 created_at 索引：不指定时 SQLite 会选 idx_items_missing_art
-	// 扫完全部电影/剧集再临时排序（实测 38ms），按时间倒序扫到 500 条即可停（4ms）。
+	// 走 (created_at DESC, type) 覆盖索引：按时间倒序扫描时先用索引列
+	// 跳过单集/季，只对电影/剧集回表检查 backdrop_path，避免旧计划扫
+	// 7800+ 行整条条目（含 Overview/People 大字段）。候选池只取 id 和
+	// 库 ID 做轮转，最终只回表这 limit 条。
 	rows, err := d.Query(`
-SELECT `+itemColumns+`
-FROM items INDEXED BY idx_items_created
+SELECT id, library_id
+FROM items INDEXED BY idx_items_created_type
 WHERE type IN (?, ?)
-  AND COALESCE(backdrop_path, '') <> ''
+  AND backdrop_path IS NOT NULL AND backdrop_path <> ''
 ORDER BY created_at DESC
 LIMIT 500`, TypeMovie, TypeSeries)
 	if err != nil {
 		return nil, err
 	}
-	items, err := scanItemsLimited(rows, 500)
+	candidates := make([]*Item, 0, 500)
+	for rows.Next() {
+		var id, libID string
+		if err := rows.Scan(&id, &libID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, &Item{ID: id, LibraryID: libID})
+	}
+	err = rows.Err()
+	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	return pickByLibrary(items, limit), nil
+	picked := pickByLibrary(candidates, limit)
+	if len(picked) == 0 {
+		return []*Item{}, nil
+	}
+	ids := make([]string, 0, len(picked))
+	for _, it := range picked {
+		ids = append(ids, it.ID)
+	}
+	byID, err := d.ItemsByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Item, 0, len(ids))
+	for _, id := range ids {
+		if it, ok := byID[id]; ok {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 // pickByLibrary 按库轮转取样，在保持时间倒序的前提下尽量让多个库都露面。
