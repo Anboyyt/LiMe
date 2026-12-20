@@ -96,11 +96,14 @@ type Prober struct {
 	// fpSeasonLast 记录每季上次指纹分析时间，避免新集连续入库时反复扫同一季。
 	// fpSeasonFocus 记录上次分析覆盖的集；同一季里又来了新集时放行，
 	// 否则连续入库的第二集会因为 30 分钟去重被永久跳过。
-	// fpRetryPending 合并「已有别的季在跑」时的延迟重试，避免每次触发各起一个定时器。
+	// fpRetryPending 合并「已有别的季在跑」/「播放中暂停」时的延迟重试，
+	// 避免每次触发各起一个定时器。
+	// fpCancel 取消当前正在跑的指纹任务（关闭片头片尾时立即中断 ffmpeg）。
 	fpMu           sync.Mutex
 	fpSeasonLast   map[string]time.Time
 	fpSeasonFocus  map[string]map[string]bool
 	fpRetryPending map[string]map[string]bool
+	fpCancel       context.CancelFunc
 	fpNowMu        sync.Mutex
 	fpNowSeries    string
 	fpNowSeason    int
@@ -550,6 +553,22 @@ func (p *Prober) acquireUpstream(critical bool) func() {
 	return l.Release
 }
 
+// acquireUpstreamContext 和 acquireUpstream 类似，但调用方可以取消等待
+// （指纹分析在播放开始或功能关闭时通过 ctx 立即退出，不占着后台槽位）。
+func (p *Prober) acquireUpstreamContext(ctx context.Context, priority upstream.Priority) (func(), bool) {
+	if p == nil {
+		return func() {}, true
+	}
+	l := p.upstream.Load()
+	if l == nil {
+		return func() {}, true
+	}
+	if !l.Acquire(ctx, priority) {
+		return func() {}, false
+	}
+	return l.Release, true
+}
+
 // SetConcurrency 更新后台并发预算；面板保存后立即生效。
 func (p *Prober) SetConcurrency(background, reserve int) {
 	if p == nil {
@@ -868,11 +887,26 @@ func (p *Prober) waitSegmentTarget(d time.Duration) {
 }
 
 // SetSegmentsEnabled 运行中开关片头片尾提取。
+// 关闭时不仅要拦住新任务，还要立即取消正在跑的指纹分析并清掉待重试队列，
+// 否则已经开始的整季 ffmpeg 仍会继续跑直到自然结束。
 func (p *Prober) SetSegmentsEnabled(on bool) {
 	if p == nil {
 		return
 	}
 	p.segmentsOn.Store(on)
+	if on {
+		return
+	}
+	p.fpMu.Lock()
+	cancel := p.fpCancel
+	p.fpRetryPending = make(map[string]map[string]bool)
+	p.fpMu.Unlock()
+	if cancel != nil {
+		cancel()
+		if p.log != nil {
+			p.log.Info("fingerprint cancel requested: segment extract disabled")
+		}
+	}
 }
 
 // segmentConcurrency 返回指纹分析并发数：面板设置优先，其次环境变量，范围 1-8。

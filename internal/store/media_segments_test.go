@@ -107,6 +107,43 @@ func TestFingerprintCandidatesSkipAttemptedAndCoveredSeasons(t *testing.T) {
 	}
 }
 
+// 播放中暂停/关闭片头片尾而中止的季必须能重新进入候选，
+// 不能因为留下一行 running 记录被 7 天跳过。
+func TestClearFingerprintRunAllowsRetry(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	if err := db.SetFavorite("u1", "s1", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"e1", "e2"} {
+		if err := db.UpsertMediaSource(&MediaSource{
+			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MarkFingerprintRun("s1", 1, "running", ""); err != nil {
+		t.Fatal(err)
+	}
+	cands, err := db.FingerprintCandidates("favorites", 0, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("candidates with running run = %+v, want none", cands)
+	}
+	if err := db.ClearFingerprintRun("s1", 1); err != nil {
+		t.Fatal(err)
+	}
+	cands, err = db.FingerprintCandidates("favorites", 0, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 1 || cands[0].SeriesID != "s1" || cands[0].Season != 1 {
+		t.Fatalf("candidates after clear = %+v, want s1 season 1", cands)
+	}
+}
+
 func TestFingerprintCandidatesActiveNeedsTenMinutes(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)

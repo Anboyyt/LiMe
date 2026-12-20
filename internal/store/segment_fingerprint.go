@@ -133,6 +133,15 @@ WHERE status = 'running'`)
 	return err
 }
 
+// ClearFingerprintRun 删除某一季的指纹尝试记录。
+// 播放中暂停/关闭片头片尾导致分析中止时用，避免这次没跑完的季被当成
+// 「已经尝试过」跳过后续回填。
+func (d *DB) ClearFingerprintRun(seriesID string, season int) error {
+	_, err := d.Exec(`DELETE FROM segment_fingerprint_runs WHERE series_id = ? AND season = ?`,
+		seriesID, season)
+	return err
+}
+
 // MarkFingerprintRun 记录某一季的指纹尝试，回填调度靠它避免反复扫没有 OP/ED 的剧。
 func (d *DB) MarkFingerprintRun(seriesID string, season int, status, note string) error {
 	_, err := d.Exec(`

@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.19** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.20** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.19**。
+当前版本 **v1.23.20**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.20 | 片头片尾指纹提取不再影响播放：播放活跃期间（`activity.Active()`）延迟启动整季音频指纹，等播放结束 2 分钟后自动重试；正在跑的分析有看门狗，播放开始或面板关闭片头片尾时 1 秒内取消当前 ffmpeg 并退出（以前关闭后仍会继续跑完几十个远程 ffmpeg）；网络/共享门/上游并发等待都支持随取消退出；中止时清理 `segment_fingerprint_runs` 的 running 记录并把精准队列目标复位为 queued，避免这次没跑完的季被 7 天跳过 |
 | v1.23.19 | 播放链路与后台任务优化：WebSocket 会话快照增加 1 秒短缓存并在进度/会话写入后立即失效，会话涉及的条目和剧集/季信息改为批量查询，多订阅者同时在线时不再每个心跳各查一轮库；实时监控增量入库改为先在事务外解析 STRM/NFO，再按 200 条/300ms（播放中 100ms）短事务批量写库，慢文件读取不再占着 SQLite 写锁拖慢进度心跳；PlaybackInfo 在首选片源已探测完成、无需等待时不再重复查一次片源列表；全量探测进度轮询只统计待探测片源总数，不再顺带执行收藏/在追聚合查询 |
 | v1.23.18 | 库列表 `SortBy=DateLastContentAdded` 显式强制 `idx_items_lib_type_sort_cover` 覆盖索引，防止大库优化器误选 `idx_items_library_type_year_premiere` 逐行回表 |
 | v1.23.17 | 修复启动回填末尾 `PRAGMA optimize` 在大库上执行完整 ANALYZE 持写锁约 50 秒导致的重启期进度写入 `SQLITE_BUSY`；改为同连接设置 `PRAGMA analysis_limit=400` 再 optimize |

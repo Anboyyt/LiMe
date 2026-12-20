@@ -7,6 +7,7 @@ package probe
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -15,9 +16,78 @@ import (
 	"sync"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/nightly"
 	"lime/internal/store"
+	"lime/internal/upstream"
 )
+
+// fingerprintRetryDelay 是播放中暂停或撞上另一季时的延迟重试间隔。
+// 大于 activity.PlaybackTTL 的 90 秒，确保播放中不会快速连续重试。
+const fingerprintRetryDelay = 2 * time.Minute
+
+var (
+	errFingerprintStopped  = errors.New("fingerprint stopped")
+	errFingerprintPlayback = errors.New("fingerprint paused for playback")
+)
+
+// fingerprintAbort 返回当前指纹任务应该中止的原因；nil 表示可以继续。
+// 播放活动优先于其它状态：只要近期有播放上报，就让指纹立刻停手。
+func (p *Prober) fingerprintAbort(ctx context.Context) error {
+	if p == nil || !p.segmentsOn.Load() {
+		return errFingerprintStopped
+	}
+	if ctx != nil && ctx.Err() != nil {
+		if activity.Active() {
+			return errFingerprintPlayback
+		}
+		return errFingerprintStopped
+	}
+	if activity.Active() {
+		return errFingerprintPlayback
+	}
+	return nil
+}
+
+// scheduleFingerprintRetry 把暂时不能启动的季放进延迟重试队列。
+// 同一 (剧, 季) 只保留一个定时器，focus 会合并；返回是否新建了定时器。
+func (p *Prober) scheduleFingerprintRetry(seriesID string, season int, focus []string) bool {
+	if p == nil {
+		return false
+	}
+	key := fmt.Sprintf("%s|%d", seriesID, season)
+	p.fpMu.Lock()
+	if p.fpRetryPending == nil {
+		p.fpRetryPending = make(map[string]map[string]bool)
+	}
+	set, exists := p.fpRetryPending[key]
+	if !exists {
+		set = make(map[string]bool, len(focus))
+		p.fpRetryPending[key] = set
+	}
+	for _, id := range focus {
+		set[id] = true
+	}
+	p.fpMu.Unlock()
+	if exists {
+		return false
+	}
+	time.AfterFunc(fingerprintRetryDelay, func() {
+		p.fpMu.Lock()
+		pending, ok := p.fpRetryPending[key]
+		delete(p.fpRetryPending, key)
+		p.fpMu.Unlock()
+		if !ok || !p.segmentsOn.Load() {
+			return
+		}
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		p.startSeasonFingerprint(seriesID, season, ids)
+	})
+	return true
+}
 
 // StartSeasonFingerprint 异步分析某一季的片头片尾，返回是否成功启动。
 // 同一时间只跑一个季，避免把 NAS 的 CPU 和网盘带宽打满。
@@ -55,63 +125,110 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 	}
 	p.fpMu.Unlock()
 
-	if !p.fpRunning.CompareAndSwap(false, true) {
-		// 已有别的季在跑：新集入库触发的请求 5 分钟后再试一次，
-		// 避免刚好撞上就永久漏掉。同一季的多个触发合并成一个待办，
-		// 不再每次触发都起一个定时器。
-		if len(focus) > 0 {
-			schedule := false
-			p.fpMu.Lock()
-			set := p.fpRetryPending[key]
-			if set == nil {
-				set = make(map[string]bool, len(focus))
-				p.fpRetryPending[key] = set
-				schedule = true
-			}
-			for _, id := range focus {
-				set[id] = true
-			}
-			p.fpMu.Unlock()
-			if schedule {
-				time.AfterFunc(5*time.Minute, func() {
-					p.fpMu.Lock()
-					pending := p.fpRetryPending[key]
-					delete(p.fpRetryPending, key)
-					p.fpMu.Unlock()
-					ids := make([]string, 0, len(pending))
-					for id := range pending {
-						ids = append(ids, id)
-					}
-					p.startSeasonFingerprint(seriesID, season, ids)
-				})
-			}
+	// 播放中不启动整季音频指纹：16 集的采样会持续跑几十个远程 ffmpeg，
+	// 和正在播放的片源抢 PanSave/115 带宽。等播放结束（activity 过期）再试。
+	if activity.Active() {
+		if p.scheduleFingerprintRetry(seriesID, season, focus) {
+			p.log.Debug("fingerprint deferred: playback active",
+				"series", seriesID, "season", season)
 		}
 		return false
 	}
+
+	if !p.fpRunning.CompareAndSwap(false, true) {
+		// 已有别的季在跑：新集入库触发的请求稍后再试一次，
+		// 避免刚好撞上就永久漏掉。同一季的多个触发合并成一个待办。
+		if len(focus) > 0 {
+			p.scheduleFingerprintRetry(seriesID, season, focus)
+		}
+		return false
+	}
+	runCtx, runCancel := context.WithCancel(context.Background())
 	p.fpMu.Lock()
-	p.fpSeasonLast[key] = time.Now()
-	if p.fpSeasonFocus[key] == nil {
-		p.fpSeasonFocus[key] = make(map[string]bool, len(focus))
-	}
-	for _, id := range focus {
-		p.fpSeasonFocus[key][id] = true
-	}
+	p.fpCancel = runCancel
 	p.fpMu.Unlock()
+
 	p.fpNowMu.Lock()
 	p.fpNowSeries, p.fpNowSeason, p.fpNowStarted = seriesID, season, time.Now()
 	p.fpNowMu.Unlock()
 	_ = p.db.MarkFingerprintRun(seriesID, season, "running", "")
 
 	go func() {
+		completed := false
+		stopWatch := make(chan struct{})
 		defer func() {
+			close(stopWatch)
+			runCancel()
+			p.fpMu.Lock()
+			p.fpCancel = nil
+			if completed {
+				p.fpSeasonLast[key] = time.Now()
+				if p.fpSeasonFocus[key] == nil {
+					p.fpSeasonFocus[key] = make(map[string]bool, len(focus))
+				}
+				for _, id := range focus {
+					p.fpSeasonFocus[key][id] = true
+				}
+			}
+			p.fpMu.Unlock()
 			p.fpNowMu.Lock()
 			p.fpNowSeries, p.fpNowSeason, p.fpNowStarted = "", 0, time.Time{}
 			p.fpNowMu.Unlock()
 			p.fpRunning.Store(false)
 		}()
+		// 看门狗：播放开始或用户关闭片头片尾后 1 秒内取消本次分析，
+		// 正在跑的 ffmpeg 会跟着 context 立刻退出。
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopWatch:
+					return
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					if !p.segmentsOn.Load() || activity.Active() {
+						runCancel()
+						return
+					}
+				}
+			}
+		}()
+
+		handleAbort := func(err error) bool {
+			abort := p.fingerprintAbort(runCtx)
+			if abort == nil && errors.Is(err, errFingerprintPlayback) {
+				abort = errFingerprintPlayback
+			}
+			if abort == nil && errors.Is(err, errFingerprintStopped) {
+				abort = errFingerprintStopped
+			}
+			if abort == nil {
+				return false
+			}
+			completed = false
+			// 这次没跑完，不能留下 running 记录让这一季 7 天内被回填跳过。
+			_ = p.db.ClearFingerprintRun(seriesID, season)
+			if errors.Is(abort, errFingerprintPlayback) {
+				_ = p.db.SetSegmentTargetStatus(seriesID, season, "queued", "paused for playback")
+				p.log.Info("fingerprint paused during playback",
+					"series", seriesID, "season", season)
+				p.scheduleFingerprintRetry(seriesID, season, focus)
+			} else {
+				_ = p.db.SetSegmentTargetStatus(seriesID, season, "queued", "segment extract disabled")
+				p.log.Info("fingerprint cancelled: segment extract disabled",
+					"series", seriesID, "season", season)
+			}
+			return true
+		}
+
 		// 先查外部片头片尾库：命中足够多时直接完成，不用下载整季音频。
 		if p.externalActive() {
-			p.prefetchExternalSeasonSync(seriesID, season)
+			p.prefetchExternalSeasonSync(runCtx, seriesID, season)
+			if handleAbort(nil) {
+				return
+			}
 			if total, covered, cerr := p.db.SeasonSegmentCoverage(seriesID, season); cerr == nil &&
 				total > 0 && total <= 60 && covered*2 >= total {
 				note := fmt.Sprintf("external=%d/%d", covered, total)
@@ -119,23 +236,32 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 				_ = p.db.SetSegmentTargetStatus(seriesID, season, "done", note)
 				p.log.Info("fingerprint skipped: external segments covered season",
 					"series", seriesID, "season", season, "covered", covered, "total", total)
+				completed = true
 				return
 			}
 		}
-		saved, err := p.analyzeSeason(seriesID, season, focus)
+		saved, err := p.analyzeSeason(runCtx, seriesID, season, focus)
+		if handleAbort(err) {
+			return
+		}
 		if err == nil && saved == 0 && len(focus) > 0 {
 			// 新集入库时只采样了 6 集；如果它们没有共同的 OP/ED，
 			// 再用整季样本重试一次，避免新剧因为样本太少被永久漏掉。
 			p.log.Info("fingerprint focus empty; retry full season",
 				"series", seriesID, "season", season)
-			saved, err = p.analyzeSeason(seriesID, season, nil)
+			saved, err = p.analyzeSeason(runCtx, seriesID, season, nil)
+			if handleAbort(err) {
+				return
+			}
 		}
 		if err != nil {
+			completed = true
 			_ = p.db.MarkFingerprintRun(seriesID, season, "failed", firstLine(err.Error()))
 			_ = p.db.SetSegmentTargetStatus(seriesID, season, "failed", firstLine(err.Error()))
 			p.log.Warn("fingerprint season failed", "series", seriesID, "season", season, "err", err)
 			return
 		}
+		completed = true
 		_ = p.db.MarkFingerprintRun(seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
 		_ = p.db.SetSegmentTargetStatus(seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
 	}()
@@ -342,9 +468,9 @@ func pickFingerprintSources(srcs []store.SeasonEpisodeSource, focus []string, li
 	return out
 }
 
-func (p *Prober) analyzeSeason(seriesID string, season int, focus []string) (int, error) {
-	if !p.segmentsOn.Load() {
-		return 0, nil
+func (p *Prober) analyzeSeason(ctx context.Context, seriesID string, season int, focus []string) (int, error) {
+	if err := p.fingerprintAbort(ctx); err != nil {
+		return 0, err
 	}
 	preferLow := p.segmentPreferLowBitrate()
 	srcs, err := p.db.SeasonSources(seriesID, season, preferLow)
@@ -372,26 +498,43 @@ func (p *Prober) analyzeSeason(seriesID string, season int, focus []string) (int
 		wg.Add(1)
 		go func(i int, src store.SeasonEpisodeSource) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
+			if p.fingerprintAbort(ctx) != nil {
+				return
+			}
 			ep := &fpEpisode{src: src, runtime: float64(src.RunTimeTicks) / 10_000_000}
 			if ep.runtime <= 0 {
-				ep.runtime = p.probeRuntime(src.URL)
+				ep.runtime = p.probeRuntime(ctx, src.URL)
 			}
 			if ep.runtime <= 0 {
 				return
 			}
 			headDur := math.Min(600, ep.runtime)
-			ep.head, _ = p.audioEnvelope(src.URL, 0, headDur)
+			ep.head, _ = p.audioEnvelope(ctx, src.URL, 0, headDur)
+			if p.fingerprintAbort(ctx) != nil {
+				return
+			}
 			tailDur := math.Min(600, ep.runtime)
 			ep.tailStart = ep.runtime - tailDur
-			ep.tail, _ = p.audioEnvelope(src.URL, ep.tailStart, tailDur)
+			ep.tail, _ = p.audioEnvelope(ctx, src.URL, ep.tailStart, tailDur)
+			if p.fingerprintAbort(ctx) != nil {
+				return
+			}
 			mu.Lock()
 			eps[i] = ep
 			mu.Unlock()
 		}(i, src)
 	}
 	wg.Wait()
+
+	if err := p.fingerprintAbort(ctx); err != nil {
+		return 0, err
+	}
 
 	valid := make([]*fpEpisode, 0, len(eps))
 	for _, ep := range eps {
@@ -403,13 +546,12 @@ func (p *Prober) analyzeSeason(seriesID string, season int, focus []string) (int
 		return 0, fmt.Errorf("not enough analyzable episodes: %d", len(valid))
 	}
 
-	if !p.segmentsOn.Load() {
-		return 0, nil
-	}
-
 	introCands := make([][]fpCandidate, len(valid))
 	outroCands := make([][]fpCandidate, len(valid))
 	for i := 0; i < len(valid); i++ {
+		if err := p.fingerprintAbort(ctx); err != nil {
+			return 0, err
+		}
 		for j := i + 1; j < len(valid); j++ {
 			if a, b, score, ok := findRepeat(valid[i].head, valid[j].head); ok && a.end-a.start >= 15 {
 				introCands[i] = append(introCands[i], fpCandidate{partner: j, start: a.start, end: a.end, score: score})
@@ -424,6 +566,9 @@ func (p *Prober) analyzeSeason(seriesID string, season int, focus []string) (int
 
 	saved := 0
 	for i, ep := range valid {
+		if err := p.fingerprintAbort(ctx); err != nil {
+			return 0, err
+		}
 		// 先算这次的结果，再决定哪些旧片段保留：
 		// 章节是权威来源；旧的指纹结果可以被新边界替换；没有新结果时保留旧的。
 		intro, hasIntro := consensus(introCands[i], 0, ep.runtime, 15, 600, 0.5, false)
@@ -764,17 +909,31 @@ func longestRun(a, b []float64, lag int) (fpSpan, fpSpan) {
 }
 
 // audioEnvelope 取一段音频，压成 0.5 秒 RMS 包络（z-score 归一化）。
-func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, error) {
-	// 先拿后台共享门再拿上游槽位：独占任务（扫描/刮削/备份）排队时不再放行
-	// 新的音频分析，也不会占着上游槽位空等。
-	if nightly.RLock(context.Background(), "fingerprint") {
-		defer nightly.RUnlock()
+// ctx 由整季任务持有：播放开始或关闭片头片尾时会被取消，ffmpeg 立即退出。
+func (p *Prober) audioEnvelope(ctx context.Context, rawURL string, start, dur float64) ([]float64, error) {
+	if err := p.fingerprintAbort(ctx); err != nil {
+		return nil, err
 	}
-	release := p.acquireUpstream(false)
+	// 先拿后台共享门再拿上游槽位：独占任务（扫描/刮削/备份）排队时不放行
+	// 新的音频分析，也不会占着上游槽位空等。ctx 取消时两边都能及时退出。
+	if !nightly.RLock(ctx, "fingerprint") {
+		if err := p.fingerprintAbort(ctx); err != nil {
+			return nil, err
+		}
+		return nil, errFingerprintStopped
+	}
+	defer nightly.RUnlock()
+	release, ok := p.acquireUpstreamContext(ctx, upstream.Background)
+	if !ok {
+		if err := p.fingerprintAbort(ctx); err != nil {
+			return nil, err
+		}
+		return nil, errFingerprintStopped
+	}
 	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ffCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, p.ffmpegBin,
+	cmd := exec.CommandContext(ffCtx, p.ffmpegBin,
 		"-v", "error",
 		"-ss", fmt.Sprintf("%.3f", start),
 		"-t", fmt.Sprintf("%.3f", dur),
@@ -784,6 +943,12 @@ func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, er
 	)
 	out, err := cmd.Output()
 	if err != nil {
+		if aerr := p.fingerprintAbort(ctx); aerr != nil {
+			return nil, aerr
+		}
+		if ffCtx.Err() != nil {
+			return nil, fmt.Errorf("ffmpeg timeout after 5m")
+		}
 		return nil, err
 	}
 	const step = 4000 // 8kHz * 0.5s
@@ -821,15 +986,22 @@ func (p *Prober) audioEnvelope(rawURL string, start, dur float64) ([]float64, er
 	return env, nil
 }
 
-func (p *Prober) probeRuntime(rawURL string) float64 {
-	if nightly.RLock(context.Background(), "fingerprint") {
-		defer nightly.RUnlock()
+func (p *Prober) probeRuntime(ctx context.Context, rawURL string) float64 {
+	if p.fingerprintAbort(ctx) != nil {
+		return 0
 	}
-	release := p.acquireUpstream(false)
+	if !nightly.RLock(ctx, "fingerprint") {
+		return 0
+	}
+	defer nightly.RUnlock()
+	release, ok := p.acquireUpstreamContext(ctx, upstream.Background)
+	if !ok {
+		return 0
+	}
 	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, p.bin, "-v", "error",
+	out, err := exec.CommandContext(callCtx, p.bin, "-v", "error",
 		"-show_entries", "format=duration", "-of", "default=nw=1:nk=1", rawURL).Output()
 	if err != nil {
 		return 0

@@ -372,7 +372,8 @@ func (p *Prober) PrefetchExternalSeason(seriesID string, season, center, limit i
 
 // PrefetchExternalSeasonSync 同步等待一季外部查询完成（限时），
 // 供指纹分析开始前使用：命中足够多时直接跳过指纹，省掉网盘流量。
-func (p *Prober) prefetchExternalSeasonSync(seriesID string, season int) {
+// parent 取消（播放开始/关闭片头片尾）时立刻停止等待。
+func (p *Prober) prefetchExternalSeasonSync(parent context.Context, seriesID string, season int) {
 	if p == nil || !p.externalActive() || seriesID == "" || season < 0 {
 		return
 	}
@@ -381,7 +382,10 @@ func (p *Prober) prefetchExternalSeasonSync(seriesID string, season int) {
 	if err != nil || len(ids) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
 	// 最多 60 条，2 个并发，配合全局限速和去重；不会无限起 goroutine。
 	sem := make(chan struct{}, 2)
