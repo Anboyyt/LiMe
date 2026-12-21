@@ -158,7 +158,17 @@ func TestItemImage(t *testing.T) {
 }
 
 // 替换同路径的本地海报后，ImageTag 必须变化，否则客户端和缩放缓存都用旧图。
+// local: 标签有 10 秒短缓存，这里用可控时钟验证 TTL 过后会重新 stat。
 func TestImageTagTracksLocalFileChange(t *testing.T) {
+	now := time.Now()
+	oldNow := imageTagNow
+	imageTagNow = func() time.Time { return now }
+	defer func() {
+		imageTagNow = oldNow
+		invalidateImageTagCache()
+	}()
+	invalidateImageTagCache()
+
 	p := filepath.Join(t.TempDir(), "poster.jpg")
 	if err := os.WriteFile(p, []byte("one"), 0o644); err != nil {
 		t.Fatal(err)
@@ -174,6 +184,7 @@ func TestImageTagTracksLocalFileChange(t *testing.T) {
 	if err := os.Chtimes(p, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
+	now = now.Add(imageTagCacheTTL + time.Second)
 	tag2 := imageTag(rel)
 	if tag1 == tag2 {
 		t.Fatalf("tag did not change after replacing local image: %s", tag1)

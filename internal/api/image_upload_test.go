@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"lime/internal/store"
 )
@@ -231,6 +233,85 @@ func TestUploadItemImageRequiresAdmin(t *testing.T) {
 	env.handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("non-admin delete status = %d, want 403", rr.Code)
+	}
+}
+
+// APNG 上传不能等 ffmpeg 转码：先立即 204，再后台转成 GIF 并更新路径。
+func TestUploadAPNGReturnsBeforeBackgroundConvert(t *testing.T) {
+	oldConvert := convertAPNG
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fakeGIF := []byte("GIF89a-fake")
+	convertAPNG = func([]byte) ([]byte, error) {
+		close(started)
+		<-release
+		return fakeGIF, nil
+	}
+	defer func() { convertAPNG = oldConvert }()
+
+	env, tok := newUploadAdminEnv(t)
+	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.UpsertItem(&store.Item{
+		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
+		Type: store.TypeMovie, Name: "电影", SortName: "电影",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// PNG 头 + acTL 标记即可通过 isAnimatedPNG；后台转换用假函数，不需要 ffmpeg。
+	apng := append(append([]byte{}, pngBytes(t)...), []byte("acTL")...)
+	rrCh := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/emby/Items/m1/Images/Primary", bytes.NewReader(apng))
+		req.Header.Set("X-Emby-Token", tok)
+		req.Header.Set("Content-Type", "image/png")
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		rrCh <- rr
+	}()
+
+	select {
+	case rr := <-rrCh:
+		close(release)
+		if rr.Code != http.StatusNoContent {
+			t.Fatalf("upload status = %d, body = %s", rr.Code, rr.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("upload blocked waiting for APNG conversion")
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background APNG conversion did not start")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		it, err := env.db.GetItem("m1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(it.ImagePath, ".gif") {
+			req := httptest.NewRequest(http.MethodGet, "/emby/Items/m1/Images/Primary", nil)
+			get := httptest.NewRecorder()
+			env.handler.ServeHTTP(get, req)
+			if get.Code != http.StatusOK {
+				t.Fatalf("get converted image status = %d", get.Code)
+			}
+			if !bytes.Equal(get.Body.Bytes(), fakeGIF) {
+				t.Fatal("served image is not converted GIF")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("image path not updated to gif: %q", it.ImagePath)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

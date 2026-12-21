@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lime/internal/dto"
@@ -21,19 +22,75 @@ import (
 // imageTag 是图片缓存标记，客户端会拼在图片 URL 的 tag 参数里。
 // 本地图片（local:）要把 mtime/size 一起算进去，否则用户替换 poster.jpg 后
 // 路径没变、tag 没变，客户端会一直显示旧图。
+// local: 路径每次都 os.Stat 在 HDD 上很慢（一页几十个条目），这里加短 TTL
+// 进程内缓存；TTL 窗口内替换图片最多延迟 10 秒生效。
+var imageTagCache = struct {
+	sync.Mutex
+	entries map[string]imageTagEntry
+}{}
+
+type imageTagEntry struct {
+	tag string
+	exp time.Time
+}
+
+const imageTagCacheTTL = 10 * time.Second
+const imageTagCacheMax = 4096
+
+// imageTagNow 可在测试里替换，用来验证 TTL 过期。
+var imageTagNow = time.Now
+
+func hashImageTagKey(key string) string {
+	sum := sha1.Sum([]byte(key))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// invalidateImageTagCache 清空缓存（测试或图片变更后可按需调用）。
+func invalidateImageTagCache() {
+	imageTagCache.Lock()
+	imageTagCache.entries = nil
+	imageTagCache.Unlock()
+}
+
 func imageTag(path string) string {
 	if path == "" {
 		return ""
 	}
+	if !strings.HasPrefix(path, "local:") {
+		return hashImageTagKey(path)
+	}
+	now := imageTagNow()
+	imageTagCache.Lock()
+	if e, ok := imageTagCache.entries[path]; ok && now.Before(e.exp) {
+		tag := e.tag
+		imageTagCache.Unlock()
+		return tag
+	}
+	imageTagCache.Unlock()
+
 	key := path
-	if strings.HasPrefix(path, "local:") {
-		full := strings.TrimPrefix(path, "local:")
-		if st, err := os.Stat(full); err == nil {
-			key = fmt.Sprintf("%s|%d|%d", path, st.ModTime().UnixNano(), st.Size())
+	if st, err := os.Stat(strings.TrimPrefix(path, "local:")); err == nil {
+		key = fmt.Sprintf("%s|%d|%d", path, st.ModTime().UnixNano(), st.Size())
+	}
+	tag := hashImageTagKey(key)
+
+	imageTagCache.Lock()
+	if imageTagCache.entries == nil {
+		imageTagCache.entries = make(map[string]imageTagEntry, 64)
+	}
+	if len(imageTagCache.entries) >= imageTagCacheMax {
+		for k, e := range imageTagCache.entries {
+			if !now.Before(e.exp) {
+				delete(imageTagCache.entries, k)
+			}
+		}
+		if len(imageTagCache.entries) >= imageTagCacheMax {
+			imageTagCache.entries = make(map[string]imageTagEntry, 64)
 		}
 	}
-	sum := sha1.Sum([]byte(key))
-	return hex.EncodeToString(sum[:])[:12]
+	imageTagCache.entries[path] = imageTagEntry{tag: tag, exp: now.Add(imageTagCacheTTL)}
+	imageTagCache.Unlock()
+	return tag
 }
 
 // sortNameOf 返回给客户端的排序名：中文标题用拼音键，老数据回退原排序名。

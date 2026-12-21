@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -252,12 +253,14 @@ func (h *Handler) similarItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("itemId")
-	if _, err := h.db.GetItem(id); err != nil {
-		writeError(w, http.StatusNotFound, "item not found")
-		return
-	}
+	// SimilarItems 内部会按 id 取目标条目；不存在时直接返回 ErrNotFound，
+	// 这里不再先 GetItem 一次，避免重复查库。
 	items, err := h.db.SimilarItems(id, atoiDefault(r.URL.Query().Get("Limit"), 12))
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "item not found")
+			return
+		}
 		h.log.Error("similar items", "item", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

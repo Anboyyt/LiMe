@@ -21,29 +21,70 @@ func (d *DB) CreateToken(userID, deviceID string) (string, error) {
 	return token, nil
 }
 
+const authCacheTTL = 15 * time.Second
+
+type authCacheEntry struct {
+	user *User
+	exp  time.Time
+}
+
+// invalidateAuthCache 清空 token 鉴权缓存。用户/令牌相关写操作后调用，
+// 保证改密码、禁用、删 token、改权限立即生效。
+func (d *DB) invalidateAuthCache() {
+	if d == nil {
+		return
+	}
+	d.authMu.Lock()
+	d.authCache = nil
+	d.authMu.Unlock()
+}
+
 func (d *DB) UserByToken(token string) (*User, error) {
 	if token == "" {
 		return nil, ErrNotFound
 	}
-	var userID string
-	err := d.QueryRow(
-		`SELECT user_id FROM access_tokens
-		 WHERE token = ? AND (expires_at IS NULL OR expires_at > ?)`,
-		token, time.Now().Unix(),
-	).Scan(&userID)
+	now := time.Now()
+	d.authMu.Lock()
+	if e, ok := d.authCache[token]; ok && now.Before(e.exp) {
+		u := *e.user
+		d.authMu.Unlock()
+		return &u, nil
+	}
+	d.authMu.Unlock()
+
+	// 单条查询同时校验 token 有效期并取用户，避免 token + user 两次往返。
+	user, err := d.scanUser(d.QueryRow(
+		`SELECT `+userColumns+` FROM users
+		 WHERE id = (SELECT user_id FROM access_tokens
+		             WHERE token = ? AND (expires_at IS NULL OR expires_at > ?))`,
+		token, now.Unix(),
+	))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	user, err := d.GetUserByID(userID)
-	if err != nil {
-		return nil, err
-	}
 	if user.IsDisabled {
 		return nil, ErrNotFound
 	}
+	u := *user
+	d.authMu.Lock()
+	if d.authCache == nil {
+		d.authCache = make(map[string]authCacheEntry, 8)
+	}
+	if len(d.authCache) >= 512 {
+		for k, e := range d.authCache {
+			if !now.Before(e.exp) {
+				delete(d.authCache, k)
+			}
+		}
+		if len(d.authCache) >= 512 {
+			d.authCache = make(map[string]authCacheEntry, 8)
+		}
+	}
+	d.authCache[token] = authCacheEntry{user: &u, exp: now.Add(authCacheTTL)}
+	d.authMu.Unlock()
 	return user, nil
 }
 
@@ -125,11 +166,13 @@ ORDER BY t.created_at DESC`)
 // DeleteTokensForUserExcept 改密码后让其他设备重新登录，保留当前会话。
 func (d *DB) DeleteTokensForUserExcept(userID, keep string) error {
 	_, err := d.Exec(`DELETE FROM access_tokens WHERE user_id = ? AND token <> ?`, userID, keep)
+	d.invalidateAuthCache()
 	return err
 }
 
 func (d *DB) DeleteToken(token string) error {
 	_, err := d.Exec(`DELETE FROM access_tokens WHERE token = ?`, token)
+	d.invalidateAuthCache()
 	return err
 }
 
@@ -149,10 +192,12 @@ func (d *DB) DeleteAPIToken(token string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	d.invalidateAuthCache()
 	return nil
 }
 
 func (d *DB) DeleteTokensForUser(userID string) error {
 	_, err := d.Exec(`DELETE FROM access_tokens WHERE user_id = ?`, userID)
+	d.invalidateAuthCache()
 	return err
 }

@@ -259,6 +259,7 @@ func (d *DB) BootstrapDefaultAdmin() (name string, ok bool) {
 
 func (d *DB) UpdateUserName(userID, name string) error {
 	_, err := d.Exec(`UPDATE users SET name = ? WHERE id = ?`, name, userID)
+	d.invalidateAuthCache()
 	return err
 }
 
@@ -266,6 +267,7 @@ func (d *DB) UpdatePassword(userID, passwordHash string) error {
 	if _, err := d.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID); err != nil {
 		return err
 	}
+	d.invalidateAuthCache()
 	// 初始管理员改过密码后，首页/面板的默认密码提示不再显示。
 	if id, err := d.GetSetting(BootstrapAdminIDKey); err == nil && id == userID {
 		_ = d.SetSetting(BootstrapDefaultPasswordKey, "0")
@@ -279,6 +281,7 @@ func (d *DB) SetPasswordless(userID string, on bool, passwordHash string) error 
 	if on {
 		_, err := d.Exec(
 			`UPDATE users SET password_hash = '', passwordless = 1 WHERE id = ?`, userID)
+		d.invalidateAuthCache()
 		return err
 	}
 	if passwordHash == "" {
@@ -286,39 +289,46 @@ func (d *DB) SetPasswordless(userID string, on bool, passwordHash string) error 
 	}
 	_, err := d.Exec(
 		`UPDATE users SET password_hash = ?, passwordless = 0 WHERE id = ?`, passwordHash, userID)
+	d.invalidateAuthCache()
 	return err
 }
 
 func (d *DB) SetUserAdmin(userID string, admin bool) error {
 	_, err := d.Exec(`UPDATE users SET is_admin = ? WHERE id = ?`, boolToInt(admin), userID)
+	d.invalidateAuthCache()
 	return err
 }
 
 // SetUserMaxRating 设置用户最高允许分级，0 表示不限制。
 func (d *DB) SetUserMaxRating(userID string, rating int) error {
 	_, err := d.Exec(`UPDATE users SET max_parental_rating = ? WHERE id = ?`, rating, userID)
+	d.invalidateAuthCache()
 	return err
 }
 
 // SetUserMaxActiveSessions 设置并发播放上限，0 表示不限制。
 func (d *DB) SetUserMaxActiveSessions(userID string, n int) error {
 	_, err := d.Exec(`UPDATE users SET max_active_sessions = ? WHERE id = ?`, n, userID)
+	d.invalidateAuthCache()
 	return err
 }
 
 func (d *DB) SetUserAllowDownload(userID string, allow bool) error {
 	_, err := d.Exec(`UPDATE users SET allow_download = ? WHERE id = ?`, boolToInt(allow), userID)
+	d.invalidateAuthCache()
 	return err
 }
 
 func (d *DB) SetUserAllowPlayback(userID string, allow bool) error {
 	_, err := d.Exec(`UPDATE users SET allow_playback = ? WHERE id = ?`, boolToInt(allow), userID)
+	d.invalidateAuthCache()
 	return err
 }
 
 // SetUserPlayWindow 保存允许播放时段，空字符串表示不限制。
 func (d *DB) SetUserPlayWindow(userID, raw string) error {
 	_, err := d.Exec(`UPDATE users SET play_window = ? WHERE id = ?`, raw, userID)
+	d.invalidateAuthCache()
 	return err
 }
 
@@ -327,6 +337,7 @@ func (d *DB) SetUserDisabled(userID string, disabled bool) error {
 	if _, err := d.Exec(`UPDATE users SET is_disabled = ? WHERE id = ?`, boolToInt(disabled), userID); err != nil {
 		return err
 	}
+	d.invalidateAuthCache()
 	if disabled {
 		return d.DeleteTokensForUser(userID)
 	}
@@ -335,6 +346,7 @@ func (d *DB) SetUserDisabled(userID string, disabled bool) error {
 
 func (d *DB) DeleteUser(userID string) error {
 	_, err := d.Exec(`DELETE FROM users WHERE id = ?`, userID)
+	d.invalidateAuthCache()
 	return err
 }
 

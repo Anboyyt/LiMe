@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"lime/internal/store"
@@ -80,17 +82,6 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	// 部分工具（TgtoDrive 就是）把图片 base64 后再 POST，原样落盘客户端解不出来。
 	body = normalizeImageBody(body)
 
-	// 动态封面生成器输出的是 APNG。SenPlayer 这类客户端只认 GIF 动图，
-	// APNG 只会显示第一帧，而且 28MB 太大。这里统一转成 GIF（约 2MB）。
-	if isAnimatedPNG(body) {
-		apngLen := len(body)
-		if gif, gerr := apngToGIF(body); gerr == nil {
-			body = gif
-			h.log.Info("animated cover transcoded", "apng_bytes", apngLen, "gif_bytes", len(gif))
-		} else {
-			h.log.Warn("apng to gif failed; keep apng", "err", gerr)
-		}
-	}
 	if len(body) == 0 {
 		writeError(w, http.StatusBadRequest, "empty image body")
 		return
@@ -99,6 +90,12 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "image too large")
 		return
 	}
+	// 动态封面生成器输出的是 APNG。SenPlayer 这类客户端只认 GIF 动图，
+	// APNG 只会显示第一帧，而且 28MB 太大。这里统一转成 GIF（约 2MB）。
+	// 转码单次 5–13 秒，不能阻塞上传请求：先原样保存 APNG 立即返回 204，
+	// 再交给后台单 worker 串行转换；队列满时才退回同步转换。
+	// 转换失败保留 APNG（至少能显示首帧），不影响上传成功。
+	apng := isAnimatedPNG(body)
 	ext, okExt := imageExtFor(body, r.Header.Get("Content-Type"))
 	if !okExt {
 		writeError(w, http.StatusBadRequest, "unsupported image format")
@@ -125,6 +122,25 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		if suffix != "" {
 			base += "-" + suffix
 		}
+		if apng {
+			rel, err := writeImageFile(absData, "library-images", base, ext, body)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "save image failed")
+				return
+			}
+			if h.enqueueAPNGConvert(absData, "library-images", base, rel, func(apngLen, gifLen int) error {
+				h.log.Info("animated cover transcoded", "apng_bytes", apngLen, "gif_bytes", gifLen)
+				return nil
+			}) {
+				h.log.Info("library image uploaded", "library", lib.Name, "type", imageType, "bytes", len(body))
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			body = transcodeAPNGSync(body, h.log)
+			if convertedExt, ok := imageExtFor(body, r.Header.Get("Content-Type")); ok {
+				ext = convertedExt
+			}
+		}
 		if _, err := writeImageFile(absData, "library-images", base, ext, body); err != nil {
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
@@ -142,6 +158,34 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	}
 	// 文件名带时间戳：换图后路径和 ImageTag 都会变，客户端不会继续用旧缓存。
 	base := fmt.Sprintf("%s-%s-%d", it.ID, imageType, time.Now().Unix())
+	if apng {
+		rel, err := writeImageFile(absData, "images", base, ext, body)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "save image failed")
+			return
+		}
+		if err := h.db.SetItemImage(it.ID, imageType, rel); err != nil {
+			writeError(w, http.StatusInternalServerError, "save image failed")
+			return
+		}
+		gifRel := filepath.ToSlash(filepath.Join("images", base+".gif"))
+		if h.enqueueAPNGConvert(absData, "images", base, rel, func(apngLen, gifLen int) error {
+			h.log.Info("animated cover transcoded", "apng_bytes", apngLen, "gif_bytes", gifLen)
+			if err := h.db.SetItemImage(it.ID, imageType, gifRel); err != nil {
+				h.log.Warn("update image path after apng convert failed", "item", it.ID, "err", err)
+				return err
+			}
+			return nil
+		}) {
+			h.log.Info("item image uploaded", "item", it.Name, "type", imageType, "bytes", len(body))
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		body = transcodeAPNGSync(body, h.log)
+		if convertedExt, ok := imageExtFor(body, r.Header.Get("Content-Type")); ok {
+			ext = convertedExt
+		}
+	}
 	rel, err := writeImageFile(absData, "images", base, ext, body)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "save image failed")
@@ -346,6 +390,108 @@ func isAnimatedPNG(b []byte) bool {
 
 // apngConvertSlots 限制 APNG→GIF 同时只跑一个 ffmpeg，避免并发上传把 CPU 占满。
 var apngConvertSlots = make(chan struct{}, 1)
+
+// apngConvertJob 是后台 APNG→GIF 任务。任务只存路径不存图片字节，
+// 连续上传 8 个 28MB APNG 也不会把内存撑爆。
+type apngConvertJob struct {
+	pngPath string
+	absData string
+	dir     string
+	base    string
+	size    int64
+	modTime time.Time
+	log     *slog.Logger
+	onDone  func(apngLen, gifLen int) error
+}
+
+var (
+	apngConvertQueue = make(chan apngConvertJob, 32)
+	apngWorkerOnce   sync.Once
+	// convertAPNG 单独提出来方便测试替换（本地测试环境不一定有 ffmpeg）。
+	convertAPNG = apngToGIF
+)
+
+// enqueueAPNGConvert 把已落盘的 APNG 交给后台 worker。队列满返回 false，
+// 调用方走同步转码兜底。
+func (h *Handler) enqueueAPNGConvert(absData, dir, base, rel string, onDone func(apngLen, gifLen int) error) bool {
+	pngPath := filepath.Join(absData, filepath.FromSlash(rel))
+	st, err := os.Stat(pngPath)
+	if err != nil {
+		return false
+	}
+	job := apngConvertJob{
+		pngPath: pngPath,
+		absData: absData,
+		dir:     dir,
+		base:    base,
+		size:    st.Size(),
+		modTime: st.ModTime(),
+		log:     h.log,
+		onDone:  onDone,
+	}
+	apngWorkerOnce.Do(func() { go apngConvertWorker() })
+	select {
+	case apngConvertQueue <- job:
+		return true
+	default:
+		return false
+	}
+}
+
+func apngConvertWorker() {
+	for job := range apngConvertQueue {
+		// 转换期间如果同路径被新上传替换/删除，旧任务直接作废，
+		// 避免把新 APNG 写成旧任务的 GIF 或更新错 DB 路径。
+		if !sameAPNGFile(job.pngPath, job.size, job.modTime) {
+			continue
+		}
+		body, err := os.ReadFile(job.pngPath)
+		if err != nil {
+			if job.log != nil {
+				job.log.Warn("apng read failed", "err", err)
+			}
+			continue
+		}
+		apngLen := len(body)
+		gif, err := convertAPNG(body)
+		if err != nil {
+			if job.log != nil {
+				job.log.Warn("apng to gif failed; keep apng", "err", err)
+			}
+			continue
+		}
+		if !sameAPNGFile(job.pngPath, job.size, job.modTime) {
+			continue
+		}
+		if _, err := writeImageFile(job.absData, job.dir, job.base, ".gif", gif); err != nil {
+			if job.log != nil {
+				job.log.Warn("apng save gif failed; keep apng", "err", err)
+			}
+			continue
+		}
+		if job.onDone != nil {
+			if err := job.onDone(apngLen, len(gif)); err != nil && job.log != nil {
+				job.log.Warn("apng post-convert callback failed", "err", err)
+			}
+		}
+	}
+}
+
+func sameAPNGFile(path string, size int64, modTime time.Time) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Size() == size && st.ModTime().Equal(modTime)
+}
+
+func transcodeAPNGSync(body []byte, log *slog.Logger) []byte {
+	apngLen := len(body)
+	gif, err := convertAPNG(body)
+	if err != nil {
+		log.Warn("apng to gif failed; keep apng", "err", err)
+		return body
+	}
+	log.Info("animated cover transcoded", "apng_bytes", apngLen, "gif_bytes", len(gif))
+	return gif
+}
 
 // apngToGIF 用容器里的 ffmpeg 把 APNG 转成 GIF。
 // 12fps / 128 色 / bayer 抖动：实测 28MB APNG -> 1.9MB GIF，10 秒左右。

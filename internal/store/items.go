@@ -1916,25 +1916,46 @@ func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
 	args = append(args, lowerPersonNames(people)...)
 	args = append(args, target.ProductionYear, target.ProductionYear, limit)
 
-	rows, err := d.Query(`SELECT `+itemColumns+` FROM items
+	// 两阶段：先只按打分取一页 id，再按 id 回表取完整条目。
+	// 排序表达式需要逐行计算相关子查询/大字段比较，SQLite 会用临时 B 树；
+	// 直接 SELECT itemColumns 会把所有候选的 overview/people/genres 都搬出来，
+	// 冷缓存下候选行数一多就慢。先取 id 后只回表最终 limit 条。
+	rows, err := d.Query(`SELECT id FROM items
 		WHERE type = ? AND id <> ?
-		  AND items.id IN (SELECT item_id FROM item_genres WHERE genre IN (`+placeholders(len(genres))+`))
+		  AND id IN (SELECT item_id FROM item_genres WHERE genre IN (`+placeholders(len(genres))+`))
 		ORDER BY (`+score+`) DESC, community_rating DESC, created_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	out := make([]*Item, 0, limit)
+	ids := make([]string, 0, limit)
 	for rows.Next() {
-		item, err := scanItem(rows)
-		if err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, item)
+		ids = append(ids, id)
 	}
-	return out, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []*Item{}, nil
+	}
+	byID, err := d.ItemsByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Item, 0, len(ids))
+	for _, id := range ids {
+		if item, ok := byID[id]; ok {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
 // recentSameType 是相似推荐的兜底：条目没有类型标签时按最近入库取同类型。

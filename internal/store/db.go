@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,12 @@ type DB struct {
 	// searchReady 为 true 时，长度 >= 3 的搜索词走 FTS5 trigram 索引；
 	// 建索引失败时保持 false，查询退回 LIKE。启动时后台重建会并发读写，用原子量。
 	searchReady atomic.Bool
+
+	// authCache 缓存 token -> 用户，短 TTL；用户/令牌写操作会整体失效。
+	// requireUser、图片/字幕鉴权等每个请求都会走 UserByToken，高并发时
+	// 省掉一次 JOIN 查询，也避免写事务持锁期间的读等待。
+	authMu    sync.Mutex
+	authCache map[string]authCacheEntry
 }
 
 // OpenOptions 控制 SQLite 的连接数与页缓存。CacheMB 是每个连接的页缓存，

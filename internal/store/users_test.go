@@ -64,6 +64,42 @@ func TestUserPasswordAndDisable(t *testing.T) {
 	}
 }
 
+// token 鉴权有 15s 短缓存，但用户/令牌变更必须立即失效。
+func TestUserByTokenCacheInvalidatedOnChanges(t *testing.T) {
+	db := newTestDB(t)
+	u, err := db.CreateUser("bob", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := db.CreateToken(u.ID, "dev1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.UserByToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IsAdmin {
+		t.Fatal("new user should not be admin")
+	}
+	if err := db.SetUserAdmin(u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.UserByToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsAdmin {
+		t.Fatal("cached user did not reflect admin change")
+	}
+	if err := db.DeleteToken(token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UserByToken(token); err != ErrNotFound {
+		t.Fatalf("deleted token err = %v, want ErrNotFound", err)
+	}
+}
+
 func TestUserAdminAndDelete(t *testing.T) {
 	db := newTestDB(t)
 
