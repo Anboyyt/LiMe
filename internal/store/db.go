@@ -21,6 +21,13 @@ var migrationsFS embed.FS
 
 type DB struct {
 	*sql.DB
+	// wdb 是独立的单连接写池：SQLite 同一时间只允许一个写事务，
+	// 所有写操作（Exec/Begin）在 Go 侧排队等这一个连接，读请求继续用
+	// 上面的多连接读池。以前读写共用 8 个连接，突发写入时多个写协程
+	// 各占一个连接卡在 BEGIN IMMEDIATE 的 busy 等待上，读请求（列表、图片、
+	// 进度校验）只能排在连接池后面，表现为所有接口同时出现数秒延迟。
+	wdb *sql.DB
+
 	// searchReady 为 true 时，长度 >= 3 的搜索词走 FTS5 trigram 索引；
 	// 建索引失败时保持 false，查询退回 LIKE。启动时后台重建会并发读写，用原子量。
 	searchReady atomic.Bool
@@ -30,6 +37,14 @@ type DB struct {
 	// 省掉一次 JOIN 查询，也避免写事务持锁期间的读等待。
 	authMu    sync.Mutex
 	authCache map[string]authCacheEntry
+
+	// accessCache 缓存用户媒体库权限，逻辑同 authCache；授权/用户写操作失效。
+	accessMu    sync.Mutex
+	accessCache map[string]accessCacheEntry
+
+	// similarCache 缓存相似推荐结果，短 TTL，减少重复详情页的冷读开销。
+	similarMu    sync.Mutex
+	similarCache map[string]similarCacheEntry
 }
 
 // OpenOptions 控制 SQLite 的连接数与页缓存。CacheMB 是每个连接的页缓存，
@@ -52,35 +67,83 @@ func Open(path string, opts ...OpenOptions) (*DB, error) {
 		}
 	}
 	p := filepath.ToSlash(path)
-	dsn := fmt.Sprintf(
-		// _txlock=immediate：探测、扫描、入库通知会并发写库。默认 deferred
-		// 事务在「先读后写」时会尝试把读锁升级成写锁，两个连接同时升级会
-		// 直接返回 SQLITE_BUSY（busy_timeout 对锁升级死锁不生效）。
-		// 统一在 BEGIN 时拿写锁，由 busy_timeout 排队，避免中途失败。
-		"file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(15000)&_pragma=foreign_keys(1)"+
-			"&_pragma=synchronous(NORMAL)&_pragma=cache_size(-%d)&_pragma=temp_store(memory)"+
-			"&_pragma=mmap_size(%d)&_pragma=journal_size_limit(67108864)&_pragma=wal_autocheckpoint(2000)",
-		p, cacheMB*1024, mmapMB<<20,
-	)
+	buildDSN := func(cache int) string {
+		return fmt.Sprintf(
+			// _txlock=immediate：探测、扫描、入库通知会并发写库。默认 deferred
+			// 事务在「先读后写」时会尝试把读锁升级成写锁，两个连接同时升级会
+			// 直接返回 SQLITE_BUSY（busy_timeout 对锁升级死锁不生效）。
+			// 统一在 BEGIN 时拿写锁，由 busy_timeout 排队，避免中途失败。
+			"file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(15000)&_pragma=foreign_keys(1)"+
+				"&_pragma=synchronous(NORMAL)&_pragma=cache_size(-%d)&_pragma=temp_store(memory)"+
+				"&_pragma=mmap_size(%d)&_pragma=journal_size_limit(67108864)&_pragma=wal_autocheckpoint(2000)",
+			p, cache*1024, mmapMB<<20,
+		)
+	}
 
-	sqlDB, err := sql.Open("sqlite", dsn)
+	// 读池：WAL 模式下读写不互斥，多留几个连接，扫描写入时首页查询仍能读。
+	// 客户端首页会一次并发十几个库的查询，4 个连接会排队；8 个足够。
+	sqlDB, err := sql.Open("sqlite", buildDSN(cacheMB))
 	if err != nil {
 		return nil, err
 	}
-	// WAL 模式下读写不互斥：多留几个连接，扫描写入时首页查询仍能读，
-	// 不会出现扫描期间所有 API 排队几十秒的情况。写事务仍由 SQLite 串行化。
-	// 客户端首页会一次并发十几个库的查询，4 个连接会排队；8 个足够。
 	sqlDB.SetMaxOpenConns(8)
 	// 空闲连接与最大连接数对齐：默认 2 会让其余连接用后即关，
 	// 每次重连都要重跑 PRAGMA、页缓存从冷开始，首页查询延迟抖动明显。
 	sqlDB.SetMaxIdleConns(8)
 	sqlDB.SetConnMaxLifetime(0)
-
 	if err := sqlDB.Ping(); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
-	return &DB{DB: sqlDB}, nil
+
+	// 写池：SQLite 写事务本来就是串行的，只留 1 个连接，其余写协程在
+	// database/sql 里排队，不占用读池连接，也不会卡在 busy 等待上。
+	// 写连接页缓存给小一点，避免总内存因为多一个连接再涨一份。
+	writeCacheMB := 16
+	if cacheMB < writeCacheMB {
+		writeCacheMB = cacheMB
+	}
+	wdb, err := sql.Open("sqlite", buildDSN(writeCacheMB))
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	wdb.SetMaxOpenConns(1)
+	wdb.SetMaxIdleConns(1)
+	wdb.SetConnMaxLifetime(0)
+	if err := wdb.Ping(); err != nil {
+		_ = wdb.Close()
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	return &DB{DB: sqlDB, wdb: wdb}, nil
+}
+
+// 下面几个方法覆盖内嵌 *sql.DB 的同名方法：写操作统一走单连接写池，
+// 读操作（Query/QueryRow）继续用多连接读池。
+func (d *DB) Exec(query string, args ...any) (sql.Result, error) {
+	return d.wdb.Exec(query, args...)
+}
+
+func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return d.wdb.ExecContext(ctx, query, args...)
+}
+
+func (d *DB) Begin() (*sql.Tx, error) {
+	return d.wdb.Begin()
+}
+
+func (d *DB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	return d.wdb.BeginTx(ctx, opts)
+}
+
+// Close 关闭读写两个连接池。
+func (d *DB) Close() error {
+	err := d.wdb.Close()
+	if rerr := d.DB.Close(); err == nil {
+		err = rerr
+	}
+	return err
 }
 
 func (d *DB) Migrate() error {
@@ -177,7 +240,7 @@ func splitStatements(text string) []string {
 // 多索引的 ANALYZE 会持写锁几十秒，重启时阻塞播放进度写入。
 func (d *DB) Optimize() error {
 	ctx := context.Background()
-	conn, err := d.Conn(ctx)
+	conn, err := d.wdb.Conn(ctx)
 	if err != nil {
 		return err
 	}

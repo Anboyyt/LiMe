@@ -7,10 +7,12 @@ import (
 	"image"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -157,9 +159,22 @@ func (h *Handler) serveItemImageFile(w http.ResponseWriter, r *http.Request, ful
 // 缩放结果的并发控制：同一缓存键只让一个请求解码（singleflight），
 // 同时最多 4 个解码任务，避免冷缓存时整页海报并发解码占满 CPU。
 var (
-	scaleSlots = make(chan struct{}, 4)
+	scaleSlots = make(chan struct{}, scaleSlotLimit())
 	scaleCalls sync.Map // cachePath -> *scaleCall
 )
+
+// scaleSlotLimit 解码并发槽位：CPU 核数 + 2（夹在 4–8），兼顾解码和
+// 冷缓存读盘等待；以前固定 4，整页海报冷加载时后面的请求排队 5 秒以上。
+func scaleSlotLimit() int {
+	n := runtime.NumCPU() + 2
+	if n < 4 {
+		n = 4
+	}
+	if n > 8 {
+		n = 8
+	}
+	return n
+}
 
 type scaleCall struct{ done chan struct{} }
 
@@ -206,7 +221,7 @@ func (h *Handler) serveScaledImage(w http.ResponseWriter, r *http.Request, full 
 	}
 
 	// 列表首屏会并发请求同一张图（不同列表、返回重进）；同一缓存键只解码一次。
-	// 再用信号量把解码并发压到 4，避免冷缓存时几十张大图同时解码把 NAS CPU 打满。
+	// 再用信号量限制并发，避免冷缓存时几十张大图同时解码把 NAS CPU 打满。
 	// follower 等前一个请求结束后要重新竞争 leader，不能绕过信号量直接解码。
 	for attempt := 0; attempt < 3; attempt++ {
 		if serveScaledCache(w, r, cachePath) {
@@ -243,6 +258,18 @@ func (h *Handler) serveScaledImage(w http.ResponseWriter, r *http.Request, full 
 		f, err := os.Open(full)
 		if err != nil {
 			http.NotFound(w, r)
+			return
+		}
+		// 先只读图片头：原图没超过请求尺寸时直接发原文件，省掉整张解码+重编码。
+		if cfg, _, cerr := image.DecodeConfig(f); cerr == nil &&
+			cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxW && cfg.Height <= maxH {
+			_ = f.Close()
+			http.ServeFile(w, r, full)
+			return
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			_ = f.Close()
+			http.ServeFile(w, r, full)
 			return
 		}
 		img, _, err := image.Decode(f)

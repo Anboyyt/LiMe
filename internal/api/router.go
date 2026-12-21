@@ -167,6 +167,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Branding/logo.png", h.brandingLogo)
 	mux.HandleFunc("GET /Branding/brand-icon.png", h.brandingIcon)
 	mux.HandleFunc("GET /Branding/brand-wordmark.png", h.brandingWordmark)
+	mux.HandleFunc("GET /favicon.ico", h.favicon)
 	mux.HandleFunc("GET /api/danmu/{itemId}/raw", h.danmuRaw)
 	// 外部入库回调：token 鉴权，不需要 Jellyfin 登录态。
 	mux.HandleFunc("POST /api/webhook/ingest", h.webhookIngest)

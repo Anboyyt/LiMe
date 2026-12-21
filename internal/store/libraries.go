@@ -174,6 +174,7 @@ func (d *DB) DeleteLibrary(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	d.invalidateLibraryAccessCache()
 	return nil
 }
 

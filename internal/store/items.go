@@ -275,10 +275,40 @@ WHERE id = ?`,
 	return err
 }
 
+// EpisodeMetadataUpdate 是单集刮削结果的一条写入。
+type EpisodeMetadataUpdate struct {
+	ID             string
+	Name           string
+	Overview       string
+	PremiereDate   string
+	RunTimeTicks   int64
+	ImagePath      string
+	BackdropPath   string
+	OfficialRating string
+}
+
 // UpdateEpisodeMetadata 写回单集的标题/简介/首播日期，并继承所属剧集的海报和分级。
 func (d *DB) UpdateEpisodeMetadata(id, name, overview, premiereDate string, runTimeTicks int64, imagePath, backdropPath, officialRating string) error {
-	score := RatingScore(officialRating)
-	_, err := d.Exec(`
+	return d.UpdateEpisodeMetadataMany([]EpisodeMetadataUpdate{{
+		ID: id, Name: name, Overview: overview, PremiereDate: premiereDate,
+		RunTimeTicks: runTimeTicks, ImagePath: imagePath, BackdropPath: backdropPath,
+		OfficialRating: officialRating,
+	}})
+}
+
+// UpdateEpisodeMetadataMany 在一个事务里写入一批单集元数据。
+// 整季刮削原来每集单独提交：几十集会产生几十次写锁竞争，和播放进度写入
+// 抢锁；合并成一个事务后只拿一次写锁，也减少 FTS 触发器的重复提交开销。
+func (d *DB) UpdateEpisodeMetadataMany(updates []EpisodeMetadataUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`
 UPDATE items SET
   name            = CASE WHEN ? <> '' THEN ? ELSE name END,
   overview        = CASE WHEN ? <> '' THEN ? ELSE overview END,
@@ -289,18 +319,29 @@ UPDATE items SET
   official_rating = CASE WHEN ? <> '' THEN ? ELSE official_rating END,
   rating_score    = CASE WHEN ? > 0 THEN ? ELSE rating_score END,
   scraped_at      = ?
-WHERE id = ?`,
-		name, name,
-		overview, overview,
-		premiereDate, premiereDate,
-		runTimeTicks, runTimeTicks,
-		imagePath, imagePath,
-		backdropPath, backdropPath,
-		officialRating, officialRating,
-		score, score,
-		time.Now().Unix(), id,
-	)
-	return err
+WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	now := time.Now().Unix()
+	for _, u := range updates {
+		score := RatingScore(u.OfficialRating)
+		if _, err := stmt.Exec(
+			u.Name, u.Name,
+			u.Overview, u.Overview,
+			u.PremiereDate, u.PremiereDate,
+			u.RunTimeTicks, u.RunTimeTicks,
+			u.ImagePath, u.ImagePath,
+			u.BackdropPath, u.BackdropPath,
+			u.OfficialRating, u.OfficialRating,
+			score, score,
+			now, u.ID,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpdateItemRating 只补分级，不动其他元数据。
@@ -1844,12 +1885,61 @@ const (
 	similarYearCap      = 10 // 年份差最多扣 similarYearCap*similarYearPenalty
 )
 
+const similarCacheTTL = 60 * time.Second
+
+type similarCacheEntry struct {
+	items []*Item
+	exp   time.Time
+}
+
 // SimilarItems 返回与条目相似的条目（排除自己），电影只推电影、剧集只推剧集。
-// 单集/季按所属剧集计算。
+// 单集/季按所属剧集计算。结果按条目 60 秒进程内缓存：详情页反复打开时
+// 不必每次都对几千个候选回表打分（冷盘时一次要读几十 MB 随机页）。
+func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
+	if limit <= 0 {
+		limit = 12
+	}
+	key := itemID + "|" + strconv.Itoa(limit)
+	now := time.Now()
+	d.similarMu.Lock()
+	if e, ok := d.similarCache[key]; ok && now.Before(e.exp) {
+		out := append([]*Item(nil), e.items...)
+		d.similarMu.Unlock()
+		return out, nil
+	}
+	d.similarMu.Unlock()
+
+	items, err := d.similarItems(itemID, limit)
+	if err != nil {
+		return nil, err
+	}
+	d.similarMu.Lock()
+	if d.similarCache == nil {
+		d.similarCache = make(map[string]similarCacheEntry, 32)
+	}
+	if len(d.similarCache) >= 256 {
+		for k, e := range d.similarCache {
+			if !now.Before(e.exp) {
+				delete(d.similarCache, k)
+			}
+		}
+		if len(d.similarCache) >= 256 {
+			d.similarCache = make(map[string]similarCacheEntry, 32)
+		}
+	}
+	d.similarCache[key] = similarCacheEntry{
+		items: append([]*Item(nil), items...),
+		exp:   now.Add(similarCacheTTL),
+	}
+	d.similarMu.Unlock()
+	return items, nil
+}
+
+// similarItems 是 SimilarItems 的实际查询；不缓存，供上面包一层。
 //
 // 打分 = 类型交集×3 + 同演员数×2 + 评分×0.3 - 年份差×0.2 + 有海报/简介的小加分。
 // 早先只按 created_at 倒序，结果其实是「最近入库的同类片」，和相似度无关。
-func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
+func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	it, err := d.GetItem(itemID)
 	if err != nil {
 		return nil, err
@@ -1891,39 +1981,53 @@ func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
 		}
 	}
 
-	// 两个相关子查询都会为每个候选行跑一次 json_each。实测 115 库（电影 1.5 万、
-	// 剧集 0.7 万）最坏 95ms，够快；WHERE 里先按类型交集收窄候选集。
-	genreMatch := `(SELECT COUNT(*) FROM item_genres ig
-		WHERE ig.item_id = items.id AND ig.genre IN (` + placeholders(len(genres)) + `))`
-
-	score := fmt.Sprintf("%g*%s", similarGenreWeight, genreMatch)
-	if len(people) > 0 {
-		peopleMatch := `(SELECT COUNT(*) FROM item_persons ip
-			WHERE ip.item_id = items.id AND ip.name_lower IN (` + placeholders(len(people)) + `))`
-		score += fmt.Sprintf(" + %g*%s", similarPeopleWeight, peopleMatch)
+	// 候选集的类型/演员匹配数用两个聚合 CTE 一次算完，而不是对每个候选行
+	// 跑相关子查询（一部剧 3 个常见类型能筛出 5000+ 候选，每行再查 15 个演员
+	// 就是 7 万多次索引探查，冷缓存下 0.4s；线上并发写入时会被放大）。
+	ctes := []string{
+		`g AS (
+			SELECT item_id, COUNT(*) AS c FROM item_genres
+			WHERE genre IN (` + placeholders(len(genres)) + `)
+			GROUP BY item_id
+		)`,
 	}
-	score += fmt.Sprintf(` + %g*COALESCE(community_rating, 0)
-		+ CASE WHEN image_path <> '' THEN 1 ELSE 0 END
-		+ CASE WHEN overview <> '' THEN 0.5 ELSE 0 END
-		- CASE WHEN ? > 0 AND production_year > 0
-		       THEN %g * MIN(ABS(production_year - ?), %d) ELSE 0 END`,
+	args := append([]any{}, toAnyArgs(genres)...)
+	peopleJoin := ""
+	peopleExpr := "0"
+	if len(people) > 0 {
+		ctes = append(ctes, `p AS (
+			SELECT item_id, COUNT(*) AS c FROM item_persons
+			WHERE name_lower IN (`+placeholders(len(people))+`)
+			GROUP BY item_id
+		)`)
+		args = append(args, lowerPersonNames(people)...)
+		peopleJoin = "LEFT JOIN p ON p.item_id = i.id"
+		peopleExpr = "COALESCE(p.c, 0)"
+	}
+
+	score := fmt.Sprintf(`%g*g.c + %g*%s
+		+ %g*COALESCE(i.community_rating, 0)
+		+ CASE WHEN i.image_path <> '' THEN 1 ELSE 0 END
+		+ CASE WHEN i.overview <> '' THEN 0.5 ELSE 0 END
+		- CASE WHEN ? > 0 AND i.production_year > 0
+		       THEN %g * MIN(ABS(i.production_year - ?), %d) ELSE 0 END`,
+		similarGenreWeight, similarPeopleWeight, peopleExpr,
 		similarRatingWeight, similarYearPenalty, similarYearCap)
 
-	// 占位符按 SQL 文本里出现的顺序排：WHERE 的类型交集 → ORDER BY 的打分。
-	args := []any{target.Type, target.ID}
-	args = append(args, toAnyArgs(genres)...)
-	args = append(args, toAnyArgs(genres)...)
-	args = append(args, lowerPersonNames(people)...)
+	// 占位符按 SQL 文本里出现的顺序排：CTE genres → CTE people
+	// → WHERE 的类型/排除自身 → ORDER BY 的年份 → LIMIT。
+	args = append(args, target.Type, target.ID)
 	args = append(args, target.ProductionYear, target.ProductionYear, limit)
 
 	// 两阶段：先只按打分取一页 id，再按 id 回表取完整条目。
-	// 排序表达式需要逐行计算相关子查询/大字段比较，SQLite 会用临时 B 树；
 	// 直接 SELECT itemColumns 会把所有候选的 overview/people/genres 都搬出来，
 	// 冷缓存下候选行数一多就慢。先取 id 后只回表最终 limit 条。
-	rows, err := d.Query(`SELECT id FROM items
-		WHERE type = ? AND id <> ?
-		  AND id IN (SELECT item_id FROM item_genres WHERE genre IN (`+placeholders(len(genres))+`))
-		ORDER BY (`+score+`) DESC, community_rating DESC, created_at DESC
+	rows, err := d.Query(`WITH `+strings.Join(ctes, ",\n")+`
+		SELECT i.id FROM g
+		JOIN items i ON i.id = g.item_id
+		`+peopleJoin+`
+		WHERE i.type = ? AND i.id <> ?
+		ORDER BY (`+score+`) DESC, i.community_rating DESC, i.created_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, err

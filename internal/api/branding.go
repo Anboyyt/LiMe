@@ -35,6 +35,11 @@ func (h *Handler) brandingWordmark(w http.ResponseWriter, r *http.Request) {
 	servePNG(w, brandWordmarkPNG)
 }
 
+// favicon 给浏览器直接访问 /favicon.ico 用，复用方形品牌图标，避免 404 日志噪音。
+func (h *Handler) favicon(w http.ResponseWriter, r *http.Request) {
+	servePNG(w, brandIconPNG)
+}
+
 func servePNG(w http.ResponseWriter, data []byte) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "public, max-age=86400")

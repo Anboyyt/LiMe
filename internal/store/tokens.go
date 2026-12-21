@@ -37,6 +37,7 @@ func (d *DB) invalidateAuthCache() {
 	d.authMu.Lock()
 	d.authCache = nil
 	d.authMu.Unlock()
+	d.invalidateLibraryAccessCache()
 }
 
 func (d *DB) UserByToken(token string) (*User, error) {

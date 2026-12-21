@@ -594,6 +594,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 		rating = parent.OfficialRating
 	}
 
+	updates := make([]store.EpisodeMetadataUpdate, 0, len(only))
 	for _, ep := range sd.Episodes {
 		item, err := s.db.EpisodeByNumber(it.ParentID, seasonNo, ep.EpisodeNumber)
 		if err != nil {
@@ -610,12 +611,13 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
 			}
 		}
-		if err := s.db.UpdateEpisodeMetadata(item.ID, ep.Name, ep.Overview, ep.AirDate,
-			minutesToTicks(ep.Runtime), image, backdrop, rating); err != nil {
-			return err
-		}
+		updates = append(updates, store.EpisodeMetadataUpdate{
+			ID: item.ID, Name: ep.Name, Overview: ep.Overview, PremiereDate: ep.AirDate,
+			RunTimeTicks: minutesToTicks(ep.Runtime), ImagePath: image,
+			BackdropPath: backdrop, OfficialRating: rating,
+		})
 	}
-	return nil
+	return s.db.UpdateEpisodeMetadataMany(updates)
 }
 
 func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)) (int, error) {
@@ -1718,6 +1720,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		return err
 	}
 
+	updates := make([]store.EpisodeMetadataUpdate, 0, len(sd.Episodes))
 	for _, ep := range sd.Episodes {
 		item, err := s.db.EpisodeByNumber(it.ParentID, seasonNo, ep.EpisodeNumber)
 		if errors.Is(err, store.ErrNotFound) {
@@ -1739,12 +1742,13 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 				image = still
 			}
 		}
-		if err := s.db.UpdateEpisodeMetadata(item.ID, ep.Name, ep.Overview, ep.AirDate,
-			minutesToTicks(ep.Runtime), image, backdrop, rating); err != nil {
-			return err
-		}
+		updates = append(updates, store.EpisodeMetadataUpdate{
+			ID: item.ID, Name: ep.Name, Overview: ep.Overview, PremiereDate: ep.AirDate,
+			RunTimeTicks: minutesToTicks(ep.Runtime), ImagePath: image,
+			BackdropPath: backdrop, OfficialRating: rating,
+		})
 	}
-	return nil
+	return s.db.UpdateEpisodeMetadataMany(updates)
 }
 
 // notFoundDetail 给 404 失败带上当前 TMDB ID，方便用户去 TMDB 对照。

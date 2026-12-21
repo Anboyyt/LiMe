@@ -1,6 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -154,6 +158,50 @@ func TestItemImage(t *testing.T) {
 	}
 	if rr := get("/Items/m1/Images/Primary"); rr.Code != http.StatusNotFound {
 		t.Fatalf("traversal should 404, got %d", rr.Code)
+	}
+}
+
+// 原图不超过请求尺寸时直接发原文件，不重新编码成 JPEG。
+func TestItemImageNoUpscaleServesOriginal(t *testing.T) {
+	env := newTestEnv(t)
+
+	lib, err := env.db.UpsertLibrary("测试", "/strm", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	src := image.NewRGBA(image.Rect(0, 0, 100, 80))
+	src.Set(0, 0, color.RGBA{R: 255, A: 255})
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	imgRel := "images/small.png"
+	imgFull := filepath.Join(env.cfg.DataDir, filepath.FromSlash(imgRel))
+	if err := os.MkdirAll(filepath.Dir(imgFull), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgFull, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.UpsertItem(&store.Item{
+		ID: "m-small", LibraryID: lib.ID, Type: store.TypeMovie, Name: "小图",
+		ImagePath: imgRel,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet,
+		"/Items/m-small/Images/Primary?maxWidth=400", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	if rr.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("content-type = %q, want image/png", rr.Header().Get("Content-Type"))
+	}
+	if !bytes.Equal(rr.Body.Bytes(), raw) {
+		t.Fatalf("body changed: got %d bytes, want %d", rr.Body.Len(), len(raw))
 	}
 }
 
