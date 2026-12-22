@@ -257,7 +257,7 @@ func (t *Telegram) send(ctx context.Context, text string) error {
 
 	// 注意：URL 里带 token，任何错误都不能把完整 URL 带进日志。
 	endpoint := base + "/bot" + cfg.Token + "/sendMessage"
-	return t.post(ctx, client, endpoint, "application/json", payload)
+	return t.post(ctx, client, endpoint, "application/json", payload, cfg.Token)
 }
 
 // sendPhoto 用 multipart 上传图片并附带说明文字。Telegram 的 caption
@@ -292,28 +292,37 @@ func (t *Telegram) sendPhoto(ctx context.Context, caption string, photo []byte, 
 	}
 
 	endpoint := base + "/bot" + cfg.Token + "/sendPhoto"
-	return t.post(ctx, client, endpoint, w.FormDataContentType(), buf.Bytes())
+	return t.post(ctx, client, endpoint, w.FormDataContentType(), buf.Bytes(), cfg.Token)
 }
 
-func (t *Telegram) post(ctx context.Context, client *http.Client, endpoint, contentType string, payload []byte) error {
+// redactSecret 去掉错误信息里混入的 Bot Token：client.Do 的错误会带完整
+// 请求 URL（含 /bot<token>/），直接记日志就泄露了凭据。
+func redactSecret(s, secret string) string {
+	if secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "<redacted>")
+}
+
+func (t *Telegram) post(ctx context.Context, client *http.Client, endpoint, contentType string, payload []byte, secret string) error {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
-			return err
+			return errors.New(redactSecret(err.Error(), secret))
 		}
 		req.Header.Set("Content-Type", contentType)
 
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("请求 Telegram 失败: %w", err)
+			lastErr = fmt.Errorf("请求 Telegram 失败: %s", redactSecret(err.Error(), secret))
 		} else {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
-			lastErr = fmt.Errorf("telegram http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			lastErr = fmt.Errorf("telegram http %d: %s", resp.StatusCode, redactSecret(strings.TrimSpace(string(body)), secret))
 			// 429/5xx 才重试一次。
 			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
 				return lastErr

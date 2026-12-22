@@ -210,6 +210,9 @@ func (d *DB) Migrate() error {
 	if err := d.EnsureItemGenresIndex(); err != nil {
 		return err
 	}
+	if err := d.EnsureItemSimFlags(); err != nil {
+		return err
+	}
 	return nil
 }
 

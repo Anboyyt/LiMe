@@ -24,6 +24,59 @@ const (
 	ingestWebhookBulkHardLimit = 5000
 )
 
+const (
+	ingestRetryBaseDelay = 30 * time.Second
+	ingestRetryMaxDelay  = 30 * time.Minute
+)
+
+type ingestRetryState struct {
+	failures int
+	next     time.Time
+}
+
+// ingestRetryAllowed 判断失败过的通知组是否已到下次重试时间。
+func (h *Handler) ingestRetryAllowed(key string, now time.Time) bool {
+	h.ingestRetryMu.Lock()
+	defer h.ingestRetryMu.Unlock()
+	st, ok := h.ingestRetry[key]
+	return !ok || !now.Before(st.next)
+}
+
+// recordIngestFailure 记录一次通知失败并按连续失败次数指数退避。
+func (h *Handler) recordIngestFailure(key string, now time.Time) (attempt int, delay time.Duration) {
+	h.ingestRetryMu.Lock()
+	defer h.ingestRetryMu.Unlock()
+	if h.ingestRetry == nil {
+		h.ingestRetry = make(map[string]ingestRetryState)
+	}
+	st := h.ingestRetry[key]
+	st.failures++
+	attempt = st.failures
+	delay = ingestRetryBaseDelay
+	for i := 1; i < st.failures && delay < ingestRetryMaxDelay; i++ {
+		delay *= 2
+	}
+	if delay > ingestRetryMaxDelay {
+		delay = ingestRetryMaxDelay
+	}
+	st.next = now.Add(delay)
+	h.ingestRetry[key] = st
+	if len(h.ingestRetry) > 4096 {
+		for k, v := range h.ingestRetry {
+			if !now.Before(v.next) {
+				delete(h.ingestRetry, k)
+			}
+		}
+	}
+	return attempt, delay
+}
+
+func (h *Handler) clearIngestRetry(key string) {
+	h.ingestRetryMu.Lock()
+	delete(h.ingestRetry, key)
+	h.ingestRetryMu.Unlock()
+}
+
 type ingestNotifySettings struct {
 	Enabled   bool
 	Delay     time.Duration
@@ -246,6 +299,10 @@ func (h *Handler) processIngestNotifications() {
 		if tgOn && h.ingestShouldWait(g, now, cfg.MaxWait) {
 			continue
 		}
+		// 连续失败的通知组按指数退避，避免 Telegram 不可用时每 30 秒重试。
+		if !h.ingestRetryAllowed(g.key, now) {
+			continue
+		}
 		ok := true
 		if tgOn {
 			ok = false
@@ -257,7 +314,9 @@ func (h *Handler) processIngestNotifications() {
 			})
 			cancel()
 			if err != nil {
-				h.log.Warn("ingest notify failed", "item", g.itemName(), "sources", len(g.sources), "err", err)
+				attempt, delay := h.recordIngestFailure(g.key, time.Now())
+				h.log.Warn("ingest notify failed", "item", g.itemName(), "sources", len(g.sources),
+					"attempt", attempt, "retry_in", delay.String(), "err", err)
 			} else {
 				ok = true
 			}
@@ -269,8 +328,10 @@ func (h *Handler) processIngestNotifications() {
 			err := h.webhook.NotifySync(ctx, "ingest", h.ingestWebhookPayload(g))
 			cancel()
 			if err != nil {
+				attempt, delay := h.recordIngestFailure(g.key, time.Now())
 				h.log.Warn("ingest webhook failed, will retry next cycle",
-					"item", g.itemName(), "sources", len(g.sources), "err", err)
+					"item", g.itemName(), "sources", len(g.sources),
+					"attempt", attempt, "retry_in", delay.String(), "err", err)
 				// 接收方不可用时停止本轮，避免把后面几百条全部打一遍再失败。
 				break
 			}
@@ -280,6 +341,8 @@ func (h *Handler) processIngestNotifications() {
 		}
 		if err := h.db.MarkIngestNotified(g.sourceIDs(), now); err != nil {
 			h.log.Warn("mark ingest notified", "item", g.itemName(), "err", err)
+		} else {
+			h.clearIngestRetry(g.key)
 		}
 		h.log.Info("ingest notified", "item", g.itemName(), "sources", len(g.sources), "episodes", len(g.episodes))
 		// 和播放通知一样限速，避免连续发送被 Telegram 限流。
@@ -304,6 +367,7 @@ func (h *Handler) ingestShouldWait(g *ingestGroup, now time.Time, maxWait time.D
 }
 
 type ingestGroup struct {
+	key      string
 	series   *store.Item
 	movie    *store.Item
 	sample   *store.Item
@@ -400,6 +464,7 @@ func (h *Handler) groupIngestSources(pending []store.PendingIngest) ([]*ingestGr
 			g = groups[key]
 			if g == nil {
 				g = &ingestGroup{
+					key:      key,
 					series:   series,
 					sample:   it,
 					library:  libsByID[it.LibraryID],
@@ -418,6 +483,7 @@ func (h *Handler) groupIngestSources(pending []store.PendingIngest) ([]*ingestGr
 			g = groups[key]
 			if g == nil {
 				g = &ingestGroup{
+					key:      key,
 					movie:    it,
 					sample:   it,
 					library:  libsByID[it.LibraryID],

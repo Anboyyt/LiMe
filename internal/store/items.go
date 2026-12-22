@@ -2005,10 +2005,11 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 		peopleExpr = "COALESCE(p.c, 0)"
 	}
 
+	// 打分字段全部落在 idx_items_sim_cover 里：sim_has_image / sim_has_overview
+	// 由触发器维护，避免回主表读 image_path/overview 大字段。
 	score := fmt.Sprintf(`%g*g.c + %g*%s
 		+ %g*COALESCE(i.community_rating, 0)
-		+ CASE WHEN i.image_path <> '' THEN 1 ELSE 0 END
-		+ CASE WHEN i.overview <> '' THEN 0.5 ELSE 0 END
+		+ i.sim_has_image + 0.5*i.sim_has_overview
 		- CASE WHEN ? > 0 AND i.production_year > 0
 		       THEN %g * MIN(ABS(i.production_year - ?), %d) ELSE 0 END`,
 		similarGenreWeight, similarPeopleWeight, peopleExpr,
@@ -2024,9 +2025,9 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	// 冷缓存下候选行数一多就慢。先取 id 后只回表最终 limit 条。
 	rows, err := d.Query(`WITH `+strings.Join(ctes, ",\n")+`
 		SELECT i.id FROM g
-		JOIN items i ON i.id = g.item_id
+		CROSS JOIN items i INDEXED BY idx_items_sim_cover ON i.id = g.item_id
 		`+peopleJoin+`
-		WHERE i.type = ? AND i.id <> ?
+		WHERE i.type IN ('Movie', 'Series') AND i.type = ? AND i.id <> ?
 		ORDER BY (`+score+`) DESC, i.community_rating DESC, i.created_at DESC
 		LIMIT ?`, args...)
 	if err != nil {

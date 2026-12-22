@@ -3,12 +3,15 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseEvents(t *testing.T) {
@@ -157,5 +160,32 @@ func TestSendErrorOmitsToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SECRET-TOKEN") {
 		t.Fatalf("错误信息泄漏 token: %v", err)
+	}
+}
+
+type failingRoundTripper struct{}
+
+func (failingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: errors.New("dial tcp: i/o timeout")}
+}
+
+// 连接失败时 client.Do 的错误会带完整 URL（/bot<token>/），日志里不能出现 token。
+func TestSendTransportErrorOmitsToken(t *testing.T) {
+	tg := New(Config{Token: "SECRET-TOKEN", ChatID: "-100", Enabled: true, Events: ParseEvents("all")}, slog.Default())
+	tg.mu.Lock()
+	tg.client = &http.Client{Transport: failingRoundTripper{}}
+	tg.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := tg.SendNow(ctx, "x")
+	if err == nil {
+		t.Fatal("应返回错误")
+	}
+	if strings.Contains(err.Error(), "SECRET-TOKEN") {
+		t.Fatalf("错误信息泄漏 token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "请求 Telegram 失败") {
+		t.Fatalf("错误信息缺少上下文: %v", err)
 	}
 }

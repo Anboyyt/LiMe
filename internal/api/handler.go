@@ -66,6 +66,11 @@ type Handler struct {
 	ingestScrapeQ *idBatchQueue
 	ingestProbeQ  *idBatchQueue
 
+	// 入库通知失败退避：按组记录连续失败次数和下次重试时间，
+	// Telegram/Webhook 不可用时不再每 30 秒把同一批条目刷一遍。
+	ingestRetryMu sync.Mutex
+	ingestRetry   map[string]ingestRetryState
+
 	// 入站 Webhook 连续输错 token 的节流状态。
 	ingestAuthMu    sync.Mutex
 	ingestAuthFails int
@@ -133,21 +138,28 @@ type Handler struct {
 	resolveBlockedUntil time.Time
 
 	// 全库统计要扫几十万行；概览/媒体库/系统页来回切时复用 60 秒。
-	statsMu      sync.Mutex
-	statsCache   *store.Stats
-	statsCacheAt time.Time
+	// 过期后先返回旧值并后台单飞刷新（stale-while-revalidate），
+	// 避免管理员空闲后首次打开面板同步扫全库卡 2-3 秒。
+	statsMu         sync.Mutex
+	statsCache      *store.Stats
+	statsCacheAt    time.Time
+	statsRefreshing bool
+	statsGen        uint64
 
 	// 最近一次管理员接口调用时间（UnixNano）。没人开运维面板时，
 	// 后台的 45s/50s 全库统计轮询直接跳过，避免空转扫 30 万行。
 	adminActiveNano atomic.Int64
 
-	// 刮削失败汇总（按类型计数 + 存量缺图）也要扫全库，缓存 60 秒。
-	failureMu     sync.Mutex
-	failureCache  map[string]int
-	failureHealth store.ScrapeHealth
-	failureAt     time.Time
-	dupCount      int
-	dupAt         time.Time
+	// 刮削失败汇总（按类型计数 + 存量缺图）也要扫全库，缓存 60 秒；
+	// 过期同样先回旧值后台刷新。
+	failureMu         sync.Mutex
+	failureCache      map[string]int
+	failureHealth     store.ScrapeHealth
+	failureAt         time.Time
+	failureRefreshing bool
+	failureGen        uint64
+	dupCount          int
+	dupAt             time.Time
 
 	// 筛选面板缓存（Genres / Years / Ratings），按可见库集合缓存。
 	filterMu       sync.Mutex

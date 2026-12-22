@@ -13,6 +13,7 @@ const failureCacheTTL = 60 * time.Second
 
 // cachedFailureSummary 缓存失败计数和「没 ID / 缺图」存量统计。
 // 两个查询都要扫全库，系统页和待处理页来回切时没必要重复算。
+// 过期时先返回旧值并后台刷新，避免空闲后首次打开「待处理」同步卡 2-3 秒。
 func (h *Handler) cachedFailureSummary() (map[string]int, store.ScrapeHealth, error) {
 	h.failureMu.Lock()
 	if h.failureCache != nil && time.Since(h.failureAt) < failureCacheTTL {
@@ -20,26 +21,36 @@ func (h *Handler) cachedFailureSummary() (map[string]int, store.ScrapeHealth, er
 		h.failureMu.Unlock()
 		return counts, health, nil
 	}
+	counts, health := h.failureCache, h.failureHealth
+	stale := h.failureCache != nil
+	gen := h.failureGen
 	h.failureMu.Unlock()
+	if stale {
+		h.triggerAttentionRefresh()
+		return counts, health, nil
+	}
 
 	counts, err := h.db.ScrapeFailureCounts()
 	if err != nil {
 		return nil, store.ScrapeHealth{}, err
 	}
-	health, err := h.db.ScrapeHealth()
+	health, err = h.db.ScrapeHealth()
 	if err != nil {
 		return nil, store.ScrapeHealth{}, err
 	}
 	h.failureMu.Lock()
-	h.failureCache = counts
-	h.failureHealth = health
-	h.failureAt = time.Now()
+	if h.failureGen == gen {
+		h.failureCache = counts
+		h.failureHealth = health
+		h.failureAt = time.Now()
+	}
 	h.failureMu.Unlock()
 	return counts, health, nil
 }
 
 func (h *Handler) invalidateFailureSummary() {
 	h.failureMu.Lock()
+	h.failureGen++
 	h.failureCache = nil
 	h.failureAt = time.Time{}
 	h.dupAt = time.Time{}
@@ -49,36 +60,72 @@ func (h *Handler) invalidateFailureSummary() {
 // cachedDuplicateCount 重复条目组数，和失败计数共用 60 秒缓存。
 func (h *Handler) cachedDuplicateCount() (int, error) {
 	h.failureMu.Lock()
-	if time.Since(h.dupAt) < failureCacheTTL {
+	if !h.dupAt.IsZero() && time.Since(h.dupAt) < failureCacheTTL {
 		n := h.dupCount
 		h.failureMu.Unlock()
 		return n, nil
 	}
+	n, stale := h.dupCount, !h.dupAt.IsZero()
+	gen := h.failureGen
 	h.failureMu.Unlock()
+	if stale {
+		h.triggerAttentionRefresh()
+		return n, nil
+	}
 
 	n, err := h.db.DuplicateTmdbCount()
 	if err != nil {
 		return 0, err
 	}
 	h.failureMu.Lock()
-	h.dupCount, h.dupAt = n, time.Now()
+	if h.failureGen == gen {
+		h.dupCount, h.dupAt = n, time.Now()
+	}
 	h.failureMu.Unlock()
 	return n, nil
+}
+
+// triggerAttentionRefresh 后台单飞重算失败汇总/重复计数并刷新两份缓存。
+func (h *Handler) triggerAttentionRefresh() {
+	h.failureMu.Lock()
+	if h.failureRefreshing {
+		h.failureMu.Unlock()
+		return
+	}
+	h.failureRefreshing = true
+	gen := h.failureGen
+	h.failureMu.Unlock()
+	go func() {
+		counts, err1 := h.db.ScrapeFailureCounts()
+		health, err2 := h.db.ScrapeHealth()
+		dup, err3 := h.db.DuplicateTmdbCount()
+		now := time.Now()
+		h.failureMu.Lock()
+		h.failureRefreshing = false
+		if err1 == nil && err2 == nil && err3 == nil && h.failureGen == gen {
+			h.failureCache, h.failureHealth, h.failureAt = counts, health, now
+			h.dupCount, h.dupAt = dup, now
+		}
+		h.failureMu.Unlock()
+	}()
 }
 
 // refreshAttentionCache 定时重算面板计数，保证用户打开「待处理」时永远
 // 命中缓存，不会撞上冷启动的那一次全表聚合。
 func (h *Handler) refreshAttentionCache() {
+	h.failureMu.Lock()
+	gen := h.failureGen
+	h.failureMu.Unlock()
 	counts, err1 := h.db.ScrapeFailureCounts()
 	health, err2 := h.db.ScrapeHealth()
 	dup, err3 := h.db.DuplicateTmdbCount()
-	if err1 != nil || err2 != nil || err3 != nil {
-		return
-	}
 	now := time.Now()
 	h.failureMu.Lock()
-	h.failureCache, h.failureHealth, h.failureAt = counts, health, now
-	h.dupCount, h.dupAt = dup, now
+	h.failureRefreshing = false
+	if err1 == nil && err2 == nil && err3 == nil && h.failureGen == gen {
+		h.failureCache, h.failureHealth, h.failureAt = counts, health, now
+		h.dupCount, h.dupAt = dup, now
+	}
 	h.failureMu.Unlock()
 }
 

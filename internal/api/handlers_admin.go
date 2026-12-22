@@ -130,6 +130,8 @@ const statsCacheTTL = 60 * time.Second
 
 // cachedStats 缓存全库统计。COUNT 子查询要扫几十万行，面板来回切换时
 // 没必要每次都重算；库有增删改时调用 invalidateStats 立即失效。
+// 缓存过期时先返回旧值并后台单飞刷新，避免管理员空闲后首次打开面板时
+// 同步等 2-3 秒；只有进程启动后第一次请求会同步计算。
 func (h *Handler) cachedStats() (*store.Stats, error) {
 	ttl := statsCacheTTL
 	var lastFinished int64
@@ -143,40 +145,78 @@ func (h *Handler) cachedStats() (*store.Stats, error) {
 	}
 
 	h.statsMu.Lock()
-	if h.statsCache != nil && time.Since(h.statsCacheAt) < ttl &&
-		h.statsCacheAt.Unix() >= lastFinished {
-		s := h.statsCache
-		h.statsMu.Unlock()
-		return s, nil
-	}
+	cached := h.statsCache
+	fresh := cached != nil && time.Since(h.statsCacheAt) < ttl &&
+		h.statsCacheAt.Unix() >= lastFinished
 	h.statsMu.Unlock()
+	if fresh {
+		return cached, nil
+	}
+	if cached != nil {
+		h.triggerStatsRefresh()
+		return cached, nil
+	}
 
+	h.statsMu.Lock()
+	gen := h.statsGen
+	h.statsMu.Unlock()
 	s, err := h.db.Stats()
 	if err != nil {
 		return nil, err
 	}
 	h.statsMu.Lock()
-	h.statsCache = s
-	h.statsCacheAt = time.Now()
+	if h.statsGen == gen {
+		h.statsCache = s
+		h.statsCacheAt = time.Now()
+	}
 	h.statsMu.Unlock()
 	return s, nil
+}
+
+// triggerStatsRefresh 后台刷新全库统计，已有刷新在跑时不重复启动。
+func (h *Handler) triggerStatsRefresh() {
+	h.statsMu.Lock()
+	if h.statsRefreshing {
+		h.statsMu.Unlock()
+		return
+	}
+	h.statsRefreshing = true
+	gen := h.statsGen
+	h.statsMu.Unlock()
+	go func() {
+		s, err := h.db.Stats()
+		h.statsMu.Lock()
+		h.statsRefreshing = false
+		if err == nil && h.statsGen == gen {
+			h.statsCache = s
+			h.statsCacheAt = time.Now()
+		}
+		h.statsMu.Unlock()
+	}()
 }
 
 // refreshStats 后台重算全库统计。面板概览的缓存 60 秒过期，配合定时
 // 刷新可以保证用户点开时永远命中，不会撞上冷启动的第一次全表统计。
 func (h *Handler) refreshStats() {
+	h.statsMu.Lock()
+	gen := h.statsGen
+	h.statsMu.Unlock()
 	s, err := h.db.Stats()
 	if err != nil {
 		return
 	}
 	h.statsMu.Lock()
-	h.statsCache = s
-	h.statsCacheAt = time.Now()
+	h.statsRefreshing = false
+	if h.statsGen == gen {
+		h.statsCache = s
+		h.statsCacheAt = time.Now()
+	}
 	h.statsMu.Unlock()
 }
 
 func (h *Handler) invalidateStats() {
 	h.statsMu.Lock()
+	h.statsGen++
 	h.statsCache = nil
 	h.statsCacheAt = time.Time{}
 	h.statsMu.Unlock()

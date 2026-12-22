@@ -152,9 +152,11 @@ LIMIT 1`, t.oldItemID).Scan(&one)
 		return err
 	}
 	if t.cloudFileID != "" {
+		// `cloud_file_id <> ''` 不能省：idx_media_sources_cloud 是部分索引，
+		// 少了这个条件 SQLite 用不上它，每条 tombstone 都要全表扫 30 万行。
 		if err := try(`
 SELECT ms.item_id FROM media_sources ms
-WHERE ms.item_id <> ? AND ms.drive_id = ? AND ms.cloud_file_id = ?
+WHERE ms.item_id <> ? AND ms.drive_id = ? AND ms.cloud_file_id = ? AND ms.cloud_file_id <> ''
 LIMIT 1`, t.oldItemID, t.driveID, t.cloudFileID); err != nil || target != "" {
 			return target, err
 		}
@@ -162,7 +164,7 @@ LIMIT 1`, t.oldItemID, t.driveID, t.cloudFileID); err != nil || target != "" {
 	if t.sha1 != "" {
 		if err := try(`
 SELECT ms.item_id FROM media_sources ms
-WHERE ms.item_id <> ? AND ms.sha1_etag = ?
+WHERE ms.item_id <> ? AND ms.sha1_etag = ? AND ms.sha1_etag <> ''
 LIMIT 1`, t.oldItemID, t.sha1); err != nil || target != "" {
 			return target, err
 		}

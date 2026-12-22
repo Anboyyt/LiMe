@@ -86,10 +86,12 @@ func itemIDByCloudFile(q rowQuerier, libraryID, driveID, fileID, itemType string
 		return "", nil
 	}
 	var id string
+	// `cloud_file_id <> ''` 不能省：部分索引 idx_media_sources_cloud 要求查询
+	// 显式带这个条件，否则会退化成扫本库该类型全部条目逐条探查。
 	err := q.QueryRow(`
 SELECT ms.item_id FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
-WHERE i.library_id = ? AND i.type = ? AND ms.drive_id = ? AND ms.cloud_file_id = ?
+WHERE i.library_id = ? AND i.type = ? AND ms.drive_id = ? AND ms.cloud_file_id = ? AND ms.cloud_file_id <> ''
 LIMIT 1`, libraryID, itemType, driveID, fileID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
