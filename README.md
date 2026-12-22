@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.24** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.25** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.24**。
+当前版本 **v1.23.25**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.25 | 继续观看横版封面修复：单集/季没有自己的图片时 DTO 继承剧集海报与背景图，并补 Jellyfin 标准字段 `ParentBackdropItemId` / `ParentBackdropImageTags`；单集图片端点缺图时回退到剧集图（修复未刮削单集在继续观看里显示空白或竖版海报）；`DateModified` / `DateLastSaved` 取 `updated_at` 与 `scraped_at` 较大值，刮削补图后客户端缓存能失效重取 |
 | v1.23.24 | 修复 v1.23.23 迁移后 ANALYZE 统计更新导致启动回填 `BackfillRatingScores` 误选 `idx_items_rating_score` 普通索引、全扫 27 万条 `rating_score=0`（lime 冷盘启动回填 1m39s）；查询显式指定部分索引 `idx_items_rating_score_zero`，恢复毫秒级 |
 | v1.23.23 | 扫描与入库性能、面板响应与通知稳定性：删除条目回迁（`ResolveTombstones`）查询补 `cloud_file_id <> ''` 命中已有部分索引并为 `sha1_etag` 新增部分索引，单次回迁从 4 秒降到毫秒级，每日增量扫描 2 分钟 → 数十秒、实时入库不再附带全表扫（`ItemIDByCloudFile` 同步修复）；运维面板统计 / 待处理汇总缓存过期改为先返回旧值并后台单飞刷新，空闲后首次打开不再同步卡 2–3 秒；入库通知失败按组指数退避（30 秒起、封顶 30 分钟）不再每 30 秒重试刷屏，并脱敏 Telegram 请求错误中泄漏的 Bot Token；相似推荐改走电影/剧集部分覆盖索引（新增 `sim_has_image` / `sim_has_overview` 列与同步触发器，迁移 0065–0066），冷查询不再随机回表读主表 |
 | v1.23.22 | SQLite 读写连接池隔离：所有写操作（`Exec`/`Begin`）走独立单连接写池并在 Go 侧排队，读请求继续用 8 连接读池，实时入库/探测突发时写协程不再各占读池连接卡在 `BEGIN IMMEDIATE` 等待上，避免列表/图片/进度接口同时数秒延迟；`SimilarItems` 改为聚合 CTE 一次算完类型与演员匹配数并增加 60 秒结果缓存；用户库权限增加 15 秒缓存（授权/用户写操作立即失效）；图片缩放槽位自适应（CPU+2，4–8），原图不超过请求尺寸时只读图片头直接发原文件；整季刮削的单集元数据合并为单事务写入；`/favicon.ico` 返回品牌图标 |
