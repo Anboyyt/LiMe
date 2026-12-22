@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.23** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.24** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.23**。
+当前版本 **v1.23.24**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.24 | 修复 v1.23.23 迁移后 ANALYZE 统计更新导致启动回填 `BackfillRatingScores` 误选 `idx_items_rating_score` 普通索引、全扫 27 万条 `rating_score=0`（lime 冷盘启动回填 1m39s）；查询显式指定部分索引 `idx_items_rating_score_zero`，恢复毫秒级 |
 | v1.23.23 | 扫描与入库性能、面板响应与通知稳定性：删除条目回迁（`ResolveTombstones`）查询补 `cloud_file_id <> ''` 命中已有部分索引并为 `sha1_etag` 新增部分索引，单次回迁从 4 秒降到毫秒级，每日增量扫描 2 分钟 → 数十秒、实时入库不再附带全表扫（`ItemIDByCloudFile` 同步修复）；运维面板统计 / 待处理汇总缓存过期改为先返回旧值并后台单飞刷新，空闲后首次打开不再同步卡 2–3 秒；入库通知失败按组指数退避（30 秒起、封顶 30 分钟）不再每 30 秒重试刷屏，并脱敏 Telegram 请求错误中泄漏的 Bot Token；相似推荐改走电影/剧集部分覆盖索引（新增 `sim_has_image` / `sim_has_overview` 列与同步触发器，迁移 0065–0066），冷查询不再随机回表读主表 |
 | v1.23.22 | SQLite 读写连接池隔离：所有写操作（`Exec`/`Begin`）走独立单连接写池并在 Go 侧排队，读请求继续用 8 连接读池，实时入库/探测突发时写协程不再各占读池连接卡在 `BEGIN IMMEDIATE` 等待上，避免列表/图片/进度接口同时数秒延迟；`SimilarItems` 改为聚合 CTE 一次算完类型与演员匹配数并增加 60 秒结果缓存；用户库权限增加 15 秒缓存（授权/用户写操作立即失效）；图片缩放槽位自适应（CPU+2，4–8），原图不超过请求尺寸时只读图片头直接发原文件；整季刮削的单集元数据合并为单事务写入；`/favicon.ico` 返回品牌图标 |
 | v1.23.21 | 性能与响应优化：相似推荐 `SimilarItems` 改为两阶段查询（先按打分取一页 id，再回表最终条目，避免把所有候选的 overview/people/genres 大字段搬进临时排序），并去掉 Similar 接口重复 `GetItem`；`UserByToken` 合并为单条子查询并增加 15 秒鉴权短缓存，用户/令牌写操作立即失效；`local:` 本地图片标签增加 10 秒进程内缓存，减少列表/详情请求反复 `os.Stat` 本地海报；APNG 动态封面改为先保存原图并立即返回 204，后台单 worker 串行转 GIF 再更新路径，转码失败保留 APNG，队列满时回退同步转码，LimeCine 批量上传不再出现 5–13 秒慢请求 |
