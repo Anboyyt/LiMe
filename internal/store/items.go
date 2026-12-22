@@ -923,9 +923,11 @@ func (d *DB) GetItemImageInfo(id string) (*Item, error) {
 	var it Item
 	err := d.QueryRow(`
 SELECT id, library_id, COALESCE(image_path, ''), COALESCE(backdrop_path, ''),
-       COALESCE(logo_path, ''), COALESCE(rating_score, 0)
+       COALESCE(logo_path, ''), COALESCE(rating_score, 0),
+       type, COALESCE(series_id, ''), COALESCE(parent_id, '')
 FROM items WHERE id = ?`, id).
-		Scan(&it.ID, &it.LibraryID, &it.ImagePath, &it.BackdropPath, &it.LogoPath, &it.RatingScore)
+		Scan(&it.ID, &it.LibraryID, &it.ImagePath, &it.BackdropPath, &it.LogoPath, &it.RatingScore,
+			&it.Type, &it.SeriesID, &it.ParentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

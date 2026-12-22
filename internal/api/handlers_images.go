@@ -50,8 +50,9 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	imageType := strings.ToLower(r.PathValue("imageType"))
 	var rel string
-	switch strings.ToLower(r.PathValue("imageType")) {
+	switch imageType {
 	case "primary":
 		rel = it.ImagePath
 	case "backdrop":
@@ -61,6 +62,32 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotFound, "image not found")
 		return
+	}
+	// 单集/季没自己的图时回退到剧集图：DTO 对缺少图片的单集也暴露剧集
+	// ImageTags/BackdropImageTags，客户端请求单集图片地址必须能拿到图。
+	if rel == "" && (it.Type == "Episode" || it.Type == "Season") &&
+		(imageType == "primary" || imageType == "backdrop") {
+		parentID := it.SeriesID
+		if parentID == "" && it.Type == "Episode" && it.ParentID != "" {
+			if season, serr := h.db.GetItemImageInfo(it.ParentID); serr == nil {
+				parentID = season.SeriesID
+				if parentID == "" {
+					parentID = season.ParentID
+				}
+			}
+		}
+		if parentID == "" && it.Type == "Season" {
+			parentID = it.ParentID
+		}
+		if parentID != "" {
+			if parent, perr := h.db.GetItemImageInfo(parentID); perr == nil {
+				if imageType == "primary" {
+					rel = parent.ImagePath
+				} else {
+					rel = parent.BackdropPath
+				}
+			}
+		}
 	}
 	if rel == "" {
 		writeError(w, http.StatusNotFound, "image not found")

@@ -332,9 +332,15 @@ func (h *Handler) itemToDtoWithTag(it *store.Item, ps *store.Playstate, f itemFi
 }
 
 // itemModifiedAt 给 Emby 的 DateModified/DateLastSaved 用。
-// updated_at 是扫描/刮削最后写入时间；老库异常为空时退回 created_at。
+// updated_at 是扫描/刮削最后写入时间；单集元数据批量写回不更新 updated_at，
+// 取 scraped_at 的较大值，刮削补上海报/背景图后客户端缓存才会失效重取。
 func itemModifiedAt(it *store.Item) string {
 	t := it.UpdatedAt
+	if it.ScrapedAt > 0 {
+		if s := time.Unix(it.ScrapedAt, 0); s.After(t) {
+			t = s
+		}
+	}
 	if t.IsZero() {
 		t = it.CreatedAt
 	}
@@ -730,6 +736,24 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 				if tag := tagOf(series.ImagePath); tag != "" {
 					d.SeriesPrimaryImageTag = tag
 					d.SeriesPrimaryImageItemId = series.ID
+				}
+				// 单集自己还没刮到图（例如刚入库/刮削失败）时继承剧集图，
+				// 避免继续观看横版卡片空白或退回竖版海报。
+				if d.ImageTags["Primary"] == "" && series.ImagePath != "" {
+					if tag := tagOf(series.ImagePath); tag != "" {
+						d.ImageTags["Primary"] = tag
+						d.PrimaryImageTag = tag
+						d.PrimaryImageAspectRatio = 2.0 / 3.0
+					}
+				}
+				if series.BackdropPath != "" {
+					if tag := tagOf(series.BackdropPath); tag != "" {
+						if len(d.BackdropImageTags) == 0 {
+							d.BackdropImageTags = []string{tag}
+						}
+						d.ParentBackdropItemId = series.ID
+						d.ParentBackdropImageTags = []string{tag}
+					}
 				}
 			}
 			if season != nil {

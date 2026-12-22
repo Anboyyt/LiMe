@@ -48,14 +48,17 @@ type BaseItemDto struct {
 	PrimaryImageTag         string            `json:"PrimaryImageTag,omitempty"`
 	// PrimaryImageItemId 是 Emby 客户端取库封面的入口；缺省时部分客户端（Sen）
 	// 不会去拼接 /Items/{id}/Images/Primary，表现为封面空白。
-	PrimaryImageItemId string         `json:"PrimaryImageItemId,omitempty"`
-	BackdropImageTags  []string       `json:"BackdropImageTags"`
-	ImageBlurHashes    map[string]any `json:"ImageBlurHashes"`
-	LocationType       string         `json:"LocationType"`
-	CanDownload        bool           `json:"CanDownload"`
-	Type               string         `json:"Type"`
-	MediaType          string         `json:"MediaType,omitempty"`
-	IsFolder           bool           `json:"IsFolder"`
+	PrimaryImageItemId string   `json:"PrimaryImageItemId,omitempty"`
+	BackdropImageTags  []string `json:"BackdropImageTags"`
+	// 单集/季本身没有背景图时，Jellyfin 客户端用父级剧集的背景图（横版卡片）。
+	ParentBackdropItemId    string         `json:"ParentBackdropItemId,omitempty"`
+	ParentBackdropImageTags []string       `json:"ParentBackdropImageTags,omitempty"`
+	ImageBlurHashes         map[string]any `json:"ImageBlurHashes"`
+	LocationType            string         `json:"LocationType"`
+	CanDownload             bool           `json:"CanDownload"`
+	Type                    string         `json:"Type"`
+	MediaType               string         `json:"MediaType,omitempty"`
+	IsFolder                bool           `json:"IsFolder"`
 	// ChildCount 是直接子项数（剧→季数、季→集数）；
 	// RecursiveItemCount 是剧的总集数。部分客户端靠它决定是否渲染集列表。
 	ChildCount         *int `json:"ChildCount,omitempty"`
