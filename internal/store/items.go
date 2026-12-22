@@ -434,7 +434,11 @@ WHERE type IN ('Season', 'Episode') AND official_rating = '' AND series_id <> ''
 
 // BackfillRatingScores 给老库补齐 rating_score（迁移只加了列，没法在 SQL 里做映射）。
 func (d *DB) BackfillRatingScores() error {
-	rows, err := d.Query(`SELECT DISTINCT official_rating FROM items WHERE official_rating <> '' AND rating_score = 0`)
+	// 显式指定部分索引 idx_items_rating_score_zero：ANALYZE 后优化器会误选
+	// idx_items_rating_score(rating_score)，把 27 万条 rating_score=0 全扫一遍
+	// （NAS 冷盘启动回填从 3ms 退化到 1m39s）。
+	rows, err := d.Query(`SELECT DISTINCT official_rating FROM items INDEXED BY idx_items_rating_score_zero
+ WHERE official_rating <> '' AND rating_score = 0`)
 	if err != nil {
 		return err
 	}
