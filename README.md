@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.25** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.26** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.25**。
+当前版本 **v1.23.26**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.26 | 片源探测新增「刚入库」规则：夜间探测范围增加「收藏 + 在追 + 最近 N 天入库」（新值 `watching_recent`，面板可选；最近入库按 `media_sources.ingested_at` 判断，只取待探测片源并走新增部分索引 `idx_media_sources_ingested_pending`）；探测进程新增入库兜底扫描：不依赖实时监控和夜间时间窗，定时把最近 7 天入库且仍未探测的片源放入低优先级队列，覆盖启动扫描 / 每日增量 / 手动刷新发现的条目（播放起播探测优先级不受影响）；面板待探测计数增加「收藏+在追+入库」一栏 |
 | v1.23.25 | 继续观看横版封面修复：单集/季没有自己的图片时 DTO 继承剧集海报与背景图，并补 Jellyfin 标准字段 `ParentBackdropItemId` / `ParentBackdropImageTags`；单集图片端点缺图时回退到剧集图（修复未刮削单集在继续观看里显示空白或竖版海报）；`DateModified` / `DateLastSaved` 取 `updated_at` 与 `scraped_at` 较大值，刮削补图后客户端缓存能失效重取 |
 | v1.23.24 | 修复 v1.23.23 迁移后 ANALYZE 统计更新导致启动回填 `BackfillRatingScores` 误选 `idx_items_rating_score` 普通索引、全扫 27 万条 `rating_score=0`（lime 冷盘启动回填 1m39s）；查询显式指定部分索引 `idx_items_rating_score_zero`，恢复毫秒级 |
 | v1.23.23 | 扫描与入库性能、面板响应与通知稳定性：删除条目回迁（`ResolveTombstones`）查询补 `cloud_file_id <> ''` 命中已有部分索引并为 `sha1_etag` 新增部分索引，单次回迁从 4 秒降到毫秒级，每日增量扫描 2 分钟 → 数十秒、实时入库不再附带全表扫（`ItemIDByCloudFile` 同步修复）；运维面板统计 / 待处理汇总缓存过期改为先返回旧值并后台单飞刷新，空闲后首次打开不再同步卡 2–3 秒；入库通知失败按组指数退避（30 秒起、封顶 30 分钟）不再每 30 秒重试刷屏，并脱敏 Telegram 请求错误中泄漏的 Bot Token；相似推荐改走电影/剧集部分覆盖索引（新增 `sim_has_image` / `sim_has_overview` 列与同步触发器，迁移 0065–0066），冷查询不再随机回表读主表 |
