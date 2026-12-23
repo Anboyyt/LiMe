@@ -30,9 +30,9 @@ func TestQueryItemsDefaultEpisodeOrderUsesCoverIndex(t *testing.T) {
 
 	planRows, err := db.Query(`EXPLAIN QUERY PLAN
 SELECT id FROM items INDEXED BY idx_items_lib_type_ep_order
-WHERE library_id = ? AND type IN (?, ?)
+WHERE library_id = ? AND type IN ('Movie','Episode')
 ORDER BY parent_index_number ASC, index_number ASC, COALESCE(NULLIF(sort_key, ''), sort_name) ASC
-LIMIT 2`, "lib", TypeMovie, TypeEpisode)
+LIMIT 2`, "lib")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +77,40 @@ LIMIT 2`, "lib", TypeMovie, TypeEpisode)
 	}
 	if len(page2) != 2 || page2[0].ID != "e1" || page2[1].ID != "e3" {
 		t.Fatalf("page 2 = %+v", page2)
+	}
+
+	// 部分索引不包含 Series：剧集列表不能被它带偏做临时排序。
+	seriesPlan, err := db.Query(`EXPLAIN QUERY PLAN
+SELECT id FROM items WHERE library_id = ? AND type = 'Series' ORDER BY created_at DESC LIMIT 10`, "lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seriesPlanText strings.Builder
+	for seriesPlan.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := seriesPlan.Scan(&id, &parent, &notused, &detail); err != nil {
+			seriesPlan.Close()
+			t.Fatal(err)
+		}
+		seriesPlanText.WriteString(detail + "\n")
+	}
+	_ = seriesPlan.Close()
+	if strings.Contains(seriesPlanText.String(), "idx_items_lib_type_ep_order") {
+		t.Fatalf("Series list should not use episode order index:\n%s", seriesPlanText.String())
+	}
+
+	// Types 里有 Series 等其他类型时退回普通查询路径，不能强引用部分索引。
+	if _, _, err := db.QueryItems(ItemQuery{
+		ParentID: "lib", Recursive: true, Types: []string{TypeEpisode, TypeSeries}, Limit: 10,
+	}); err != nil {
+		t.Fatalf("mixed episode+series query failed: %v", err)
+	}
+	// 只有 Episode 时也要能命中部分索引（type='Episode' AND type IN (...))。
+	if _, total, err := db.QueryItems(ItemQuery{
+		ParentID: "lib", Recursive: true, Types: []string{TypeEpisode}, Limit: 10,
+	}); err != nil || total != 3 {
+		t.Fatalf("episode-only query = %v, %d", err, total)
 	}
 }
 

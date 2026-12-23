@@ -1137,7 +1137,8 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			// idx_items_lib_type_series_created 覆盖索引，顺序扫不随机回表。
 			idFrom = from + ` LEFT JOIN (
 				SELECT series_id AS sid, MAX(created_at) AS last_at
-				FROM items WHERE library_id = ? AND type = 'Episode'
+				FROM items INDEXED BY idx_items_lib_type_series_created
+				WHERE library_id = ? AND type = 'Episode'
 				GROUP BY series_id
 			) lc ON lc.sid = items.id AND items.type = 'Series'`
 			idOrder = strings.ReplaceAll(order, lastContentAddedOrder, lastContentAddedAggExpr)
@@ -1322,7 +1323,12 @@ func (d *DB) useEpisodeOrderCover(q ItemQuery, rank *searchRank) bool {
 	for _, t := range q.Types {
 		if t == TypeEpisode {
 			hasEpisode = true
-			break
+			continue
+		}
+		// idx_items_lib_type_ep_order 是 WHERE type IN ('Movie','Episode') 的部分索引，
+		// 只有查询类型完全落在该集合内时才能强制使用。
+		if t != TypeMovie {
+			return false
 		}
 	}
 	if !hasEpisode {
@@ -1407,13 +1413,27 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 		// 单个 type 用 = 而不是 IN：SQLite 遇到 IN(...) 时不会用
 		// (type, production_year, premiere_date) 索引满足 ORDER BY，
 		// 会退化成临时 B-Tree 排序（大库上几百毫秒）。
-		if len(q.Types) == 1 {
-			where = append(where, "type = ?")
-		} else {
-			where = append(where, "type IN ("+placeholders(len(q.Types))+")")
-		}
-		for _, t := range q.Types {
-			args = append(args, t)
+		// Movie/Episode 默认排序走部分索引 idx_items_lib_type_ep_order，
+		// 部分索引要求 WHERE 里有字面量类型条件（参数占位符无法证明命中）。
+		isEpisode := len(q.Types) == 1 && q.Types[0] == TypeEpisode
+		isMovieEpisode := len(q.Types) == 2 &&
+			((q.Types[0] == TypeMovie && q.Types[1] == TypeEpisode) ||
+				(q.Types[0] == TypeEpisode && q.Types[1] == TypeMovie))
+		switch {
+		case isEpisode:
+			// SQLite 不会从 type='Episode' 推导出部分索引的 IN 条件，并排写上让规划器能命中。
+			where = append(where, "type = 'Episode' AND type IN ('Movie','Episode')")
+		case isMovieEpisode:
+			where = append(where, "type IN ('Movie','Episode')")
+		default:
+			if len(q.Types) == 1 {
+				where = append(where, "type = ?")
+			} else {
+				where = append(where, "type IN ("+placeholders(len(q.Types))+")")
+			}
+			for _, t := range q.Types {
+				args = append(args, t)
+			}
 		}
 	}
 	if len(q.ExcludeTypes) > 0 {
@@ -1710,7 +1730,7 @@ var sortColumns = map[string]string{
 // 子查询带上 library_id 才能命中 idx_items_lib_type_series_created 的覆盖索引。
 const lastContentAddedOrder = `CASE WHEN items.type = 'Series'
   THEN COALESCE(
-    (SELECT MAX(e.created_at) FROM items e
+    (SELECT MAX(e.created_at) FROM items e INDEXED BY idx_items_lib_type_series_created
      WHERE e.library_id = items.library_id
        AND e.type = 'Episode' AND e.series_id = items.id),
     items.created_at)
