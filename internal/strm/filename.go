@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Metadata 是从媒体文件名推断出的信息。
@@ -62,6 +63,11 @@ var (
 	// 番号：整个名字以「字母前缀-数字」开头，后面可以跟 -C / .1080p 等后缀。
 	// 前缀允许带数字（FC2），数字 2–7 位；四位年份会在 codeFrom 里排除。
 	reCode = regexp.MustCompile(`(?i)^([a-z]{2,6}\d{0,2})[-_](\d{2,7})(?:[-_. ].*)?$`)
+	// 声道：DDP5.1 → 6。解析每个来源都会调用，不能每次 regexp.MustCompile。
+	reChannels = regexp.MustCompile(`(\d)\.(\d)`)
+	// 标题清洗用的分隔符替换。strings.Replacer 首次 Replace 才构建内部表，
+	// 每次调用新建会让每个文件的解析多花约 1ms。
+	titleReplacer = strings.NewReplacer("_", " ", ".", " ")
 )
 
 // mediaExts 是可以安全当作容器扩展名去掉的后缀。
@@ -270,19 +276,35 @@ func detectPlatform(stem string) string {
 		return false
 	})
 	for _, token := range tokens {
-		for _, name := range platformNames {
-			if strings.EqualFold(token, name) ||
-				normalizePlatformToken(token) == normalizePlatformToken(name) {
-				return name
+		norm := normalizePlatformToken(token)
+		for _, p := range normalizedPlatforms {
+			if strings.EqualFold(token, p.name) || norm == p.normalized {
+				return p.name
 			}
 		}
 	}
 	return ""
 }
 
+// normalizedPlatforms 预先算好平台名的归一化形式。以前在双层循环里对每个
+// token × 每个平台都新建 Replacer（每个约 1ms），一集列表解析 500 个文件名
+// 能烧掉近 1 秒 CPU。
+var normalizedPlatforms = func() []struct{ name, normalized string } {
+	out := make([]struct{ name, normalized string }, 0, len(platformNames))
+	for _, name := range platformNames {
+		out = append(out, struct{ name, normalized string }{name, normalizePlatformToken(name)})
+	}
+	return out
+}()
+
 func normalizePlatformToken(s string) string {
-	s = strings.ToLower(s)
-	return strings.NewReplacer("+", "", "-", "", " ", "", ".", "").Replace(s)
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '+', '-', ' ', '.':
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
 }
 
 // detectAudioLang 从文件名里的常见标记推断音轨语言。
@@ -319,7 +341,7 @@ func atoiSafe(s string) int {
 var reLeadTag = regexp.MustCompile(`^(?:\[[^\]]*\]|【[^】]*】)\s*`)
 
 func cleanTitle(s string) string {
-	s = strings.NewReplacer("_", " ", ".", " ").Replace(s)
+	s = titleReplacer.Replace(s)
 	for {
 		t := reLeadTag.ReplaceAllString(s, "")
 		if t == s {
@@ -396,7 +418,7 @@ func normalizeAudio(raw string) (string, int) {
 
 // parseChannels 从 "DDP5.1" 这类串里取声道数：5.1 -> 6，2.0 -> 2。
 func parseChannels(s string) int {
-	loc := regexp.MustCompile(`(\d)\.(\d)`).FindStringSubmatch(s)
+	loc := reChannels.FindStringSubmatch(s)
 	if loc == nil {
 		return 0
 	}

@@ -18,6 +18,25 @@ import (
 // 列表里的直链优先从缓存带出；没命中就后台预热，不阻塞列表响应。
 type directURLsKey struct{}
 
+// preloadedSourcesKey 让同一请求里的 resolveDirectURLs 和 itemsToDto 共用
+// 一次 MediaSourcesByItems 查询结果，避免剧集列表把上千个片源查两遍。
+type preloadedSourcesKey struct{}
+
+type preloadedSourcesBox struct {
+	byItem map[string][]*store.MediaSource
+}
+
+func withPreloadedSources(ctx context.Context, byItem map[string][]*store.MediaSource) context.Context {
+	return context.WithValue(ctx, preloadedSourcesKey{}, &preloadedSourcesBox{byItem: byItem})
+}
+
+func preloadedSources(ctx context.Context) map[string][]*store.MediaSource {
+	if b, ok := ctx.Value(preloadedSourcesKey{}).(*preloadedSourcesBox); ok && b != nil {
+		return b.byItem
+	}
+	return nil
+}
+
 func withDirectURLs(ctx context.Context, m map[string]string) context.Context {
 	return context.WithValue(ctx, directURLsKey{}, m)
 }
@@ -78,13 +97,17 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 	}
 	ua := r.UserAgent()
 
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		ids = append(ids, it.ID)
-	}
-	sourcesByItem, err := h.db.MediaSourcesByItems(ids)
-	if err != nil {
-		return nil
+	sourcesByItem := preloadedSources(r.Context())
+	if sourcesByItem == nil {
+		ids := make([]string, 0, len(items))
+		for _, it := range items {
+			ids = append(ids, it.ID)
+		}
+		var err error
+		sourcesByItem, err = h.db.MediaSourcesByItems(ids)
+		if err != nil {
+			return nil
+		}
 	}
 
 	out := make(map[string]string, len(items))

@@ -1,13 +1,42 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+// streamRenderCache 在单次请求内缓存渲染播放地址时要反复确定的结果。
+// 一张千集剧的列表要为每个片源生成 Path/DirectStreamUrl，以前每次都
+// 重新解析 token、查 access_tokens 的设备 ID、加锁记录 Host；一页下来
+// 是上千次重复查询/加锁。
+type streamRenderCache struct {
+	deviceOnce sync.Once
+	deviceID   string
+	strmOnce   sync.Once
+	strm       bool
+	baseOnce   sync.Once
+	base       string
+}
+
+type streamRenderCacheKey struct{}
+
+func withStreamRenderCache(r *http.Request) *http.Request {
+	if r.Context().Value(streamRenderCacheKey{}) != nil {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), streamRenderCacheKey{}, &streamRenderCache{}))
+}
+
+func streamRenderCacheFrom(r *http.Request) *streamRenderCache {
+	c, _ := r.Context().Value(streamRenderCacheKey{}).(*streamRenderCache)
+	return c
+}
 
 // externalBase 返回客户端访问本服务所用的 scheme://host。
 // 反代（Cloudflare Tunnel / nginx）情况下优先采用转发头。
@@ -49,6 +78,14 @@ func (h *Handler) absoluteStreamURL(r *http.Request, itemID, sourceID string) st
 // 探测 302 会回环；客户端直接从公网域名（Cloudflare 隧道 / 端口映射）访问时
 // 给外部地址，否则它拿到的 http://192.168.x.x 根本连不上。
 func (h *Handler) streamBase(r *http.Request) string {
+	if c := streamRenderCacheFrom(r); c != nil {
+		c.baseOnce.Do(func() { c.base = h.streamBaseUncached(r) })
+		return c.base
+	}
+	return h.streamBaseUncached(r)
+}
+
+func (h *Handler) streamBaseUncached(r *http.Request) string {
 	// 反代（PanSave/Cloudflare）转发时会把 Host 改成上游地址，必须优先看
 	// X-Forwarded-Host 才能判断客户端是从哪个入口进来的：
 	//   ps 域名 → 返回 ps 域名，播放继续走反代
@@ -121,6 +158,14 @@ func (h *Handler) mediaStreamURL(r *http.Request, itemID, sourceID string, playS
 // Cloudflare 隧道转发的是公网域名。这样同一个容器既能服务内网反代
 // （开同播），又不会把外网客户端的 Path 改成它连不上的内网 STRM 地址。
 func (h *Handler) mediaPathStrm(r *http.Request) bool {
+	if c := streamRenderCacheFrom(r); c != nil {
+		c.strmOnce.Do(func() { c.strm = h.mediaPathStrmUncached(r) })
+		return c.strm
+	}
+	return h.mediaPathStrmUncached(r)
+}
+
+func (h *Handler) mediaPathStrmUncached(r *http.Request) bool {
 	// 顺手记一下 host，面板里用「最近见过」的列表让用户勾选。
 	h.noteRequestHosts(r)
 
@@ -182,6 +227,14 @@ func (h *Handler) sourcePath(r *http.Request, itemID, sourceID, rawURL string, p
 // 时记录的值。SenPlayer 之类只在登录/PlaybackInfo 带设备信息，请求播放地址
 // 时可能什么都不带，PanSave 那头就分不出第二台设备。
 func (h *Handler) requestDeviceID(r *http.Request) string {
+	if c := streamRenderCacheFrom(r); c != nil {
+		c.deviceOnce.Do(func() { c.deviceID = h.requestDeviceIDUncached(r) })
+		return c.deviceID
+	}
+	return h.requestDeviceIDUncached(r)
+}
+
+func (h *Handler) requestDeviceIDUncached(r *http.Request) string {
 	a := parseAuth(r)
 	if a.DeviceID != "" {
 		return a.DeviceID

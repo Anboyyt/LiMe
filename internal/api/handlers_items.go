@@ -553,6 +553,8 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	if len(fields) > 0 {
 		f = fields[0]
 	}
+	// 一次列表请求内反复用到的播放地址前缀/设备 ID 只算一次。
+	r = withStreamRenderCache(r)
 	userID := ""
 	if user != nil {
 		userID = user.ID
@@ -587,11 +589,12 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 			seasonIDs = append(seasonIDs, it.ID)
 		case store.TypeEpisode:
 			// 部分客户端（网易爆米花等）按 SeriesName/SeasonName 分组渲染集列表。
+			// 整部千集剧的集都指向同两个父项，去重后再批量查，避免 2000 个重复 ID。
 			if it.SeriesID != "" {
-				episodeParentIDs = append(episodeParentIDs, it.SeriesID)
+				episodeParentIDs = appendUnique(episodeParentIDs, it.SeriesID)
 			}
 			if it.SeasonID != "" {
-				episodeParentIDs = append(episodeParentIDs, it.SeasonID)
+				episodeParentIDs = appendUnique(episodeParentIDs, it.SeasonID)
 			}
 		}
 	}
@@ -634,9 +637,13 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 
 	// 片源信息：部分客户端（网易爆米花）靠 MediaSources / MediaSourceCount
 	// 判断条目能否播放，缺了会把集卡片渲染成空骨架。
-	sourcesByItem, err := h.db.MediaSourcesByItems(ids)
-	if err != nil {
-		h.log.Warn("load media sources", "err", err)
+	sourcesByItem := preloadedSources(r.Context())
+	if sourcesByItem == nil {
+		var err error
+		sourcesByItem, err = h.db.MediaSourcesByItems(ids)
+		if err != nil {
+			h.log.Warn("load media sources", "err", err)
+		}
 	}
 	var streamsBy map[string][]*store.MediaStream
 	if len(sourcesByItem) > 0 {
@@ -1116,6 +1123,9 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	// 客户端也可能用 /Items?ParentId=季 列单集（不走 /Shows/{id}/Episodes）；
 	// 单集列表同样提前预热首片源直链，播的时候少等一跳解析。
 	if len(items) > 0 && len(q.Types) == 1 && q.Types[0] == store.TypeEpisode {
+		if srcs, err := h.db.MediaSourcesByItems(itemIDs(items)); err == nil {
+			r = r.WithContext(withPreloadedSources(r.Context(), srcs))
+		}
 		if direct := h.resolveDirectURLs(r, items); len(direct) > 0 {
 			r = r.WithContext(withDirectURLs(r.Context(), direct))
 		}
@@ -1154,6 +1164,23 @@ func containsFold(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+func appendUnique(list []string, v string) []string {
+	for _, s := range list {
+		if s == v {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
+func itemIDs(items []*store.Item) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ID)
+	}
+	return out
 }
 
 func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
@@ -1732,13 +1759,19 @@ func (h *Handler) queryByParent(w http.ResponseWriter, r *http.Request, parentID
 		return
 	}
 
+	// 没带 Limit 时按 Jellyfin 语义返回全部（上限仍是 MaxItems）。以前默认
+	// 截到 1000 集，SenPlayer 打开蜡笔小新/柯南这种超长剧只看到前 1000 集。
+	defaultLimit := h.cfg.MaxItems
+	if defaultLimit <= 0 {
+		defaultLimit = 20000
+	}
 	q := store.ItemQuery{
 		ParentID:   parentID,
 		Recursive:  recursive,
 		Types:      types,
 		SeasonID:   r.URL.Query().Get("SeasonId"),
 		StartIndex: atoiDefault(r.URL.Query().Get("StartIndex"), 0),
-		Limit:      h.clampListLimit(atoiDefault(r.URL.Query().Get("Limit"), 0), 1000),
+		Limit:      h.clampListLimit(atoiDefault(r.URL.Query().Get("Limit"), 0), defaultLimit),
 	}
 	applyRatingLimit(user, &q)
 
@@ -1750,6 +1783,10 @@ func (h *Handler) queryByParent(w http.ResponseWriter, r *http.Request, parentID
 
 	if len(types) == 1 && types[0] == store.TypeEpisode && len(items) > 0 {
 		h.prefetchExternalForItems(items)
+		// 片源只查一次，resolveDirectURLs 和 itemsToDto 共用。
+		if srcs, err := h.db.MediaSourcesByItems(itemIDs(items)); err == nil {
+			r = r.WithContext(withPreloadedSources(r.Context(), srcs))
+		}
 	}
 
 	// VidHub 起播时会直接拿 Episodes 列表里的 DirectStreamUrl，不再调
