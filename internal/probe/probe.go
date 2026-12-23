@@ -25,7 +25,12 @@ import (
 )
 
 type Prober struct {
-	enabled    bool
+	enabled bool
+	// ctx 在 Shutdown 时取消：worker 停止取新任务、在跑的 ffprobe/ffmpeg 立即被杀，
+	// 后台调度循环随之退出，避免停机后继续访问已关闭的数据库。
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 	segmentsOn atomic.Bool
 	bin        string
 	ffmpegBin  string
@@ -127,7 +132,10 @@ type probeJob struct {
 }
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
+	ctx, cancel := context.WithCancel(context.Background())
 	p := &Prober{
+		ctx:                    ctx,
+		cancel:                 cancel,
 		db:                     db,
 		log:                    log.With("component", "probe"),
 		timeout:                cfg.ProbeTimeout,
@@ -183,6 +191,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	}
 	p.workers = workers
 	for i := 0; i < workers; i++ {
+		p.wg.Add(1)
 		go p.worker()
 	}
 	p.log.Info("media probe enabled", "event", "probe.start",
@@ -193,6 +202,58 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 func ffprobeAvailable() bool {
 	_, err := exec.LookPath("ffprobe")
 	return err == nil
+}
+
+// baseCtx 返回根 context；测试里直接构造的 Prober 没有 ctx 时退化为 Background。
+func (p *Prober) baseCtx() context.Context {
+	if p != nil && p.ctx != nil {
+		return p.ctx
+	}
+	return context.Background()
+}
+
+func (p *Prober) stopped() bool {
+	return p != nil && p.ctx != nil && p.ctx.Err() != nil
+}
+
+// sleep 等待 d，停机时立即返回 false。
+func (p *Prober) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-p.baseCtx().Done():
+		return false
+	}
+}
+
+// Shutdown 停止探测 worker 和后台调度循环，等待在跑的任务退出。
+// 必须在关闭数据库之前调用，否则 worker 会刷出 database is closed 告警。
+func (p *Prober) Shutdown(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	if p.cancel != nil {
+		p.cancel()
+	}
+	p.fpMu.Lock()
+	cancelFP := p.fpCancel
+	p.fpMu.Unlock()
+	if cancelFP != nil {
+		cancelFP()
+	}
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ReloadSegmentRules 刷新库级片头片尾规则缓存。面板保存后调用。
@@ -312,15 +373,23 @@ func (p *Prober) schedWakeCh() <-chan struct{} {
 }
 
 // waitScheduler 最多等 d，期间被唤醒会立即返回；nil 通道时退化为纯计时。
-func (p *Prober) waitScheduler(d time.Duration) {
+// 返回 false 表示探测已停机。
+func (p *Prober) waitScheduler(d time.Duration) bool {
+	if p.stopped() {
+		return false
+	}
 	if d <= 0 {
-		return
+		return true
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+		return true
 	case <-p.schedWakeCh():
+		return true
+	case <-p.baseCtx().Done():
+		return false
 	}
 }
 
@@ -472,7 +541,7 @@ func (p *Prober) EnqueueLow(src *store.MediaSource) <-chan struct{} {
 }
 
 func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical bool) <-chan struct{} {
-	if p == nil || !p.enabled || p.paused.Load() || src == nil {
+	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || src == nil {
 		return nil
 	}
 	// done 缓存永久有效，除非探测成功却没拿到时长（HLS/TS 等）：
@@ -540,7 +609,7 @@ func (p *Prober) acquireUpstream(critical bool) func() {
 	priority := upstream.Background
 	// 起播探测走 Critical，播放中也能拿到预留槽位；等待最多 5 秒，
 	// 避免限流器被后台任务占满时 worker 永久卡在 Acquire 上。
-	ctx := context.Background()
+	ctx := p.baseCtx()
 	if critical {
 		priority = upstream.Critical
 		var cancel context.CancelFunc
@@ -753,28 +822,39 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	if already {
 		return
 	}
-	go p.runNightly()
-	go p.runFingerprintBackfill()
-	go p.runSegmentTargets()
-	go p.runRuntimeBackfill()
-	go p.runIngestSweep()
+	for _, fn := range []func(){
+		p.runNightly, p.runFingerprintBackfill, p.runSegmentTargets,
+		p.runRuntimeBackfill, p.runIngestSweep,
+	} {
+		p.wg.Add(1)
+		go func(f func()) {
+			defer p.wg.Done()
+			f()
+		}(fn)
+	}
 }
 
 // runIngestSweep 是「刚入库就探测」的兜底：实时监控和入库回调已经会即时排队，
 // 但启动扫描 / 每日增量 / 手动刷新发现的条目没有走回调。这里不依赖夜间时间窗，
 // 定时把最近入库且仍待探测的片源放进低优先级队列。
 func (p *Prober) runIngestSweep() {
-	time.Sleep(time.Minute)
+	if !p.sleep(time.Minute) {
+		return
+	}
 	for {
 		if !p.enabled || p.paused.Load() {
-			time.Sleep(time.Minute)
+			if !p.sleep(time.Minute) {
+				return
+			}
 			continue
 		}
 		since := time.Now().Add(-7 * 24 * time.Hour).Unix()
 		srcs, err := p.db.SourcesRecentIngest(since, 200)
 		if err != nil {
 			p.log.Warn("ingest probe sweep query failed", "err", err)
-			time.Sleep(5 * time.Minute)
+			if !p.sleep(5 * time.Minute) {
+				return
+			}
 			continue
 		}
 		queued, busy := 0, 0
@@ -792,32 +872,46 @@ func (p *Prober) runIngestSweep() {
 		}
 		if queued == 0 {
 			if busy > 0 {
-				time.Sleep(30 * time.Second)
+				if !p.sleep(30 * time.Second) {
+					return
+				}
 			} else {
-				time.Sleep(5 * time.Minute)
+				if !p.sleep(5 * time.Minute) {
+					return
+				}
 			}
 			continue
 		}
 		p.log.Info("ingest probe sweep queued", "sources", len(srcs), "queued", queued)
-		time.Sleep(10 * time.Second)
+		if !p.sleep(10 * time.Second) {
+			return
+		}
 	}
 }
 
 // runFingerprintBackfill 在夜间探测时间窗内慢速补齐「整季都没有片头片尾」的收藏/在追剧。
 // 一次只跑一季，避免和播放、刮削抢带宽；没有候选时每 5 分钟再看一次。
 func (p *Prober) runFingerprintBackfill() {
-	time.Sleep(5 * time.Minute)
+	if !p.sleep(5 * time.Minute) {
+		return
+	}
 	for {
 		cfg := p.warmupConfig()
 		if !cfg.Enabled || !cfg.Segments || !cfg.open(time.Now()) || p.FingerprintRunning() {
-			time.Sleep(time.Minute)
+			if !p.sleep(time.Minute) {
+				return
+			}
 			continue
 		}
 		if p.WarmMissingFingerprints(1) > 0 {
-			time.Sleep(10 * time.Second)
+			if !p.sleep(10 * time.Second) {
+				return
+			}
 			continue
 		}
-		time.Sleep(5 * time.Minute)
+		if !p.sleep(5 * time.Minute) {
+			return
+		}
 	}
 }
 
@@ -826,22 +920,30 @@ func (p *Prober) runFingerprintBackfill() {
 // 一直是 0，影响已看判定和进度条。只在夜间探测时间窗内跑，每轮最多 5 条，
 // 间隔 30 秒，避免和播放抢 PanSave / CDN。
 func (p *Prober) runRuntimeBackfill() {
-	time.Sleep(10 * time.Minute)
+	if !p.sleep(10 * time.Minute) {
+		return
+	}
 	lastLog := time.Time{}
 	for {
 		cfg := p.warmupConfig()
 		if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
-			time.Sleep(5 * time.Minute)
+			if !p.sleep(5 * time.Minute) {
+				return
+			}
 			continue
 		}
 		srcs, err := p.db.SourcesMissingRuntime(5)
 		if err != nil {
 			p.log.Warn("runtime backfill query failed", "err", err)
-			time.Sleep(5 * time.Minute)
+			if !p.sleep(5 * time.Minute) {
+				return
+			}
 			continue
 		}
 		if len(srcs) == 0 {
-			time.Sleep(time.Hour)
+			if !p.sleep(time.Hour) {
+				return
+			}
 			continue
 		}
 		queued := 0
@@ -863,9 +965,13 @@ func (p *Prober) runRuntimeBackfill() {
 		if queued == 0 {
 			// 有在跑的探测就等它结束再补；全都是失败冷却才歇久一点。
 			if busyCount > 0 {
-				time.Sleep(30 * time.Second)
+				if !p.sleep(30 * time.Second) {
+					return
+				}
 			} else {
-				time.Sleep(5 * time.Minute)
+				if !p.sleep(5 * time.Minute) {
+					return
+				}
 			}
 			continue
 		}
@@ -876,38 +982,52 @@ func (p *Prober) runRuntimeBackfill() {
 				"sources", len(srcs), "queued", queued)
 			lastLog = time.Now()
 		}
-		time.Sleep(30 * time.Second)
+		if !p.sleep(30 * time.Second) {
+			return
+		}
 	}
 }
 
 // runSegmentTargets 消费面板「精准提取」排进来的季。队列落库，
 // 重启后继续跑；同一时间只跑一季，和夜间回填共用全局锁。
 func (p *Prober) runSegmentTargets() {
-	time.Sleep(30 * time.Second)
+	if !p.sleep(30 * time.Second) {
+		return
+	}
 	for {
 		if !p.enabled || !p.segmentsOn.Load() || p.FingerprintRunning() {
-			time.Sleep(20 * time.Second)
+			if !p.sleep(20 * time.Second) {
+				return
+			}
 			continue
 		}
 		t, err := p.db.NextQueuedSegmentTarget()
 		if err != nil {
 			p.log.Warn("segment target query failed", "err", err)
-			p.waitSegmentTarget(time.Minute)
+			if !p.waitSegmentTarget(time.Minute) {
+				return
+			}
 			continue
 		}
 		if t == nil {
 			// 没有排队目标时睡久一点，入队/面板操作会通过 segTargetWake 立即唤醒。
-			p.waitSegmentTarget(5 * time.Minute)
+			if !p.waitSegmentTarget(5 * time.Minute) {
+				return
+			}
 			continue
 		}
 		if !p.startSeasonFingerprint(t.SeriesID, t.Season, nil) {
 			// 可能撞上 30 分钟去重或已有别的季在跑，保持 queued 下轮再试。
-			time.Sleep(20 * time.Second)
+			if !p.sleep(20 * time.Second) {
+				return
+			}
 			continue
 		}
 		_ = p.db.SetSegmentTargetStatus(t.SeriesID, t.Season, "running", "")
 		p.log.Info("segment target started", "series", t.SeriesID, "season", t.Season)
-		time.Sleep(10 * time.Second)
+		if !p.sleep(10 * time.Second) {
+			return
+		}
 	}
 }
 
@@ -922,12 +1042,19 @@ func (p *Prober) WakeSegmentTargets() {
 	}
 }
 
-func (p *Prober) waitSegmentTarget(d time.Duration) {
+func (p *Prober) waitSegmentTarget(d time.Duration) bool {
+	if p.stopped() {
+		return false
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+		return true
 	case <-p.segTargetWake:
+		return true
+	case <-p.baseCtx().Done():
+		return false
 	}
 }
 
@@ -1037,12 +1164,16 @@ func (p *Prober) runNightly() {
 		if left <= 0 {
 			break
 		}
-		p.waitScheduler(left)
+		if !p.waitScheduler(left) {
+			return
+		}
 	}
 	for {
 		cfg := p.warmupConfig()
 		if !p.schedAllowed(cfg, time.Now()) {
-			p.waitScheduler(time.Minute)
+			if !p.waitScheduler(time.Minute) {
+				return
+			}
 			continue
 		}
 
@@ -1069,13 +1200,17 @@ func (p *Prober) runNightly() {
 			// 扫描/备份/刮削/封面等独占任务在跑或排队时先等；探测低优先级任务本身
 			// 在 worker 里持有共享门，调度器不再拿着锁等整批完成。
 			if nightly.ExclusiveBusy() {
-				p.waitScheduler(5 * time.Second)
+				if !p.waitScheduler(5 * time.Second) {
+					return
+				}
 				continue
 			}
 			// 低优先级队列已有积压（播放触发的回填、上一批超时未跑完）时不再追加，
 			// 避免调度器每轮都塞进新批次。
 			if len(p.lowQueue) >= cfg.Batch {
-				p.waitScheduler(2 * time.Second)
+				if !p.waitScheduler(2 * time.Second) {
+					return
+				}
 				continue
 			}
 			scope := cfg.Scope
@@ -1097,9 +1232,13 @@ func (p *Prober) runNightly() {
 			if n == 0 {
 				delay = time.Second
 			}
-			p.waitScheduler(delay)
+			if !p.waitScheduler(delay) {
+				return
+			}
 		}
-		p.waitScheduler(time.Minute)
+		if !p.waitScheduler(time.Minute) {
+			return
+		}
 	}
 }
 
@@ -1247,7 +1386,7 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 // 未探测过的片源走完整探测（章节在同一次 ffprobe 里顺带取），
 // 已探测过的只补片段分析。
 func (p *Prober) WarmIngestedItems(itemIDs []string) int {
-	if p == nil || !p.enabled || p.paused.Load() || len(itemIDs) == 0 {
+	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || len(itemIDs) == 0 {
 		return 0
 	}
 	srcs, err := p.db.PrimarySourcesForItems(itemIDs)
@@ -1278,7 +1417,9 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 	go func() {
 		all := chans
 		for len(rest) > 0 {
-			time.Sleep(10 * time.Second)
+			if !p.sleep(10 * time.Second) {
+				return
+			}
 			if !p.enabled {
 				break
 			}
@@ -1327,6 +1468,9 @@ func (p *Prober) queueIngestedSources(srcs []*store.MediaSource) (int, []<-chan 
 // 新单集启动指纹分析。按季合并，避免一次入库触发多次整季扫描。
 func (p *Prober) fingerprintIngested(itemIDs []string, chans []<-chan struct{}) {
 	WaitAll(chans, 3*time.Minute)
+	if p.stopped() {
+		return
+	}
 
 	type seasonKey struct {
 		series string
@@ -1529,7 +1673,11 @@ func (p *Prober) hasDeferredLow() bool {
 }
 
 func (p *Prober) worker() {
+	defer p.wg.Done()
 	for {
+		if p.stopped() {
+			return
+		}
 		p.restoreDeferredLow()
 		// 起播探测 > 新入库/当前剧集 > 夜间/回填。
 		select {
@@ -1583,6 +1731,8 @@ func (p *Prober) worker() {
 			p.runJob(job)
 		case <-p.lowWake:
 		case <-retry:
+		case <-p.baseCtx().Done():
+			return
 		}
 		if retryTimer != nil {
 			retryTimer.Stop()
@@ -1591,6 +1741,13 @@ func (p *Prober) worker() {
 }
 
 func (p *Prober) runJob(job probeJob) {
+	if p.stopped() {
+		if job.segmentsOnly {
+			p.segQueued.Add(-1)
+		}
+		p.finishJob(job.key)
+		return
+	}
 	if job.low {
 		// 后台共享门：独占任务在排队/执行时，把任务暂存回低优先级待办，
 		// 不占住 worker，起播 Critical/高优先级任务仍能立刻被处理。
@@ -1645,7 +1802,7 @@ func needsRuntimeRetry(src *store.MediaSource) bool {
 }
 
 func (p *Prober) probeOne(id string, critical bool) {
-	if p.paused.Load() {
+	if p.paused.Load() || p.stopped() {
 		return
 	}
 	src, err := p.db.GetMediaSource(id)
@@ -1659,6 +1816,10 @@ func (p *Prober) probeOne(id string, critical bool) {
 
 	res, err := p.run(src.URL, critical)
 	if err != nil {
+		// 停机中断不算探测失败：保持原状态，下次启动后重试探。
+		if p.stopped() {
+			return
+		}
 		_ = p.db.SetProbeResult(id, "failed", 0)
 		p.noteProbeFailure(classifyProbeFailure(err), src.ItemID, err.Error())
 		return
@@ -1666,6 +1827,9 @@ func (p *Prober) probeOne(id string, critical bool) {
 
 	streams := convert(res)
 	if len(streams) == 0 {
+		if p.stopped() {
+			return
+		}
 		_ = p.db.SetProbeResult(id, "failed", 0)
 		p.noteProbeFailure(failNoStreams, src.ItemID, "ffprobe returned no streams")
 		return
@@ -1673,6 +1837,9 @@ func (p *Prober) probeOne(id string, critical bool) {
 	ticks := secondsToTicks(parseFloat(res.Format.Duration))
 	// 轨道、探测状态和条目时长一次事务写入，减少并发探测时的写锁竞争。
 	if err := p.db.SaveProbeSuccess(id, src.ItemID, streams, ticks); err != nil {
+		if p.stopped() {
+			return
+		}
 		_ = p.db.SetProbeResult(id, "failed", 0)
 		p.noteProbeFailure(classifyProbeFailure(err), src.ItemID, err.Error())
 		return
@@ -1689,7 +1856,7 @@ func (p *Prober) probeOne(id string, critical bool) {
 
 // segmentOne 只对已有轨道信息的片源补章节，不重复探测轨道。
 func (p *Prober) segmentOne(sourceID string) {
-	if !p.segmentsOn.Load() {
+	if !p.segmentsOn.Load() || p.stopped() {
 		return
 	}
 	src, err := p.db.GetMediaSource(sourceID)
@@ -1709,6 +1876,9 @@ func (p *Prober) segmentOne(sourceID string) {
 
 	res, err := p.runChapters(src.URL)
 	if err != nil {
+		if p.stopped() {
+			return
+		}
 		_ = p.db.SetSegmentAnalysisFailure(item.ID, "chapter", firstLine(err.Error()))
 		p.log.Warn("segment chapter probe failed", "item", item.ID, "err", err)
 		return
@@ -1721,7 +1891,7 @@ func (p *Prober) segmentOne(sourceID string) {
 func (p *Prober) runChapters(rawURL string) (*ffprobeResult, error) {
 	release := p.acquireUpstream(false)
 	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	ctx, cancel := context.WithTimeout(p.baseCtx(), p.timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.bin,
 		"-v", "error",
@@ -1932,7 +2102,7 @@ type ffStream struct {
 func (p *Prober) run(rawURL string, critical bool) (*ffprobeResult, error) {
 	release := p.acquireUpstream(critical)
 	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	ctx, cancel := context.WithTimeout(p.baseCtx(), p.timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, p.bin,

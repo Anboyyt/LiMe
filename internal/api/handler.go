@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -353,6 +354,14 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		return nil, nil, err
 	}
 	return h.routes(appFS), h, nil
+}
+
+// Shutdown 停止 API 层的后台任务，确保在数据库关闭之前退出。
+func (h *Handler) Shutdown(ctx context.Context) error {
+	if h == nil || h.prober == nil {
+		return nil
+	}
+	return h.prober.Shutdown(ctx)
 }
 
 // QueueIngestProbe 实时监控发现新条目后立即排队探测/片段分析，

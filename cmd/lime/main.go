@@ -482,6 +482,11 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+	// 先停探测 worker/后台调度并等在跑任务退出，再让 defer db.Close() 关库，
+	// 否则探测会继续查库刷出 database is closed 告警。
+	if err := apiHandler.Shutdown(shutdownCtx); err != nil {
+		logger.Warn("probe shutdown timed out", "err", err)
+	}
 }
 
 // dailyCatchUpWindow：进程在定时点之后启动时，只要还在这个窗口内就补跑一次；
