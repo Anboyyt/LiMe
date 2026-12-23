@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -147,6 +148,130 @@ func TestSourcesForProbeWarmupWatching(t *testing.T) {
 	}
 	if len(srcs) != 0 {
 		t.Fatalf("favorites scope = %d items, want 0", len(srcs))
+	}
+}
+
+// 收藏+在追+最近入库：在追/收藏照旧，另外最近 N 天入库的也入选，过期的老片不选。
+func TestSourcesForProbeWarmupWatchingRecent(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db) // s1 + e1/e2 + m1
+
+	now := time.Now()
+	if err := db.UpsertItem(&Item{
+		ID: "m-old", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
+		Name: "老电影", SortName: "老电影", CreatedAt: now.Add(-90 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []*MediaSource{
+		{ID: "src-ep1", ItemID: "e1", URL: "http://example/e1", ProbeStatus: "none"},
+		{ID: "src-ep2", ItemID: "e2", URL: "http://example/e2", ProbeStatus: "none"},
+		{ID: "src-movie", ItemID: "m1", URL: "http://example/m1", ProbeStatus: "none"},
+		{ID: "src-old", ItemID: "m-old", URL: "http://example/old", ProbeStatus: "none"},
+	} {
+		if err := db.UpsertMediaSource(src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 只有 src-old 是 90 天前入库的，其余都是刚入库
+	if _, err := db.Exec(`UPDATE media_sources SET ingested_at = ? WHERE id = 'src-old'`,
+		now.Add(-90*24*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// e1 有观看进度 -> s1 算在追
+	if err := db.UpsertPlaystate("u1", "e1", 1200, false); err != nil {
+		t.Fatal(err)
+	}
+
+	since := now.Add(-7 * 24 * time.Hour).Unix()
+	srcs, err := db.SourcesForProbeWarmup(since, 10, "watching_recent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, s := range srcs {
+		got[s.ID] = true
+	}
+	if !got["src-ep1"] || !got["src-ep2"] || !got["src-movie"] {
+		t.Fatalf("watching_recent missing sources: %v", got)
+	}
+	if got["src-old"] {
+		t.Fatalf("watching_recent should skip old non-watching source: %v", got)
+	}
+
+	// 旧范围的语义不变：不包含未收藏、未在追的刚入库电影
+	srcs, err = db.SourcesForProbeWarmup(0, 10, "watching")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range srcs {
+		if s.ID == "src-movie" {
+			t.Fatalf("watching scope must not include recently ingested movie")
+		}
+	}
+}
+
+// 入库探测兜底：只返回最近入库且待探测的片源。
+func TestSourcesRecentIngest(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db) // s1 + e1/e2 + m1
+
+	now := time.Now()
+	for _, src := range []*MediaSource{
+		{ID: "src-new", ItemID: "m1", URL: "http://example/new", ProbeStatus: "none"},
+		{ID: "src-old", ItemID: "e1", URL: "http://example/old", ProbeStatus: "none"},
+		{ID: "src-done", ItemID: "e2", URL: "http://example/done", ProbeStatus: "done"},
+	} {
+		if err := db.UpsertMediaSource(src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE media_sources SET ingested_at = ? WHERE id = 'src-old'`,
+		now.Add(-30*24*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	srcs, err := db.SourcesRecentIngest(now.Add(-24*time.Hour).Unix(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(srcs) != 1 || srcs[0].ID != "src-new" {
+		t.Fatalf("recent ingest sources = %v", srcs)
+	}
+}
+
+// 入库探测兜底查询必须命中 ingested_at 部分索引，否则大库会扫 29 万待探测行。
+func TestRecentIngestQueryUsesPartialIndex(t *testing.T) {
+	db := newTestDB(t)
+	var warm int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM media_sources`).Scan(&warm); err != nil {
+		t.Fatalf("warm connection: %v", err)
+	}
+	rows, err := db.Query(`EXPLAIN QUERY PLAN
+SELECT ms.id, ms.item_id, ms.url, ms.duration_ticks, ms.probe_status, ms.updated_at
+FROM media_sources ms INDEXED BY idx_media_sources_ingested_pending
+WHERE ms.probe_status = 'none' AND ms.ingested_at > 0 AND ms.ingested_at >= ? AND ms.url <> ''
+ORDER BY ms.ingested_at DESC
+LIMIT ?`, time.Now().Add(-7*24*time.Hour).Unix(), 200)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("plan rows: %v", err)
+	}
+	joined := strings.Join(plan, " | ")
+	if !strings.Contains(joined, "idx_media_sources_ingested_pending") {
+		t.Fatalf("recent ingest query should use partial index, got: %s", joined)
 	}
 }
 

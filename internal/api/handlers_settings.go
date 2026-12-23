@@ -129,7 +129,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		backupDir, _ := h.db.GetSetting("backup_dir")
 		backupDir = strings.TrimSpace(backupDir)
-		pendingTotal, pendingFav, pendingWatching := h.probeCountsSnapshot()
+		pendingTotal, pendingFav, pendingWatching, pendingWatchingRecent := h.probeCountsSnapshot()
 		segmentPending := h.segmentPendingCached()
 		targetCounts, _ := h.db.SegmentTargetCounts()
 		tg := h.tgConfig()
@@ -228,6 +228,7 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 			"ProbePendingTotal":          pendingTotal,
 			"ProbePendingFavorites":      pendingFav,
 			"ProbePendingWatching":       pendingWatching,
+			"ProbePendingWatchingRecent": pendingWatchingRecent,
 			"DirectURLConcurrency":       h.directURLConcurrencyValue(),
 			"BackgroundConcurrency":      h.backgroundConcurrencyValue(),
 			"PlaybackReserve":            h.playbackReserveValue(),
@@ -514,9 +515,9 @@ func (h *Handler) webSettings(w http.ResponseWriter, r *http.Request) {
 		if p.ProbeScope != nil {
 			scope := strings.ToLower(strings.TrimSpace(*p.ProbeScope))
 			switch scope {
-			case "favorites", "watching", "recent", "all":
+			case "favorites", "watching", "watching_recent", "recent", "all":
 			default:
-				writeError(w, http.StatusBadRequest, "夜间探测范围只能是 favorites/watching/recent/all")
+				writeError(w, http.StatusBadRequest, "夜间探测范围只能是 favorites/watching/watching_recent/recent/all")
 				return
 			}
 			if err := h.db.SetSetting("probe_scope", scope); err != nil {

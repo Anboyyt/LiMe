@@ -189,7 +189,7 @@ type Handler struct {
 
 	// 待探测片源计数在后台刷新，避免设置页每次请求都扫 29 万行。
 	probeCountsMu sync.RWMutex
-	probeCounts   [3]int // [0]=全部 [1]=收藏 [2]=收藏+在追
+	probeCounts   [4]int // [0]=全部 [1]=收藏 [2]=收藏+在追 [3]=收藏+在追+最近入库
 
 	backupMu     sync.Mutex
 	backupQueued atomic.Bool
@@ -204,9 +204,11 @@ type personDownload struct {
 
 // refreshProbeCountsOnce 刷新一次待探测数量（modernc 扫描较慢，不能放在请求里）。
 func (h *Handler) refreshProbeCountsOnce() {
-	total, fav, watching := h.db.ProbePendingCounts()
+	days := h.probeRecentDaysValue()
+	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
+	total, fav, watching, recent := h.db.ProbePendingCounts(since)
 	h.probeCountsMu.Lock()
-	h.probeCounts = [3]int{total, fav, watching}
+	h.probeCounts = [4]int{total, fav, watching, recent}
 	h.probeCountsMu.Unlock()
 }
 
@@ -239,11 +241,11 @@ func (h *Handler) runOpsSnapshot() {
 	}
 }
 
-func (h *Handler) probeCountsSnapshot() (total, favorites, watching int) {
+func (h *Handler) probeCountsSnapshot() (total, favorites, watching, watchingRecent int) {
 	h.probeCountsMu.RLock()
 	c := h.probeCounts
 	h.probeCountsMu.RUnlock()
-	return c[0], c[1], c[2]
+	return c[0], c[1], c[2], c[3]
 }
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Scanner, scraper *scrape.Scraper, realtime realtimeMonitor) (http.Handler, *Handler, error) {

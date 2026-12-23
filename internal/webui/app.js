@@ -3259,7 +3259,7 @@
       <div class="panel" data-sys="playback"><h3>片源探测</h3>
         <div class="kv">
           <div><b>夜间状态</b><span>${settings.ProbeWarmup ? '已启用' : '已关闭'}${settings.ProbeFull ? ' · 全量已登记' : ''}</span></div>
-          <div><b>待探测</b><span>收藏 ${settings.ProbePendingFavorites || 0} / 收藏+在追 ${settings.ProbePendingWatching || 0} / 全部 ${settings.ProbePendingTotal || 0}</span></div>
+          <div><b>待探测</b><span>收藏 ${settings.ProbePendingFavorites || 0} / 收藏+在追 ${settings.ProbePendingWatching || 0} / 收藏+在追+入库 ${settings.ProbePendingWatchingRecent || 0} / 全部 ${settings.ProbePendingTotal || 0}</span></div>
         </div>
         <div class="sys-form">
           <label class="field check">
@@ -3269,6 +3269,7 @@
           <label class="field">
             <span>范围</span>
             <select id="probeScope">
+              <option value="watching_recent" ${settings.ProbeScope === 'watching_recent' ? 'selected' : ''}>收藏 + 在追 + 最近入库</option>
               <option value="watching" ${settings.ProbeScope === 'watching' ? 'selected' : ''}>收藏 + 在追</option>
               <option value="favorites" ${settings.ProbeScope === 'favorites' ? 'selected' : ''}>只探测收藏</option>
               <option value="recent" ${settings.ProbeScope === 'recent' ? 'selected' : ''}>最近 30 天 + 观看进度</option>
@@ -3297,7 +3298,7 @@
         <div class="sys-actions">
           <button class="primary" data-action="save-settings" data-save-group="probe">保存探测设置</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">即时探测只处理播放、详情页和小批量入库；夜间探测在时间窗内批量补历史片源，09:00 停止并保留进度。概览「后台任务」可点「立即全量」马上开始，或点「夜间全量」只在时间窗内执行。</p>
+        <p class="muted" style="margin:8px 0 0">即时探测处理播放、详情页、小批量入库，最近 7 天入库的片源也会定时补探测（不依赖监控和夜间时间窗）；夜间探测在时间窗内批量补历史片源，09:00 停止并保留进度。概览「后台任务」可点「立即全量」马上开始，或点「夜间全量」只在时间窗内执行。</p>
       </div>
       <div class="panel" data-sys="playback"><h3>片头片尾</h3>
         <div class="kv">

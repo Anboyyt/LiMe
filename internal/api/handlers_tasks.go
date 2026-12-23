@@ -282,7 +282,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	// ---- 片源探测 ----
 	if h.prober != nil && h.prober.Enabled() {
 		qs := h.prober.QueueStats()
-		backlog, _, _ := h.probeCountsSnapshot()
+		backlog, _, _, _ := h.probeCountsSnapshot()
 		parts := make([]string, 0, 3)
 		if qs.Inflight > 0 {
 			parts = append(parts, fmt.Sprintf("处理中 %d", qs.Inflight))

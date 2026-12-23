@@ -667,7 +667,8 @@ const DefaultNightlyWindow = "03:00-09:00"
 // WarmupConfig 控制后台夜间探测的时机和范围。
 type WarmupConfig struct {
 	Enabled bool
-	// Scope: favorites（收藏）/ watching（收藏+在追）/ recent（最近 N 天+进度）/ all（全库）
+	// Scope: favorites（收藏）/ watching（收藏+在追）/ watching_recent（收藏+在追+最近入库）/
+	// recent（最近 N 天+进度）/ all（全库）
 	Scope string
 	// StartMin/EndMin 是每天允许运行的时间窗（本地时区，-1 表示不限）。
 	StartMin int
@@ -756,6 +757,50 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	go p.runFingerprintBackfill()
 	go p.runSegmentTargets()
 	go p.runRuntimeBackfill()
+	go p.runIngestSweep()
+}
+
+// runIngestSweep 是「刚入库就探测」的兜底：实时监控和入库回调已经会即时排队，
+// 但启动扫描 / 每日增量 / 手动刷新发现的条目没有走回调。这里不依赖夜间时间窗，
+// 定时把最近入库且仍待探测的片源放进低优先级队列。
+func (p *Prober) runIngestSweep() {
+	time.Sleep(time.Minute)
+	for {
+		if !p.enabled || p.paused.Load() {
+			time.Sleep(time.Minute)
+			continue
+		}
+		since := time.Now().Add(-7 * 24 * time.Hour).Unix()
+		srcs, err := p.db.SourcesRecentIngest(since, 200)
+		if err != nil {
+			p.log.Warn("ingest probe sweep query failed", "err", err)
+			time.Sleep(5 * time.Minute)
+			continue
+		}
+		queued, busy := 0, 0
+		for _, s := range srcs {
+			p.mu.Lock()
+			_, inflight := p.inflight[s.ID]
+			p.mu.Unlock()
+			if inflight {
+				busy++
+				continue
+			}
+			if p.EnqueueLow(s) != nil {
+				queued++
+			}
+		}
+		if queued == 0 {
+			if busy > 0 {
+				time.Sleep(30 * time.Second)
+			} else {
+				time.Sleep(5 * time.Minute)
+			}
+			continue
+		}
+		p.log.Info("ingest probe sweep queued", "sources", len(srcs), "queued", queued)
+		time.Sleep(10 * time.Second)
+	}
 }
 
 // runFingerprintBackfill 在夜间探测时间窗内慢速补齐「整季都没有片头片尾」的收藏/在追剧。
@@ -1318,7 +1363,7 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 	mode := strings.ToLower(scope)
 	switch mode {
 	case "all":
-	case "recent":
+	case "recent", "watching_recent":
 		days := p.recentDaysValue()
 		since = time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
 	case "watching":

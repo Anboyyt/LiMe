@@ -142,7 +142,8 @@ type Config struct {
 	// 夜间补探测（让第一次起播不用现等 ffprobe）。
 	ProbeWarmup      bool
 	ProbeWarmupLimit int
-	// 夜间探测范围：favorites（收藏）/ watching（收藏+在追）/ recent（最近 N 天+进度）/ all（全库）
+	// 夜间探测范围：favorites（收藏）/ watching（收藏+在追）/ watching_recent（收藏+在追+最近 N 天入库）/
+	// recent（最近 N 天+进度）/ all（全库）
 	ProbeScope string
 	// 夜间探测时间窗 "HH:MM-HH:MM"；空或格式错误回退默认窗口，all 表示全天
 	ProbeWindow string

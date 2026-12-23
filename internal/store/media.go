@@ -648,7 +648,7 @@ WHERE i.library_id = ?`, libraryID)
 //   - favoriteOnly=false 且 since<=0：全库未探测片源（用于整库提取）
 //
 // 只挑 probe_status='none' 的，探测过的不会重复。
-// mode: favorites（收藏）/ watching（收藏 + 在追）/ recent（最近新增）/ all（全库）。
+// mode: favorites（收藏）/ watching（收藏+在追）/ watching_recent（收藏+在追+最近入库，since 有效）/ recent（最近新增）/ all（全库）。
 // MediaStreamLanguages 聚合库内出现过的音轨/字幕语言，供 /Items/Filters2。
 // libraryIDs 为空表示全部库。
 func (d *DB) MediaStreamLanguages(libraryIDs []string) (audio, subtitle []string, err error) {
@@ -752,8 +752,8 @@ func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*Medi
                  WHERE p.item_id = i.id AND p.position_ticks > 0))`
 			args = append(args, since)
 		}
-	default: // favorites / watching
-		union, unionArgs := d.probeScopeUnion(mode)
+	default: // favorites / watching / watching_recent
+		union, unionArgs := d.probeScopeUnion(mode, since)
 		if union == "" {
 			return []*MediaSource{}, nil
 		}
@@ -807,19 +807,23 @@ func (d *DB) ProbePendingTotal() int {
 	return total
 }
 
-// ProbePendingCounts 返回待探测片源总数，以及收藏、收藏+在追范围的数量。
-func (d *DB) ProbePendingCounts() (total, favorites, watching int) {
+// ProbePendingCounts 返回待探测片源总数，以及收藏、收藏+在追、收藏+在追+最近入库范围的数量。
+// since 是「最近入库」的起始时间；<=0 时该范围退化为收藏+在追。
+func (d *DB) ProbePendingCounts(since int64) (total, favorites, watching, watchingRecent int) {
 	_ = d.QueryRow(
 		`SELECT COUNT(*) FROM media_sources WHERE probe_status = 'none' AND url <> ''`,
 	).Scan(&total)
 
-	if u, args := d.probeScopeUnion("favorites"); u != "" {
+	if u, args := d.probeScopeUnion("favorites", 0); u != "" {
 		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&favorites)
 	}
-	if u, args := d.probeScopeUnion("watching"); u != "" {
+	if u, args := d.probeScopeUnion("watching", 0); u != "" {
 		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watching)
 	}
-	return total, favorites, watching
+	if u, args := d.probeScopeUnion("watching_recent", since); u != "" {
+		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watchingRecent)
+	}
+	return total, favorites, watching, watchingRecent
 }
 
 // favoriteIDs 返回收藏的条目 ID 和收藏的剧集 ID（收藏数据量很小）。
@@ -876,8 +880,10 @@ WHERE e.type = 'Episode' AND e.series_id <> ''
 }
 
 // probeScopeUnion 生成「预热范围」的片源 ID UNION 子查询。
-// 所有分支都从很小的收藏/在追集合出发走索引，避免扫描 29 万片源。
-func (d *DB) probeScopeUnion(mode string) (string, []any) {
+// 所有分支都从很小的收藏/在追/最近入库集合出发走索引，避免扫描 29 万片源。
+// mode: favorites / watching / watching_recent；since 用于 watching_recent 的
+// 最近入库时间下限。
+func (d *DB) probeScopeUnion(mode string, since int64) (string, []any) {
 	items, series, err := d.favoriteIDs()
 	var parts []string
 	var args []any
@@ -901,7 +907,7 @@ WHERE `+probeRetryableSQL+`
 		}
 	}
 
-	if strings.EqualFold(mode, "watching") {
+	if strings.EqualFold(mode, "watching") || strings.EqualFold(mode, "watching_recent") {
 		active, aerr := d.activeSeriesIDs(time.Now().Add(-14 * 24 * time.Hour).Unix())
 		if aerr == nil && len(active) > 0 {
 			parts = append(parts, `SELECT ms.id FROM media_sources ms
@@ -914,7 +920,47 @@ WHERE `+probeRetryableSQL+`
 		}
 	}
 
+	// 最近入库分支只取 probe_status='none'，命中部分索引 idx_media_sources_ingested_pending；
+	// 刚失败的不急着重试（24 小时后走别的分支重试）。
+	if strings.EqualFold(mode, "watching_recent") && since > 0 {
+		parts = append(parts, `SELECT ms.id FROM media_sources ms INDEXED BY idx_media_sources_ingested_pending
+WHERE ms.probe_status = 'none' AND ms.ingested_at > 0 AND ms.ingested_at >= ? AND ms.url <> ''`)
+		args = append(args, since)
+	}
+
 	return strings.Join(parts, " UNION "), args
+}
+
+// SourcesRecentIngest 取最近入库且还没探测过的片源，供入库探测兜底扫描。
+// 只取 probe_status='none'，走部分索引 idx_media_sources_ingested_pending。
+func (d *DB) SourcesRecentIngest(since int64, limit int) ([]*MediaSource, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := d.Query(`
+SELECT ms.id, ms.item_id, ms.url, ms.duration_ticks, ms.probe_status, ms.updated_at
+FROM media_sources ms INDEXED BY idx_media_sources_ingested_pending
+WHERE ms.probe_status = 'none' AND ms.ingested_at > 0 AND ms.ingested_at >= ? AND ms.url <> ''
+ORDER BY ms.ingested_at DESC
+LIMIT ?`, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*MediaSource, 0, 32)
+	for rows.Next() {
+		var (
+			s   MediaSource
+			upd int64
+		)
+		if err := rows.Scan(&s.ID, &s.ItemID, &s.URL, &s.DurationTicks, &s.ProbeStatus, &upd); err != nil {
+			return nil, err
+		}
+		s.UpdatedAt = time.Unix(upd, 0)
+		out = append(out, &s)
+	}
+	return out, rows.Err()
 }
 
 // MediaSourcesForItemTree 返回条目本身及其子树（季/单集）的片源。
