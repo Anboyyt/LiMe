@@ -1056,6 +1056,8 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	}
 
 	from := "items"
+	sortCoverLibID := ""
+	epOrderCover := false
 	if useCreatedTypeIndex(q, rank) {
 		from = "items INDEXED BY idx_items_created_type"
 	} else if useLibrarySortCover(q, rank) {
@@ -1070,7 +1072,12 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			// 每行回表读大字段；强制用覆盖两个排序键的索引，配合下面的
 			// 先取 id 再回表，冷缓存不再扫全库大字段。
 			from = "items INDEXED BY idx_items_lib_type_sort_cover"
+			sortCoverLibID = libID
 		}
+	} else if d.useEpisodeOrderCover(q, rank) {
+		// 默认单集排序同样按索引顺序先取一页 id，避免整行回表排序。
+		from = "items INDEXED BY idx_items_lib_type_ep_order"
+		epOrderCover = true
 	}
 	baseSQL := `SELECT ` + itemColumns + ` FROM ` + from
 	if len(where) > 0 {
@@ -1115,18 +1122,35 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-	} else if q.Limit > 0 && deferOrderFetch(order) {
+	} else if q.Limit > 0 && (deferOrderFetch(order) || epOrderCover) {
 		// 排序键需要逐行计算 CASE/相关子查询时，SQLite 无法走索引顺序，
 		// 会先把整库候选的完整 itemColumns（overview/people 等大字段）读进
 		// 临时 B 树再排序。这里先只按排序表达式取一页 id，再按 id 回表取
 		// 完整条目，冷缓存下避免成千上万次随机大字段读取。
-		queryArgs := append([]any{}, args...)
+		idFrom := from
+		idOrder := order
+		var joinArgs []any
+		if sortCoverLibID != "" && strings.Contains(order, lastContentAddedOrder) {
+			// 剧集「最近添加」原来每个候选剧集都做一次相关子查询 MAX(单集入库时间)，
+			// 大库冷盘是几百上千次随机索引查找（首页 8 个库并发时 2–7 秒）。
+			// 改成按库聚合一次单集时间再 LEFT JOIN；子查询命中
+			// idx_items_lib_type_series_created 覆盖索引，顺序扫不随机回表。
+			idFrom = from + ` LEFT JOIN (
+				SELECT series_id AS sid, MAX(created_at) AS last_at
+				FROM items WHERE library_id = ? AND type = 'Episode'
+				GROUP BY series_id
+			) lc ON lc.sid = items.id AND items.type = 'Series'`
+			idOrder = strings.ReplaceAll(order, lastContentAddedOrder, lastContentAddedAggExpr)
+			joinArgs = append(joinArgs, sortCoverLibID)
+		}
+		queryArgs := append([]any{}, joinArgs...)
+		queryArgs = append(queryArgs, args...)
 		queryArgs = append(queryArgs, orderArgs...)
-		idSQL := "SELECT id FROM " + from
+		idSQL := "SELECT id FROM " + idFrom
 		if len(where) > 0 {
 			idSQL += " WHERE " + strings.Join(where, " AND ")
 		}
-		idSQL += " ORDER BY " + order + fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
+		idSQL += " ORDER BY " + idOrder + fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
 		idRows, err := d.Query(idSQL, queryArgs...)
 		if err != nil {
 			return nil, 0, err
@@ -1284,6 +1308,35 @@ func useLibrarySortCover(q ItemQuery, rank *searchRank) bool {
 		return false
 	}
 	return true
+}
+
+// useEpisodeOrderCover 判断「无 SortBy、含 Episode 的库级列表」的默认排序：
+// parent_index_number, index_number, sort_key。原先按 (library_id, type, created_at)
+// 取候选再整行回表做临时排序，大库冷盘 8–28 秒；改走覆盖排序键的
+// idx_items_lib_type_ep_order 索引，先只取一页 id 再回表。
+func (d *DB) useEpisodeOrderCover(q ItemQuery, rank *searchRank) bool {
+	if rank != nil || len(q.SortBy) != 0 || q.NoResults || q.SeriesID != "" || q.SeasonID != "" {
+		return false
+	}
+	hasEpisode := false
+	for _, t := range q.Types {
+		if t == TypeEpisode {
+			hasEpisode = true
+			break
+		}
+	}
+	if !hasEpisode {
+		return false
+	}
+	if q.LibraryID != "" {
+		return true
+	}
+	if q.ParentID != "" {
+		if _, err := d.GetLibrary(q.ParentID); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // buildItemWhere 返回 WHERE 条件、参数和搜索命中来源排序。
@@ -1661,6 +1714,12 @@ const lastContentAddedOrder = `CASE WHEN items.type = 'Series'
      WHERE e.library_id = items.library_id
        AND e.type = 'Episode' AND e.series_id = items.id),
     items.created_at)
+  ELSE items.created_at END`
+
+// lastContentAddedAggExpr 与 lastContentAddedOrder 语义相同，但改读
+// QueryItems 里 LEFT JOIN 聚合出来的 lc.last_at，避免每行一次相关子查询。
+const lastContentAddedAggExpr = `CASE WHEN items.type = 'Series'
+  THEN COALESCE(lc.last_at, items.created_at)
   ELSE items.created_at END`
 
 // latestEpisodeOrder 剧集库按「最新一集」排序：优先看该剧最新一集的播出日期，
