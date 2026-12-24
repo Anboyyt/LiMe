@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.33** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.34** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.33**。
+当前版本 **v1.23.34**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.34 | 剧集列表剩余耗时优化：每页 200 部剧的 `ItemChildren`（季/集数）和 `WatchProgress`（播放进度）原查询靠 `items` 表逐集回表判断 type 并 LEFT JOIN playstates，热查询仍要 ~330ms（并发浏览多库时叠加放大）；迁移 0072 新增 `(series_id, type)` 部分覆盖索引 `idx_items_series_type`，季/集统计与总集数只扫索引，已看集数直接聚合 `playstates` 冗余的 `series_id`/`item_type` 列 |
 | v1.23.33 | 修复 v1.23.32 上线复测发现的问题：`NextUp` 的 `watched` 虽已改用用户 playstates 索引，但仍按条目 id 回表 `items` 2600+ 次，冷缓存实测 3.6 秒；`playstates` 新增冗余列 `series_id` / `library_id` / `item_type`（迁移 0071 回填，`EnsurePlaystatesItemMeta` 触发器在新增播放记录或条目元数据变化时同步），`NextUp` 直接读这些列不再 join `items` |
 | v1.23.32 | 列表与「接下来看」慢查询修复：线上 Pavue（Apple TV）并发首次浏览出现 142 条 2–38 秒慢请求，根因是 `NextUp` 的 watched 扫全库单集（24 万集）再查 playstates、`SortBy=DatePlayed` 对库内全部候选逐行相关子查询、随机排序读 1200 条整行、全局 Movie/Series 名称排序整行临时排序，把读池/CPU 占满拖慢所有列表。`NextUp` watched 改走用户自己的播放记录索引（实测 430ms→26ms）；DatePlayed 倒序先取用户播放记录再按名称补未播放条目（78ms→13ms，不再扫 9.5 万集）；库级随机排序改从覆盖索引取随机窗口 id 只回表 `limit` 条；迁移 0070 新增全局 Movie/Series 名称排序小索引，混排按类型各取前 `start+limit` 条合并；`DELETE /Videos/ActiveEncodings` 返回 204（之前 405） |
 | v1.23.31 | 详情页与文件名解析继续优化：平台识别 40 条正则前加字面量预筛（`platformMatcher.hint`，不再对每个文件名逐条跑正则），平台名 token 匹配改预计算 map 查表，`strm.Parse` 整体再快约 3 倍（1000 集详情首次请求 179ms → 83ms，扫描/入库解析同步受益）；大列表轨道改为按列表顺序取前 100 个片源（不再遍历 map 随机挑选），超长剧前几集详情页能稳定拿到 MediaStreams |
