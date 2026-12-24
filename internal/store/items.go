@@ -2180,8 +2180,8 @@ GROUP BY season_id`, args...)
 		for _, id := range seriesIDs {
 			args = append(args, id)
 		}
-		rows, err := d.Query(`SELECT series_id, type, COUNT(*) FROM items
-WHERE series_id IN (`+placeholders(len(seriesIDs))+`) AND type IN ('Episode', 'Season')
+		rows, err := d.Query(`SELECT series_id, type, COUNT(*) FROM items INDEXED BY idx_items_series_type
+WHERE series_id <> '' AND series_id IN (`+placeholders(len(seriesIDs))+`) AND type IN ('Episode', 'Season')
 GROUP BY series_id, type`, args...)
 		if err != nil {
 			return nil, nil, nil, err

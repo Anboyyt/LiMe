@@ -450,6 +450,90 @@ func (d *DB) WatchProgress(userID, column string, ids []string) (map[string]Watc
 		return out, nil
 	}
 
+	// 剧集：总集数来自 (series_id, type) 覆盖索引，已看集数直接按用户的
+	// playstates 冗余列聚合（playstates 已带 series_id/item_type），
+	// 不再用 items LEFT JOIN playstates 逐集回表（200 部剧热查询也要 150ms+）。
+	if column == "series_id" {
+		// 400 一条时每块只按 400 个 series_id 走索引，7159 部剧要 3.2s；
+		// 4000 一条降到 0.6s。modernc 的变量上限是 32766，4000 很安全。
+		const chunk = 4000
+		totals := make(map[string]int, len(ids))
+		for start := 0; start < len(ids); start += chunk {
+			end := start + chunk
+			if end > len(ids) {
+				end = len(ids)
+			}
+			part := ids[start:end]
+			args := make([]any, 0, len(part))
+			for _, id := range part {
+				args = append(args, id)
+			}
+			rows, err := d.Query(`SELECT series_id, COUNT(*) FROM items INDEXED BY idx_items_series_type
+WHERE series_id <> '' AND type = 'Episode' AND series_id IN (`+placeholders(len(part))+`)
+GROUP BY series_id, type`, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var id string
+				var n int
+				if err := rows.Scan(&id, &n); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				totals[id] = n
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		watched := make(map[string]int, len(totals))
+		for start := 0; start < len(ids); start += chunk {
+			end := start + chunk
+			if end > len(ids) {
+				end = len(ids)
+			}
+			part := ids[start:end]
+			args := make([]any, 0, len(part)+1)
+			args = append(args, userID)
+			for _, id := range part {
+				args = append(args, id)
+			}
+			rows, err := d.Query(`SELECT series_id, COUNT(*) FROM playstates INDEXED BY idx_playstates_user_played
+WHERE user_id = ? AND played = 1 AND item_type = 'Episode' AND series_id IN (`+placeholders(len(part))+`)
+GROUP BY series_id`, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var id string
+				var n int
+				if err := rows.Scan(&id, &n); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				watched[id] = n
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		for id, total := range totals {
+			w := watched[id]
+			if w > total {
+				w = total
+			}
+			out[id] = WatchProgress{Total: total, Unplayed: total - w}
+		}
+		return out, nil
+	}
+
+	// 季维度：仍按 season_id 聚合（季列表页用，数据量小）。
 	// 400 一条时每块只按 400 个 series_id 走索引，7159 部剧要 3.2s；
 	// 4000 一条降到 0.6s。modernc 的变量上限是 32766，4000 很安全。
 	const chunk = 4000

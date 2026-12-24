@@ -296,3 +296,33 @@ func TestPlaystatesSyncItemMetaTriggers(t *testing.T) {
 		t.Fatalf("after item update meta = (%q,%q,%q), want (s2,lib,Episode)", sid, lib, typ)
 	}
 }
+
+// 剧集列表的集数/季数与观看进度改用覆盖索引，不再逐集回表。
+func TestSeriesEnrichmentQueriesUseCoverIndex(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	plan := queryPlanText(t, db,
+		`SELECT series_id, COUNT(*) FROM items INDEXED BY idx_items_series_type
+WHERE series_id <> '' AND type = 'Episode' AND series_id IN (?)
+GROUP BY series_id, type`, "s1")
+	if !strings.Contains(plan, "idx_items_series_type") {
+		t.Fatalf("episode count plan did not use idx_items_series_type:\n%s", plan)
+	}
+	if strings.Contains(plan, "TEMP B-TREE") {
+		t.Fatalf("episode count plan still uses temp b-tree:\n%s", plan)
+	}
+	plan = queryPlanText(t, db,
+		`SELECT series_id, type, COUNT(*) FROM items INDEXED BY idx_items_series_type
+WHERE series_id <> '' AND series_id IN (?) AND type IN ('Episode', 'Season')
+GROUP BY series_id, type`, "s1")
+	if !strings.Contains(plan, "idx_items_series_type") {
+		t.Fatalf("children count plan did not use idx_items_series_type:\n%s", plan)
+	}
+	plan = queryPlanText(t, db,
+		`SELECT series_id, COUNT(*) FROM playstates INDEXED BY idx_playstates_user_played
+WHERE user_id = ? AND played = 1 AND item_type = 'Episode' AND series_id IN (?)
+GROUP BY series_id`, "u1", "s1")
+	if !strings.Contains(plan, "idx_playstates_user_played") {
+		t.Fatalf("played count plan did not use idx_playstates_user_played:\n%s", plan)
+	}
+}
