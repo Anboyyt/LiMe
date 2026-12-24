@@ -1099,12 +1099,24 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		// DatePlayed 的默认相关子查询会对库内所有候选逐行查 playstates 再临时排序
 		// （9.5 万集的国产剧要整库扫一遍）。有播放记录的条目只来自当前用户
 		// 自己的 playstates（几千条），先取它们按时间倒序，再用未播放条目补齐。
-		page, err := d.queryItemsDatePlayedDesc(q, where, args)
-		if err != nil {
-			return nil, 0, err
+		if len(q.Types) == 1 && simpleListFiltersEmpty(q) {
+			if libID, scoped, ok := d.listScope(q); ok && scoped {
+				page, err := d.queryItemsDatePlayedSimple(q, libID, q.Types[0])
+				if err != nil {
+					return nil, 0, err
+				}
+				items = page
+				handled = true
+			}
 		}
-		items = page
-		handled = true
+		if !handled {
+			page, err := d.queryItemsDatePlayedDesc(q, where, args)
+			if err != nil {
+				return nil, 0, err
+			}
+			items = page
+			handled = true
+		}
 	}
 	if handled {
 		// 已由覆盖索引/日期快路径取到本页
@@ -1480,6 +1492,46 @@ FROM playstates p INDEXED BY idx_playstates_user_updated WHERE p.user_id = ?) pd
 		extra, err := d.queryItemIDs(`SELECT items.id FROM items`+unplayedWhere+
 			` ORDER BY COALESCE(NULLIF(items.sort_key, ''), items.sort_name) ASC, items.name ASC LIMIT ? OFFSET ?`,
 			unplayedArgs...)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, extra...)
+	}
+	return d.itemsByIDsOrdered(ids)
+}
+
+// queryItemsDatePlayedSimple 是「单库单类型 DatePlayed 倒序」的快速路径：
+// 有播放记录的候选完全来自 playstates 冗余列（library_id/item_type），
+// 不再 join items 回表 2600+ 次（冷缓存约 1.3s）。
+func (d *DB) queryItemsDatePlayedSimple(q ItemQuery, libID, typ string) ([]*Item, error) {
+	pageArgs := []any{q.UserID, libID, typ, q.Limit, max0(q.StartIndex)}
+	ids, err := d.queryItemIDs(`SELECT p.item_id FROM playstates p INDEXED BY idx_playstates_user_updated
+WHERE p.user_id = ? AND p.library_id = ? AND p.item_type = ?
+ORDER BY p.updated_at DESC, p.item_id ASC LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == q.Limit {
+		return d.itemsByIDsOrdered(ids)
+	}
+	off := 0
+	if q.StartIndex > 0 {
+		var playedTotal int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM playstates p INDEXED BY idx_playstates_user_updated
+WHERE p.user_id = ? AND p.library_id = ? AND p.item_type = ?`, q.UserID, libID, typ).Scan(&playedTotal); err != nil {
+			return nil, err
+		}
+		off = q.StartIndex - playedTotal
+		if off < 0 {
+			off = 0
+		}
+	}
+	if need := q.Limit - len(ids); need > 0 {
+		extra, err := d.queryItemIDs(`SELECT items.id FROM items
+WHERE library_id = ? AND type = ?
+  AND NOT EXISTS (SELECT 1 FROM playstates p2 WHERE p2.user_id = ? AND p2.item_id = items.id)
+ORDER BY COALESCE(NULLIF(items.sort_key, ''), items.sort_name) ASC, items.name ASC
+LIMIT ? OFFSET ?`, libID, typ, q.UserID, need, off)
 		if err != nil {
 			return nil, err
 		}

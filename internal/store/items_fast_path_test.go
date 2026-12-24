@@ -326,3 +326,19 @@ GROUP BY series_id`, "u1", "s1")
 		t.Fatalf("played count plan did not use idx_playstates_user_played:\n%s", plan)
 	}
 }
+
+// 单库单类型 DatePlayed 倒序直接按 playstates 冗余列取播放记录，不 join items。
+func TestDatePlayedSimpleUsesPlaystateColumns(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	plan := queryPlanText(t, db,
+		`SELECT p.item_id FROM playstates p INDEXED BY idx_playstates_user_updated
+WHERE p.user_id = ? AND p.library_id = ? AND p.item_type = ?
+ORDER BY p.updated_at DESC, p.item_id ASC LIMIT ? OFFSET ?`, "u1", "lib", TypeEpisode, 8, 0)
+	if !strings.Contains(plan, "idx_playstates_user_updated") {
+		t.Fatalf("date played simple plan did not use playstate index:\n%s", plan)
+	}
+	if strings.Contains(plan, "items") {
+		t.Fatalf("date played simple plan still joins items:\n%s", plan)
+	}
+}
