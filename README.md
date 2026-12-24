@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.30** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.31** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.30**。
+当前版本 **v1.23.31**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.31 | 详情页与文件名解析继续优化：平台识别 40 条正则前加字面量预筛（`platformMatcher.hint`，不再对每个文件名逐条跑正则），平台名 token 匹配改预计算 map 查表，`strm.Parse` 整体再快约 3 倍（1000 集详情首次请求 179ms → 83ms，扫描/入库解析同步受益）；大列表轨道改为按列表顺序取前 100 个片源（不再遍历 map 随机挑选），超长剧前几集详情页能稳定拿到 MediaStreams |
 | v1.23.30 | 超长剧集修复与详情页提速：`/Shows/{id}/Episodes` 未带 `Limit` 时按 Jellyfin 语义返回全部集（上限 `LIME_MAX_ITEMS`），不再默认截到 1000 集（蜡笔小新 2466 集、柯南 1274 集此前只显示前 1000 集）；文件名解析 `strm.Parse` 修复热路径里反复 `strings.NewReplacer` / `regexp.MustCompile`（`detectPlatform` 双层循环每个 token×平台都建 Replacer，536 集详情页首次请求 1.5s → 0.09s）；剧集列表同一请求内片源只查一次（`resolveDirectURLs` 与 `itemsToDto` 共用），父项 ID 去重，播放地址渲染单请求缓存设备 ID/STRM 模式/前缀，避免每集重复查库加锁 |
 | v1.23.29 | 修复 v1.23.28 新索引被查询规划器误选导致库列表/最近添加排序变慢：`idx_items_lib_type_ep_order` 改为只覆盖 `Movie/Episode` 的部分索引（迁移 0069）；Movie/Episode 的 WHERE 用字面量类型条件让 SQLite 能证明命中部分索引；`DateLastContentAdded` 聚合子查询与原相关子查询显式 `INDEXED BY idx_items_lib_type_series_created`；新增查询计划与「混合 Episode+Series 不强用部分索引」回归测试 |
 | v1.23.28 | 列表查询性能修复：无 `SortBy` 的库级 `Movie,Episode` 递归列表（默认按季/集/标题排序）新增覆盖索引 `idx_items_lib_type_ep_order`（迁移 0068）并改为先取一页 id 再回表，避免 9 万集大库整行回表 + 临时 B 树排序（实测单库 8–28 秒、连续遍历 9 个库 35 秒）；库列表 `SortBy=DateLastContentAdded` 的「剧集取最新一集入库时间」由逐行相关子查询改为按库一次聚合 `LEFT JOIN`（命中 `idx_items_lib_type_series_created` 覆盖索引），消除 SenPlayer 首页 8 库并发加载时的上千次随机索引查找（2–7 秒） |
