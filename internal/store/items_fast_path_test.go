@@ -236,20 +236,63 @@ WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, "lib", TypeSeries, 1000, 0)
 	}
 }
 
-// NextUp 的 watched 从用户自己的 playstates 开始扫，不再扫全库 Episode。
+// NextUp 的 watched 直接从用户自己的 playstates 读取冗余元数据，不再回表 items。
 func TestNextUpWatchedUsesPlaystateIndex(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	plan := queryPlanText(t, db, `SELECT i.series_id AS sid, MAX(p.updated_at) AS last_at
+	plan := queryPlanText(t, db, `SELECT p.series_id AS sid, MAX(p.updated_at) AS last_at
 FROM playstates p INDEXED BY idx_playstates_user_updated
-JOIN items i ON i.id = p.item_id
-WHERE p.user_id = ? AND i.type = 'Episode' AND i.series_id <> ''
+WHERE p.user_id = ? AND p.item_type = 'Episode' AND p.series_id <> ''
   AND (p.played = 1 OR p.position_ticks > 0)
-GROUP BY i.series_id`, "u1")
+GROUP BY p.series_id`, "u1")
 	if !strings.Contains(plan, "idx_playstates_user_updated") {
 		t.Fatalf("watched plan did not use playstate index:\n%s", plan)
 	}
-	if strings.Contains(plan, "idx_items_missing_art") {
-		t.Fatalf("watched plan still scans items by type:\n%s", plan)
+	if strings.Contains(plan, "idx_items_missing_art") || strings.Contains(plan, "items_1") {
+		t.Fatalf("watched plan still touches items:\n%s", plan)
+	}
+}
+
+func TestPlaystatesSyncItemMetaTriggers(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	if _, err := db.Exec(`INSERT INTO users (id, name, password_hash, created_at) VALUES ('u1','u1','x',?)`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "s1", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "s1", SortName: "s1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "e1", LibraryID: "lib", ParentID: "s1", Type: TypeEpisode, Name: "e1", SortName: "e1",
+		SeriesID: "s1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetPlayed("u1", "e1", true); err != nil {
+		t.Fatal(err)
+	}
+	var sid, lib, typ string
+	if err := db.QueryRow(`SELECT series_id, library_id, item_type FROM playstates WHERE user_id='u1' AND item_id='e1'`).
+		Scan(&sid, &lib, &typ); err != nil {
+		t.Fatal(err)
+	}
+	if sid != "s1" || lib != "lib" || typ != TypeEpisode {
+		t.Fatalf("playstate meta = (%q,%q,%q), want (s1,lib,Episode)", sid, lib, typ)
+	}
+	// 条目元数据变化也要同步到已有记录。
+	if err := db.UpsertItem(&Item{
+		ID: "e1", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "e1", SortName: "e1",
+		SeriesID: "s2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT series_id, library_id, item_type FROM playstates WHERE user_id='u1' AND item_id='e1'`).
+		Scan(&sid, &lib, &typ); err != nil {
+		t.Fatal(err)
+	}
+	if sid != "s2" || lib != "lib" || typ != TypeEpisode {
+		t.Fatalf("after item update meta = (%q,%q,%q), want (s2,lib,Episode)", sid, lib, typ)
 	}
 }

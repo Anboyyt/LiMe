@@ -75,26 +75,25 @@ func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
 	// 之后」的集；没有看完过任何一集（lastk 为空）时从头取。
 	query := `
 WITH watched AS (
-  SELECT i.series_id AS sid, MAX(p.updated_at) AS last_at
+  SELECT p.series_id AS sid, MAX(p.updated_at) AS last_at
   FROM playstates p INDEXED BY idx_playstates_user_updated
-  JOIN items i ON i.id = p.item_id
   WHERE p.user_id = ?
-    AND i.type = 'Episode'
-    AND i.series_id <> ''
+    AND p.item_type = 'Episode'
+    AND p.series_id <> ''
     AND (p.played = 1 OR p.position_ticks > 0)`
 	args := []any{opts.UserID}
 	if seriesID != "" {
-		query += "\n    AND i.series_id = ?"
+		query += "\n    AND p.series_id = ?"
 		args = append(args, seriesID)
 	}
 	if len(libraryIDs) > 0 {
-		query += "\n    AND i.library_id IN (" + placeholders(len(libraryIDs)) + ")"
+		query += "\n    AND p.library_id IN (" + placeholders(len(libraryIDs)) + ")"
 		for _, id := range libraryIDs {
 			args = append(args, id)
 		}
 	}
 	query += `
-  GROUP BY i.series_id`
+  GROUP BY p.series_id`
 	// 指定 SeriesId/ParentId=剧集 时不过滤日期：详情页要能显示老剧的下一集。
 	// Jellyfin 的 NextUpDateCutoff 只用于挑选剧集列表，不作用于单剧查询。
 	if opts.DateCutoff > 0 && seriesID == "" {

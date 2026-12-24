@@ -213,6 +213,9 @@ func (d *DB) Migrate() error {
 	if err := d.EnsureItemSimFlags(); err != nil {
 		return err
 	}
+	if err := d.EnsurePlaystatesItemMeta(); err != nil {
+		return err
+	}
 	return nil
 }
 
