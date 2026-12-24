@@ -10,7 +10,12 @@ import (
 // 这里集中维护匹配规则，避免在 Parse 里堆分支。
 type platformMatcher struct {
 	name string
-	re   *regexp.Regexp
+	// hint 是规则命中时必然出现在文件名里的字面量；先做子串预筛再跑正则。
+	// 空串表示该规则不做预筛（多别名且无公共子串）。
+	hint string
+	// exact 为 true 时 hint 按原始大小写匹配（短别名只认大写/特定写法）。
+	exact bool
+	re    *regexp.Regexp
 }
 
 // 平台名两侧必须是分隔符或字符串边界，避免把标题里的普通单词当成平台。
@@ -26,45 +31,45 @@ func platformPatternExact(pattern string) *regexp.Regexp {
 // 顺序按“长词/高特异优先”，避免 Amazon 抢在 Amazon Prime 前面、
 // HMAX 抢在 MAX 前面。短别名放最后。
 var platformMatchers = []platformMatcher{
-	{"MyTVSuper", platformPattern(`MyTVSuper`)},
-	{"B-Global", platformPattern(`B[ ._-]*Global`)},
-	{"Crunchyroll", platformPattern(`Crunchyroll`)},
-	{"CATCHPLAY+", platformPattern(`CATCHPLAY\+?`)},
-	{"Hami", platformPattern(`Hami(?:[ ._-]*Video)?`)},
-	{"LINETV", platformPattern(`LINE[ ._-]*TV`)},
-	{"AppleTV+", platformPattern(`Apple[ ._-]*TV\+?`)},
-	{"Disney+", platformPattern(`Disney\+?|DisneyPlus`)},
-	{"Paramount+", platformPattern(`Paramount\+?|ParamountPlus|PMSP\+?`)},
-	{"MyVideo", platformPattern(`MyVideo`)},
-	{"playWEB", platformPattern(`playWEB`)},
-	{"Amazon Prime", platformPattern(`Amazon[ ._-]*Prime(?:[ ._-]*Video)?`)},
-	{"PrimeVideo", platformPattern(`Prime[ ._-]*Video`)},
-	{"Netflix", platformPattern(`Netflix`)},
-	{"Amazon", platformPattern(`Amazon`)},
-	{"iTunes", platformPattern(`iTunes`)},
-	{"U-NEXT", platformPattern(`U[ ._-]*NEXT`)},
-	{"YouTube", platformPattern(`YouTube`)},
-	{"friDay", platformPattern(`FriDay|Friday`)},
-	{"Bilibili", platformPattern(`Bilibili`)},
-	{"TVING", platformPattern(`TVING`)},
-	{"WOWOW", platformPattern(`WOWOW`)},
-	{"Abema", platformPattern(`Abema`)},
-	{"KKTV", platformPattern(`KKTV`)},
-	{"Baha", platformPattern(`Baha`)},
-	{"Hulu", platformPattern(`Hulu`)},
-	{"Viu", platformPattern(`Viu`)},
-	{"MAX", platformPattern(`HMAX`)},
-	{"MAX", platformPattern(`HBO[ ._-]*Max`)},
-	{"MAX", platformPatternExact(`MAX`)},
-	{"iQIYI", platformPattern(`IQIYI`)},
-	{"iQIYI", platformPatternExact(`IQ`)},
-	{"Crunchyroll", platformPatternExact(`CR`)},
-	{"Netflix", platformPatternExact(`NF`)},
-	{"AppleTV+", platformPatternExact(`ATVP`)},
-	{"Disney+", platformPatternExact(`DSNP`)},
-	{"Amazon", platformPatternExact(`AMZN`)},
-	{"iTunes", platformPatternExact(`iT`)},
-	{"YouTube", platformPatternExact(`YT`)},
+	{"MyTVSuper", "mytvsuper", false, platformPattern(`MyTVSuper`)},
+	{"B-Global", "global", false, platformPattern(`B[ ._-]*Global`)},
+	{"Crunchyroll", "crunchyroll", false, platformPattern(`Crunchyroll`)},
+	{"CATCHPLAY+", "catchplay", false, platformPattern(`CATCHPLAY\+?`)},
+	{"Hami", "hami", false, platformPattern(`Hami(?:[ ._-]*Video)?`)},
+	{"LINETV", "line", false, platformPattern(`LINE[ ._-]*TV`)},
+	{"AppleTV+", "apple", false, platformPattern(`Apple[ ._-]*TV\+?`)},
+	{"Disney+", "disney", false, platformPattern(`Disney\+?|DisneyPlus`)},
+	{"Paramount+", "", false, platformPattern(`Paramount\+?|ParamountPlus|PMSP\+?`)},
+	{"MyVideo", "myvideo", false, platformPattern(`MyVideo`)},
+	{"playWEB", "playweb", false, platformPattern(`playWEB`)},
+	{"Amazon Prime", "amazon", false, platformPattern(`Amazon[ ._-]*Prime(?:[ ._-]*Video)?`)},
+	{"PrimeVideo", "prime", false, platformPattern(`Prime[ ._-]*Video`)},
+	{"Netflix", "netflix", false, platformPattern(`Netflix`)},
+	{"Amazon", "amazon", false, platformPattern(`Amazon`)},
+	{"iTunes", "itunes", false, platformPattern(`iTunes`)},
+	{"U-NEXT", "next", false, platformPattern(`U[ ._-]*NEXT`)},
+	{"YouTube", "youtube", false, platformPattern(`YouTube`)},
+	{"friDay", "friday", false, platformPattern(`FriDay|Friday`)},
+	{"Bilibili", "bilibili", false, platformPattern(`Bilibili`)},
+	{"TVING", "tving", false, platformPattern(`TVING`)},
+	{"WOWOW", "wowow", false, platformPattern(`WOWOW`)},
+	{"Abema", "abema", false, platformPattern(`Abema`)},
+	{"KKTV", "kktv", false, platformPattern(`KKTV`)},
+	{"Baha", "baha", false, platformPattern(`Baha`)},
+	{"Hulu", "hulu", false, platformPattern(`Hulu`)},
+	{"Viu", "viu", false, platformPattern(`Viu`)},
+	{"MAX", "hmax", false, platformPattern(`HMAX`)},
+	{"MAX", "hbo", false, platformPattern(`HBO[ ._-]*Max`)},
+	{"MAX", "MAX", true, platformPatternExact(`MAX`)},
+	{"iQIYI", "iqiyi", false, platformPattern(`IQIYI`)},
+	{"iQIYI", "IQ", true, platformPatternExact(`IQ`)},
+	{"Crunchyroll", "CR", true, platformPatternExact(`CR`)},
+	{"Netflix", "NF", true, platformPatternExact(`NF`)},
+	{"AppleTV+", "ATVP", true, platformPatternExact(`ATVP`)},
+	{"Disney+", "DSNP", true, platformPatternExact(`DSNP`)},
+	{"Amazon", "AMZN", true, platformPatternExact(`AMZN`)},
+	{"iTunes", "iT", true, platformPatternExact(`iT`)},
+	{"YouTube", "YT", true, platformPatternExact(`YT`)},
 }
 
 // 平台、压制组、生肉源、字幕组里常见的名字。

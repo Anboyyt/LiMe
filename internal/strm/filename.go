@@ -262,7 +262,24 @@ var platformNames = []string{
 // 返回空串表示识别不到，通知里直接省略这一行。
 func detectPlatform(stem string) string {
 	// 先走高特异规则，支持 B-Global、Hami Video、Amazon Prime 这类多词平台。
+	// 每条正则前先用字面量做子串预筛：绝大多数文件名不含平台名，跳过 40 条
+	// 正则能省掉解析里最大的 CPU 开销（1000 集首次打开约 0.2–0.5s）。
+	lower := ""
 	for _, m := range platformMatchers {
+		if m.hint != "" {
+			if m.exact {
+				if !strings.Contains(stem, m.hint) {
+					continue
+				}
+			} else {
+				if lower == "" {
+					lower = strings.ToLower(stem)
+				}
+				if !strings.Contains(lower, m.hint) {
+					continue
+				}
+			}
+		}
 		if m.re.MatchString(stem) {
 			return m.name
 		}
@@ -276,23 +293,22 @@ func detectPlatform(stem string) string {
 		return false
 	})
 	for _, token := range tokens {
-		norm := normalizePlatformToken(token)
-		for _, p := range normalizedPlatforms {
-			if strings.EqualFold(token, p.name) || norm == p.normalized {
-				return p.name
-			}
+		if name, ok := platformTokenLookup[normalizePlatformToken(token)]; ok {
+			return name
 		}
 	}
 	return ""
 }
 
-// normalizedPlatforms 预先算好平台名的归一化形式。以前在双层循环里对每个
-// token × 每个平台都新建 Replacer（每个约 1ms），一集列表解析 500 个文件名
-// 能烧掉近 1 秒 CPU。
-var normalizedPlatforms = func() []struct{ name, normalized string } {
-	out := make([]struct{ name, normalized string }, 0, len(platformNames))
+// platformTokenLookup 预先算好平台名归一化后的查表；以前是 token × 平台
+// 双层循环（每层还新建 Replacer），一集列表解析 500 个文件名能烧掉近 1 秒 CPU。
+var platformTokenLookup = func() map[string]string {
+	out := make(map[string]string, len(platformNames))
 	for _, name := range platformNames {
-		out = append(out, struct{ name, normalized string }{name, normalizePlatformToken(name)})
+		norm := normalizePlatformToken(name)
+		if _, exists := out[norm]; !exists {
+			out[norm] = name
+		}
 	}
 	return out
 }()

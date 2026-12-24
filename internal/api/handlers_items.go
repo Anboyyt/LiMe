@@ -466,20 +466,27 @@ func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference,
 }
 
 // streamsForSources 一次批量取出本页所有片源的轨道；limit<=0 用默认上限。
-func (h *Handler) streamsForSources(sourcesByItem map[string][]*store.MediaSource, limit int) map[string][]*store.MediaStream {
+// 按列表顺序取前 limit 个片源：以前遍历 map 顺序随机，千集剧可能前几集
+// 恰好没带轨道，客户端详情页的媒体信息就空着。
+func (h *Handler) streamsForSources(items []*store.Item, sourcesByItem map[string][]*store.MediaSource, limit int) map[string][]*store.MediaStream {
 	if limit <= 0 {
 		limit = maxListStreamSources
 	}
-	ids := make([]string, 0, len(sourcesByItem)*2)
-	for _, srcs := range sourcesByItem {
-		if len(ids) >= limit {
-			break
-		}
-		for _, s := range srcs {
+	ids := make([]string, 0, limit)
+	seen := make(map[string]bool, limit)
+	for _, it := range items {
+		for _, s := range sourcesByItem[it.ID] {
 			if len(ids) >= limit {
 				break
 			}
+			if seen[s.ID] {
+				continue
+			}
+			seen[s.ID] = true
 			ids = append(ids, s.ID)
+		}
+		if len(ids) >= limit {
+			break
 		}
 	}
 	if len(ids) == 0 {
@@ -651,7 +658,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		if len(items) > maxListStreamsCutoff {
 			streamLimit = maxListStreamSourcesLarge
 		}
-		streamsBy = h.streamsForSources(sourcesByItem, streamLimit)
+		streamsBy = h.streamsForSources(items, sourcesByItem, streamLimit)
 	}
 
 	// Fields=Chapters：整页一次查完，避免一页几百条 SQL。
