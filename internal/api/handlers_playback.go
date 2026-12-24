@@ -1326,6 +1326,13 @@ func (h *Handler) sessionCapabilities(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// activeEncodings 对应 DELETE /Videos/ActiveEncodings（客户端停止转码会话）。
+// LiMe 不转码，没有活动编码可停；按 Jellyfin 语义返回 204，
+// 避免 Pavue 等客户端停机时收到 405 反复重试。
+func (h *Handler) activeEncodings(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) sessionPing(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }

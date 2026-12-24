@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	randv2 "math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -1085,42 +1086,71 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	}
 	randomWindow := q.Limit > 0 && strings.Contains(order, "RANDOM()")
 	items := make([]*Item, 0, 32)
-	if randomWindow {
-		// 大库上 ORDER BY RANDOM() 会全表排序。改成在 rowid 上取一个随机窗口，
-		// 再在窗口内随机排序；结果仍是随机的，但只扫 1000-10000 行。
-		cand := q.Limit * 50
-		if cand < 1000 {
-			cand = 1000
-		}
-		if cand > 10000 {
-			cand = 10000
-		}
-		offset := "0"
-		if counted > cand {
-			offset = fmt.Sprintf("(abs(random()) %% %d)", counted-cand)
-		}
-		inner := `SELECT ` + itemColumns + ` FROM items`
-		if len(where) > 0 {
-			inner += " WHERE " + strings.Join(where, " AND ")
-		}
-		inner += fmt.Sprintf(" ORDER BY rowid LIMIT %d OFFSET %s", cand, offset)
-		sqlText := "SELECT * FROM (" + inner + ") ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
-		rows, err := d.Query(sqlText, args...)
+	handled := false
+	if page, ok, err := d.movieSeriesSortPage(q, rank); err != nil {
+		return nil, 0, err
+	} else if ok {
+		items = page
+		handled = true
+	}
+	if !handled && rank == nil && q.UserID != "" && q.Limit > 0 && q.Descending &&
+		len(q.SortBy) == 1 && q.SortBy[0] == "DatePlayed" &&
+		(q.LibraryID != "" || q.ParentID != "") {
+		// DatePlayed 的默认相关子查询会对库内所有候选逐行查 playstates 再临时排序
+		// （9.5 万集的国产剧要整库扫一遍）。有播放记录的条目只来自当前用户
+		// 自己的 playstates（几千条），先取它们按时间倒序，再用未播放条目补齐。
+		page, err := d.queryItemsDatePlayedDesc(q, where, args)
 		if err != nil {
 			return nil, 0, err
 		}
-		for rows.Next() {
-			it, err := scanItem(rows)
+		items = page
+		handled = true
+	}
+	if handled {
+		// 已由覆盖索引/日期快路径取到本页
+	} else if randomWindow {
+		// 大库上 ORDER BY RANDOM() 会全表排序。库级单类型随机排序改为从
+		// 覆盖索引里取随机窗口的 id（只读索引，不读整行），再随机挑出
+		// limit 条回表；结果仍是随机的，但不再扫几千行大字段。
+		if page, ok, err := d.sampleLibraryRandom(q, rank, counted); err != nil {
+			return nil, 0, err
+		} else if ok {
+			items = page
+		} else {
+			cand := q.Limit * 50
+			if cand < 1000 {
+				cand = 1000
+			}
+			if cand > 10000 {
+				cand = 10000
+			}
+			offset := "0"
+			if counted > cand {
+				offset = fmt.Sprintf("(abs(random()) %% %d)", counted-cand)
+			}
+			inner := `SELECT ` + itemColumns + ` FROM items`
+			if len(where) > 0 {
+				inner += " WHERE " + strings.Join(where, " AND ")
+			}
+			inner += fmt.Sprintf(" ORDER BY rowid LIMIT %d OFFSET %s", cand, offset)
+			sqlText := "SELECT * FROM (" + inner + ") ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
+			rows, err := d.Query(sqlText, args...)
 			if err != nil {
-				rows.Close()
 				return nil, 0, err
 			}
-			items = append(items, it)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, 0, err
+			for rows.Next() {
+				it, err := scanItem(rows)
+				if err != nil {
+					rows.Close()
+					return nil, 0, err
+				}
+				items = append(items, it)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 	} else if q.Limit > 0 && (deferOrderFetch(order) || epOrderCover) {
 		// 排序键需要逐行计算 CASE/相关子查询时，SQLite 无法走索引顺序，
@@ -1223,6 +1253,273 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		total = 0
 	}
 	return items, total, nil
+}
+
+// simpleListFiltersEmpty 判断查询除库/类型范围外没有其它筛选条件。
+// 这些条件会参与 where 拼接，快速路径只覆盖「整库或单库某类型」的简单列表。
+func simpleListFiltersEmpty(q ItemQuery) bool {
+	return !q.NoResults && len(q.IDs) == 0 && q.NameStartsWith == "" &&
+		len(q.LibraryIDs) == 0 && len(q.ExcludeTypes) == 0 &&
+		len(q.Genres) == 0 && len(q.GenreIDs) == 0 && len(q.Years) == 0 &&
+		len(q.OfficialRatings) == 0 && q.MaxRating == 0 &&
+		len(q.AnyProviderIDs) == 0 && q.ScrapeState == "" &&
+		len(q.Persons) == 0 && len(q.ActorNames) == 0 && q.SearchTerm == "" &&
+		!q.FavoriteOnly && !q.PlayedOnly && !q.UnplayedOnly && !q.ResumableOnly &&
+		q.SeriesID == "" && q.SeasonID == ""
+}
+
+// listScope 解析简单列表查询的库范围：ParentId 只有指向媒体库且
+// Recursive=true 时才等价于 library_id = ?；否则交给普通查询。
+// 返回 ok=false 表示范围形状不受快速路径支持。
+func (d *DB) listScope(q ItemQuery) (libID string, scoped bool, ok bool) {
+	if q.LibraryID != "" {
+		if q.ParentID != "" {
+			return "", false, false
+		}
+		return q.LibraryID, true, true
+	}
+	if q.ParentID != "" {
+		if !q.Recursive {
+			return "", false, false
+		}
+		lib, err := d.GetLibrary(q.ParentID)
+		if err != nil {
+			return "", false, false
+		}
+		return lib.ID, true, true
+	}
+	return "", false, true
+}
+
+// movieSeriesSortPage 处理全库范围（不带 ParentId/LibraryId）的 Movie/Series
+// 按名称排序列表：原来要读 22k 条整行（含 overview/people 大字段）再临时排序，
+// 并发时单条几十毫秒。这里只从排序覆盖索引取一页 id 再按 id 回表。
+func (d *DB) movieSeriesSortPage(q ItemQuery, rank *searchRank) ([]*Item, bool, error) {
+	if rank != nil || q.Limit <= 0 || !simpleListFiltersEmpty(q) {
+		return nil, false, nil
+	}
+	if len(q.Types) == 0 || len(q.Types) > 2 {
+		return nil, false, nil
+	}
+	hasMovie, hasSeries := false, false
+	for _, t := range q.Types {
+		switch t {
+		case TypeMovie:
+			hasMovie = true
+		case TypeSeries:
+			hasSeries = true
+		default:
+			return nil, false, nil
+		}
+	}
+	if q.LibraryID != "" || q.ParentID != "" || len(q.LibraryIDs) > 0 {
+		return nil, false, nil
+	}
+	dir := "ASC"
+	if q.Descending {
+		dir = "DESC"
+	}
+	order := sortKeyExpr + " " + dir
+	withName := false
+	switch {
+	case len(q.SortBy) == 0:
+		order += ", name " + dir
+		withName = true
+	case len(q.SortBy) == 1 && q.SortBy[0] == "SortName":
+	default:
+		return nil, false, nil
+	}
+	var ids []string
+	var err error
+	if hasMovie && hasSeries {
+		// 两种类型混排时 SQLite 对 IN 无法利用单一有序范围：分别按索引顺序
+		// 各取前 start+limit 条再在外层合并（只排序这一小批），避免把 22k
+		// 条整行拉进临时 B 树。
+		need := max0(q.StartIndex) + q.Limit
+		orderOuter := "_sk " + dir
+		if withName {
+			orderOuter += ", _nm " + dir
+		}
+		arm := func(typ string) string {
+			return `SELECT * FROM (SELECT id, ` + sortKeyExpr + ` AS _sk, name AS _nm FROM items INDEXED BY idx_items_movie_series_sort
+WHERE type IN ('Movie', 'Series') AND type = '` + typ + `' ORDER BY ` + order + ` LIMIT ?)`
+		}
+		sqlText := `SELECT id FROM (` + arm(TypeMovie) + ` UNION ALL ` + arm(TypeSeries) +
+			`) ORDER BY ` + orderOuter + ` LIMIT ? OFFSET ?`
+		ids, err = d.queryItemIDs(sqlText, need, need, q.Limit, max0(q.StartIndex))
+	} else {
+		typ := TypeSeries
+		if hasMovie {
+			typ = TypeMovie
+		}
+		cond := "type IN ('Movie', 'Series') AND type = '" + typ + "'"
+		sqlText := `SELECT id FROM items INDEXED BY idx_items_movie_series_sort WHERE ` + cond +
+			` ORDER BY ` + order + fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
+		ids, err = d.queryItemIDs(sqlText)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	items, err := d.itemsByIDsOrdered(ids)
+	if err != nil {
+		return nil, false, err
+	}
+	return items, true, nil
+}
+
+// sampleLibraryRandom 是单库单类型随机排序的快速路径：从覆盖索引里读一段
+// 随机窗口的 id（不读整行），再随机挑 limit 条回表。原实现按 rowid 扫整行，
+// 一个 24 条的请求要读 1200 条完整条目，库越大越慢。
+func (d *DB) sampleLibraryRandom(q ItemQuery, rank *searchRank, counted int) ([]*Item, bool, error) {
+	if rank != nil || q.Limit <= 0 || len(q.Types) != 1 || !simpleListFiltersEmpty(q) {
+		return nil, false, nil
+	}
+	libID, scoped, ok := d.listScope(q)
+	if !ok || !scoped {
+		return nil, false, nil
+	}
+	if counted <= 0 {
+		return []*Item{}, true, nil
+	}
+	cand := q.Limit * 50
+	if cand < 1000 {
+		cand = 1000
+	}
+	if cand > 10000 {
+		cand = 10000
+	}
+	if cand > counted {
+		cand = counted
+	}
+	offset := 0
+	if counted > cand {
+		offset = randv2.IntN(counted - cand + 1)
+	}
+	rows, err := d.Query(`SELECT id FROM items INDEXED BY idx_items_lib_type_sort_cover
+WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, libID, q.Types[0], cand, offset)
+	if err != nil {
+		return nil, false, err
+	}
+	ids := make([]string, 0, cand)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	randv2.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	if len(ids) > q.Limit {
+		ids = ids[:q.Limit]
+	}
+	items, err := d.itemsByIDsOrdered(ids)
+	if err != nil {
+		return nil, false, err
+	}
+	return items, true, nil
+}
+
+// queryItemsDatePlayedDesc 处理按 DatePlayed 倒序的库/父级列表。
+// 有播放记录的候选只来自当前用户的 playstates（通常几千条），先按
+// playstates(user_id, updated_at) 取出并 join items 过滤；一页取满就直接返回。
+// 不够时再用「无播放记录」的条目按默认名称顺序补齐（它们在倒序里排最后）。
+func (d *DB) queryItemsDatePlayedDesc(q ItemQuery, where []string, args []any) ([]*Item, error) {
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+	// playstates 主键是 (user_id, item_id)，每个用户对每个条目最多一条记录。
+	// 走 idx_playstates_user_updated 只扫该用户自己的记录，避免原相关子查询
+	// 对库内全部候选逐行查 playstates。
+	playedFrom := `items JOIN (SELECT p.item_id AS item_id, p.updated_at AS last_at
+FROM playstates p INDEXED BY idx_playstates_user_updated WHERE p.user_id = ?) pd ON pd.item_id = items.id`
+
+	pageArgs := make([]any, 0, len(args)+3)
+	pageArgs = append(pageArgs, q.UserID)
+	pageArgs = append(pageArgs, args...)
+	pageArgs = append(pageArgs, q.Limit, max0(q.StartIndex))
+	ids, err := d.queryItemIDs(`SELECT items.id FROM `+playedFrom+whereSQL+
+		` ORDER BY pd.last_at DESC, items.id ASC LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == q.Limit {
+		return d.itemsByIDsOrdered(ids)
+	}
+
+	// 第一页不满时 offset 固定为 0；跨页才需要知道有播放记录的匹配总数。
+	off := 0
+	if q.StartIndex > 0 {
+		countArgs := make([]any, 0, len(args)+1)
+		countArgs = append(countArgs, q.UserID)
+		countArgs = append(countArgs, args...)
+		var playedTotal int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM `+playedFrom+whereSQL, countArgs...).Scan(&playedTotal); err != nil {
+			return nil, err
+		}
+		off = q.StartIndex - playedTotal
+		if off < 0 {
+			off = 0
+		}
+	}
+	if need := q.Limit - len(ids); need > 0 {
+		cond := `NOT EXISTS (SELECT 1 FROM playstates p2 WHERE p2.user_id = ? AND p2.item_id = items.id)`
+		unplayedWhere := " WHERE " + cond
+		if len(where) > 0 {
+			unplayedWhere = whereSQL + " AND " + cond
+		}
+		unplayedArgs := make([]any, 0, len(args)+3)
+		unplayedArgs = append(unplayedArgs, args...)
+		unplayedArgs = append(unplayedArgs, q.UserID, need, off)
+		extra, err := d.queryItemIDs(`SELECT items.id FROM items`+unplayedWhere+
+			` ORDER BY COALESCE(NULLIF(items.sort_key, ''), items.sort_name) ASC, items.name ASC LIMIT ? OFFSET ?`,
+			unplayedArgs...)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, extra...)
+	}
+	return d.itemsByIDsOrdered(ids)
+}
+
+func (d *DB) queryItemIDs(query string, args ...any) ([]string, error) {
+	rows, err := d.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0, 16)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (d *DB) itemsByIDsOrdered(ids []string) ([]*Item, error) {
+	if len(ids) == 0 {
+		return []*Item{}, nil
+	}
+	byID, err := d.ItemsByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Item, 0, len(ids))
+	for _, id := range ids {
+		if it, ok := byID[id]; ok {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 func (d *DB) genreExists(name string) bool {

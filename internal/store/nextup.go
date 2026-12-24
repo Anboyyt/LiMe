@@ -76,7 +76,7 @@ func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
 	query := `
 WITH watched AS (
   SELECT i.series_id AS sid, MAX(p.updated_at) AS last_at
-  FROM playstates p
+  FROM playstates p INDEXED BY idx_playstates_user_updated
   JOIN items i ON i.id = p.item_id
   WHERE p.user_id = ?
     AND i.type = 'Episode'

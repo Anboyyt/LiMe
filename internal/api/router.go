@@ -297,6 +297,7 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Shows/{seriesId}/Episodes", h.showEpisodes)
 
 	// 播放（M3）：只回 302，不碰视频字节
+	mux.HandleFunc("DELETE /Videos/ActiveEncodings", h.activeEncodings)
 	mux.HandleFunc("GET /Items/{itemId}/PlaybackInfo", h.playbackInfo)
 	mux.HandleFunc("POST /Items/{itemId}/PlaybackInfo", h.playbackInfo)
 	// 用整段通配再接 "stream"/"stream.mp4"，Go 的 mux 不允许段内混合字面量和通配。
