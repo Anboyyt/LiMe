@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.37** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.38** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.37**。
+当前版本 **v1.23.38**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.38 | 本地元数据剧集合并修复：兼容 `{tmdbid-xxx}` 目录标记；识别资源站整季目录（如 `Show.S02.2021.Complete...`）里的独立 Sxx，剧集根目录的 `tvshow.nfo` / 海报 / 背景图正确归属；单集 `.nfo` 与文件名里的年份不再参与剧集归并，剧集年份优先取 `tvshow.nfo` 或标题目录 `(YYYY)`，没有 TMDB ID 时同一部剧不同季不再拆成多个 Series |
 | v1.23.37 | 列表、面板与探测细节优化：剧集「最近添加内容」排序新增 `items.last_episode_at`（迁移 0073 回填，`EnsureItemLastContentAdded` 触发器随单集新增/改时间/换剧/删除维护），查询直接读列，不再每次按库聚合整部剧的 Episode（国产剧 9.5 万集 SQL 28ms→6–10ms，接口 warm 39ms→25ms）；`/web/api/update-check` 改为 stale-while-revalidate（缓存过期先返回旧值并后台单飞刷新，冷启动首次也立即返回当前版本壳，面板打开不再同步等 GitHub 2–5 秒，前端等待期间显示「正在检查更新…」，实测 2.05s→2–3ms）；筛选选项缓存（`/Items/Filters` 等）在启动 8 秒后和手动扫描完成后后台预热，首次打开筛选面板不再同步等（实测 807ms→1ms）；探测队列中被实时删除的片源（`ErrNotFound`）降为 DEBUG，消除批量入库后删除造成的 WARN 刷屏；线上两台实例 SQLite 页缓存/mmap 调为 128MB / 512MB（lime `.env`、Art-Lime compose） |
 | v1.23.36 | 运维面板「待处理 → 刮削失败」列表的季/单集名称补上所属剧名（如「地球脉动 3 Planet Earth III · 第 3 季」），不用再点进详情才知道是哪部剧；失败列表接口新增 `SeriesName` 字段，CSV 导出同步带剧名 |
 | v1.23.35 | 单库单类型 `SortBy=DatePlayed` 倒序改用 `playstates` 冗余的 `library_id` / `item_type` 直接取当前用户播放记录，不再 join `items` 过滤（v1.23.34 复测冷请求仍 1.3s，热请求 20–30ms），未播放条目继续用 `items` 索引补尾 |
