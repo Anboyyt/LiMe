@@ -154,7 +154,7 @@ func (h *Handler) webScrapeFailures(w http.ResponseWriter, r *http.Request) {
 		_ = cw.Write([]string{"类型", "名称", "TMDB ID", "条目 ID", "片源路径", "问题", "详情", "更新时间"})
 		for _, f := range items {
 			_ = cw.Write([]string{
-				failureTypeLabel(f.Type), f.Name, f.TmdbID, f.ItemID, f.Path,
+				failureTypeLabel(f.Type), failureDisplayName(f), f.TmdbID, f.ItemID, f.Path,
 				failureKindLabel(f.Kind), f.Detail,
 				time.Unix(f.UpdatedAt, 0).Format("2006-01-02 15:04:05"),
 			})
@@ -182,6 +182,14 @@ func (h *Handler) webScrapeFailures(w http.ResponseWriter, r *http.Request) {
 		"Health": health,
 		"Items":  items,
 	})
+}
+
+// failureDisplayName 给季/单集补上剧名，避免「第 3 季」这种看不出是哪部剧。
+func failureDisplayName(f store.ScrapeFailure) string {
+	if (f.Type == store.TypeSeason || f.Type == store.TypeEpisode) && f.SeriesName != "" {
+		return f.SeriesName + " · " + f.Name
+	}
+	return f.Name
 }
 
 func failureTypeLabel(t string) string {

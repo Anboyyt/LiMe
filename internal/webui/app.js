@@ -632,13 +632,15 @@
 
     let body = '';
     if (tab === 'failures') {
+      const failName = (f) => ((f.Type === 'Season' || f.Type === 'Episode') && f.SeriesName
+        ? `${f.SeriesName} · ${f.Name}` : f.Name);
       const rows = (d.Failures || []).map((f) => {
         const gone = !f.Name && !f.Type;
         return `<tr>
         <td><input type="checkbox" class="attn-check" value="${esc(f.ItemId)}"></td>
         <td>${gone
           ? `<span class="muted">条目已不存在</span><br><code>${esc(f.ItemId)}</code>`
-          : `<a href="/#/item/${encodeURIComponent(f.ItemId)}" target="_blank">${esc(f.Name)}</a>`}</td>
+          : `<a href="/#/item/${encodeURIComponent(f.ItemId)}" target="_blank">${esc(failName(f))}</a>`}</td>
         <td>${esc(TYPE_LABEL[f.Type] || f.Type || '—')}</td>
         <td>${esc(FAILURE_KIND[f.Kind] || f.Kind)}</td>
         <td class="muted" style="max-width:360px;word-break:break-all">${esc(f.Detail || '')}</td>

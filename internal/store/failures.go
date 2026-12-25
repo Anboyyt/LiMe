@@ -15,15 +15,17 @@ const (
 )
 
 // ScrapeFailure 是报告里的一行。
+// SeriesName 是季/单集所属剧集的名字，用来把「第 3 季」显示成「某剧 · 第 3 季」。
 type ScrapeFailure struct {
-	ItemID    string `json:"ItemId"`
-	Name      string `json:"Name"`
-	Type      string `json:"Type"`
-	TmdbID    string `json:"TmdbId"`
-	Path      string `json:"Path"`
-	Kind      string `json:"Kind"`
-	Detail    string `json:"Detail"`
-	UpdatedAt int64  `json:"UpdatedAt"`
+	ItemID     string `json:"ItemId"`
+	Name       string `json:"Name"`
+	Type       string `json:"Type"`
+	TmdbID     string `json:"TmdbId"`
+	Path       string `json:"Path"`
+	Kind       string `json:"Kind"`
+	Detail     string `json:"Detail"`
+	UpdatedAt  int64  `json:"UpdatedAt"`
+	SeriesName string `json:"SeriesName"`
 }
 
 // HasScrapeFailure 判断条目是否还有任何失败记录。
@@ -166,9 +168,11 @@ func (d *DB) ScrapeFailures(limit int) ([]ScrapeFailure, error) {
 		SELECT f.item_id,
 		       COALESCE(i.name, ''), COALESCE(i.type, ''), COALESCE(i.tmdb_id, ''),
 		       COALESCE((SELECT s.strm_path FROM media_sources s WHERE s.item_id = i.id LIMIT 1), ''),
-		       f.kind, f.detail, f.updated_at
+		       f.kind, f.detail, f.updated_at,
+		       COALESCE(si.name, '')
 		  FROM scrape_failures f
 		  LEFT JOIN items i ON i.id = f.item_id
+		  LEFT JOIN items si ON si.id = i.series_id AND i.series_id <> ''
 		 ORDER BY f.updated_at DESC, f.item_id
 		 LIMIT ?`, limit)
 	if err != nil {
@@ -179,7 +183,7 @@ func (d *DB) ScrapeFailures(limit int) ([]ScrapeFailure, error) {
 	for rows.Next() {
 		var f ScrapeFailure
 		if err := rows.Scan(&f.ItemID, &f.Name, &f.Type, &f.TmdbID, &f.Path,
-			&f.Kind, &f.Detail, &f.UpdatedAt); err != nil {
+			&f.Kind, &f.Detail, &f.UpdatedAt, &f.SeriesName); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
