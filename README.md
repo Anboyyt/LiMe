@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.35** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.36** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.35**。
+当前版本 **v1.23.36**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.36 | 运维面板「待处理 → 刮削失败」列表的季/单集名称补上所属剧名（如「地球脉动 3 Planet Earth III · 第 3 季」），不用再点进详情才知道是哪部剧；失败列表接口新增 `SeriesName` 字段，CSV 导出同步带剧名 |
 | v1.23.35 | 单库单类型 `SortBy=DatePlayed` 倒序改用 `playstates` 冗余的 `library_id` / `item_type` 直接取当前用户播放记录，不再 join `items` 过滤（v1.23.34 复测冷请求仍 1.3s，热请求 20–30ms），未播放条目继续用 `items` 索引补尾 |
 | v1.23.34 | 剧集列表剩余耗时优化：每页 200 部剧的 `ItemChildren`（季/集数）和 `WatchProgress`（播放进度）原查询靠 `items` 表逐集回表判断 type 并 LEFT JOIN playstates，热查询仍要 ~330ms（并发浏览多库时叠加放大）；迁移 0072 新增 `(series_id, type)` 部分覆盖索引 `idx_items_series_type`，季/集统计与总集数只扫索引，已看集数直接聚合 `playstates` 冗余的 `series_id`/`item_type` 列 |
 | v1.23.33 | 修复 v1.23.32 上线复测发现的问题：`NextUp` 的 `watched` 虽已改用用户 playstates 索引，但仍按条目 id 回表 `items` 2600+ 次，冷缓存实测 3.6 秒；`playstates` 新增冗余列 `series_id` / `library_id` / `item_type`（迁移 0071 回填，`EnsurePlaystatesItemMeta` 触发器在新增播放记录或条目元数据变化时同步），`NextUp` 直接读这些列不再 join `items` |
