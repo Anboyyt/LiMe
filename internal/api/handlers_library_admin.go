@@ -143,6 +143,7 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 					h.log.Info("library scan done", "library", libName, "strm", n)
+					h.invalidateFilterCache()
 					h.notifyScanDone(libName, n)
 				}(id, name)
 			}
@@ -194,6 +195,7 @@ func (h *Handler) webLibraryScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.log.Info("library scan done", "library", lib.Name, "strm", n)
+		h.invalidateFilterCache()
 		h.notifyScanDone(lib.Name, n)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"Started": true})

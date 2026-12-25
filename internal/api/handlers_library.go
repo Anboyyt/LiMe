@@ -151,6 +151,7 @@ func (h *Handler) refreshLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.log.Info("library refresh done", "fast", fast, "strm", count)
+		h.invalidateFilterCache()
 		h.notifyScanDone("", count)
 		h.scrapeAfterIngest("library refresh")
 	}()

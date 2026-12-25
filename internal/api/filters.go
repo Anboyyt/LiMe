@@ -102,9 +102,32 @@ func filterCacheKey(libraryIDs []string) string {
 	return strings.Join(ids, ",")
 }
 
-// invalidateFilterCache 在扫描/刮削等改变条目集合的操作后清空缓存。
+// prewarmFilterOptions 后台预热「全部可见库」的筛选缓存（key "all"）。
+// 首次聚合要扫全库（线上约 800ms）；启动和扫描完成后提前算好，
+// 管理员打开筛选面板直接命中缓存，不再同步等。
+func (h *Handler) prewarmFilterOptions() {
+	h.filterMu.Lock()
+	if e, ok := h.filterCache["all"]; ok && time.Since(e.at) < filterCacheTTL {
+		h.filterMu.Unlock()
+		return
+	}
+	if h.filterInflight["all"] {
+		h.filterMu.Unlock()
+		return
+	}
+	if h.filterInflight == nil {
+		h.filterInflight = make(map[string]bool, 4)
+	}
+	h.filterInflight["all"] = true
+	h.filterMu.Unlock()
+	go h.refreshFilterOptions("all", nil)
+}
+
+// invalidateFilterCache 在扫描/刮削等改变条目集合的操作后清空缓存，
+// 并后台预热全库选项，避免下一次打开筛选面板重新同步等待。
 func (h *Handler) invalidateFilterCache() {
 	h.filterMu.Lock()
 	h.filterCache = nil
 	h.filterMu.Unlock()
+	h.prewarmFilterOptions()
 }

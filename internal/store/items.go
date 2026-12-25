@@ -1057,7 +1057,6 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	}
 
 	from := "items"
-	sortCoverLibID := ""
 	epOrderCover := false
 	if useCreatedTypeIndex(q, rank) {
 		from = "items INDEXED BY idx_items_created_type"
@@ -1073,7 +1072,6 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			// 每行回表读大字段；强制用覆盖两个排序键的索引，配合下面的
 			// 先取 id 再回表，冷缓存不再扫全库大字段。
 			from = "items INDEXED BY idx_items_lib_type_sort_cover"
-			sortCoverLibID = libID
 		}
 	} else if d.useEpisodeOrderCover(q, rank) {
 		// 默认单集排序同样按索引顺序先取一页 id，避免整行回表排序。
@@ -1171,23 +1169,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		// 完整条目，冷缓存下避免成千上万次随机大字段读取。
 		idFrom := from
 		idOrder := order
-		var joinArgs []any
-		if sortCoverLibID != "" && strings.Contains(order, lastContentAddedOrder) {
-			// 剧集「最近添加」原来每个候选剧集都做一次相关子查询 MAX(单集入库时间)，
-			// 大库冷盘是几百上千次随机索引查找（首页 8 个库并发时 2–7 秒）。
-			// 改成按库聚合一次单集时间再 LEFT JOIN；子查询命中
-			// idx_items_lib_type_series_created 覆盖索引，顺序扫不随机回表。
-			idFrom = from + ` LEFT JOIN (
-				SELECT series_id AS sid, MAX(created_at) AS last_at
-				FROM items INDEXED BY idx_items_lib_type_series_created
-				WHERE library_id = ? AND type = 'Episode'
-				GROUP BY series_id
-			) lc ON lc.sid = items.id AND items.type = 'Series'`
-			idOrder = strings.ReplaceAll(order, lastContentAddedOrder, lastContentAddedAggExpr)
-			joinArgs = append(joinArgs, sortCoverLibID)
-		}
-		queryArgs := append([]any{}, joinArgs...)
-		queryArgs = append(queryArgs, args...)
+		queryArgs := append([]any{}, args...)
 		queryArgs = append(queryArgs, orderArgs...)
 		idSQL := "SELECT id FROM " + idFrom
 		if len(where) > 0 {
@@ -2075,20 +2057,10 @@ var sortColumns = map[string]string{
 // Emby 系客户端（SenPlayer 等）首页横排用 SortBy=DateLastContentAdded，
 // 之前不认识这个字段会退化成按剧集自身 created_at —— 整库扫描时所有剧集
 // created_at 集中在同一秒，横排顺序就成了扫描顺序。
-// (series_id, created_at) 索引让子查询只做一次 MAX 查找。
-// 子查询带上 library_id 才能命中 idx_items_lib_type_series_created 的覆盖索引。
+// Series 行的 last_episode_at 由 EnsureItemLastContentAdded 触发器维护，
+// 查询直接读列，不再每次按库聚合一整库 Episode（国产剧 9.5 万集约 20ms）。
 const lastContentAddedOrder = `CASE WHEN items.type = 'Series'
-  THEN COALESCE(
-    (SELECT MAX(e.created_at) FROM items e INDEXED BY idx_items_lib_type_series_created
-     WHERE e.library_id = items.library_id
-       AND e.type = 'Episode' AND e.series_id = items.id),
-    items.created_at)
-  ELSE items.created_at END`
-
-// lastContentAddedAggExpr 与 lastContentAddedOrder 语义相同，但改读
-// QueryItems 里 LEFT JOIN 聚合出来的 lc.last_at，避免每行一次相关子查询。
-const lastContentAddedAggExpr = `CASE WHEN items.type = 'Series'
-  THEN COALESCE(lc.last_at, items.created_at)
+  THEN COALESCE(NULLIF(items.last_episode_at, 0), items.created_at)
   ELSE items.created_at END`
 
 // latestEpisodeOrder 剧集库按「最新一集」排序：优先看该剧最新一集的播出日期，

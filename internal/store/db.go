@@ -216,6 +216,9 @@ func (d *DB) Migrate() error {
 	if err := d.EnsurePlaystatesItemMeta(); err != nil {
 		return err
 	}
+	if err := d.EnsureItemLastContentAdded(); err != nil {
+		return err
+	}
 	return nil
 }
 

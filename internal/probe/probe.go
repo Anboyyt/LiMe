@@ -1807,7 +1807,13 @@ func (p *Prober) probeOne(id string, critical bool) {
 	}
 	src, err := p.db.GetMediaSource(id)
 	if err != nil {
-		p.log.Warn("probe load source failed", "source", id, "err", err)
+		// 批量入库后实时监控删除文件时，队列里的片源可能已经被删掉；
+		// 这是正常竞态，不应当成探测失败刷 WARN（一次删除几百个会刷屏）。
+		if errors.Is(err, store.ErrNotFound) {
+			p.log.Debug("probe source missing", "source", id)
+		} else {
+			p.log.Warn("probe load source failed", "source", id, "err", err)
+		}
 		return
 	}
 	if (src.ProbeStatus == "done" && !needsRuntimeRetry(src)) || strings.TrimSpace(src.URL) == "" {

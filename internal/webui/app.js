@@ -3513,13 +3513,24 @@
     paintSourceNamePreview();
     loadStoragePanel(true);
     scheduleSegTargetPoll(segTargets);
-    api('/web/api/update-check').then((u) => {
+    const paintUpdate = (u, tries) => {
       const el = $('#latestVer');
       if (!el || !u) return;
+      // 后端改为后台检查后，第一次请求先返回空壳；稍等再取一次结果。
+      if (!u.Error && !u.Latest && tries < 6) {
+        el.textContent = '正在检查更新…';
+        setTimeout(() => {
+          api('/web/api/update-check').then((next) => paintUpdate(next, tries + 1)).catch(() => {});
+        }, 1200);
+        return;
+      }
       el.textContent = u.Error
         ? `检查失败（${u.Error}）`
-        : (u.HasUpdate ? `${u.Latest} · 有新版本` : `${u.Latest} · 已是最新`);
-    }).catch(() => {});
+        : !u.Latest
+          ? '—'
+          : (u.HasUpdate ? `${u.Latest} · 有新版本` : `${u.Latest} · 已是最新`);
+    };
+    api('/web/api/update-check').then((u) => paintUpdate(u, 0)).catch(() => {});
   }
 
   function storageRowsHTML(s) {

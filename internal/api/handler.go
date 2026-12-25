@@ -305,6 +305,11 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		"stream_auth", h.streamAuth.Load())
 	// 全库统计/待处理/探测/待分析计数的后台刷新统一在一个循环里。
 	go h.runOpsSnapshot()
+	// 筛选选项首次聚合要扫全库（约 0.8s）；错开启动统计后后台预热。
+	go func() {
+		time.Sleep(8 * time.Second)
+		h.prewarmFilterOptions()
+	}()
 	if h.scraper != nil {
 		go func() {
 			time.Sleep(5 * time.Second)

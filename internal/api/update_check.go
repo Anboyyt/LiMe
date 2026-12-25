@@ -13,6 +13,7 @@ import (
 
 // 版本检查：面板里提示有没有新版本。查 GitHub releases，失败静默，
 // 结果缓存 6 小时，避免匿名 API 的 60 次/小时额度被面板刷新打满。
+// 缓存过期后先返回旧结果并后台单飞刷新，不让面板请求等 GitHub。
 
 const (
 	// 只打 tag 不建 release 时 /releases/latest 会停在很旧的版本，
@@ -32,10 +33,14 @@ type updateInfo struct {
 }
 
 var updateCache struct {
-	mu   sync.Mutex
-	at   time.Time
-	info updateInfo
+	mu         sync.Mutex
+	at         time.Time
+	info       updateInfo
+	refreshing bool
 }
+
+// updateCheckFetch 供测试替换，避免测试里真的访问 GitHub。
+var updateCheckFetch = func(h *Handler) updateInfo { return h.fetchLatestRelease() }
 
 func (h *Handler) webUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
@@ -46,23 +51,40 @@ func (h *Handler) webUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := time.Now()
 	updateCache.mu.Lock()
-	if !updateCache.at.IsZero() && time.Since(updateCache.at) < updateCheckTTL {
+	if !updateCache.at.IsZero() && now.Sub(updateCache.at) < updateCheckTTL {
 		info := updateCache.info
 		updateCache.mu.Unlock()
 		writeJSON(w, http.StatusOK, info)
 		return
 	}
-	updateCache.mu.Unlock()
-
-	info := h.fetchLatestRelease()
-
-	updateCache.mu.Lock()
-	updateCache.at = time.Now()
-	updateCache.info = info
+	// 缓存过期或还没有结果：先返回已有结果（没有则返回当前版本壳），
+	// 后台单飞刷新，不让面板打开被 GitHub 请求卡住 2–5 秒。
+	info := updateCache.info
+	if updateCache.at.IsZero() {
+		info = updateInfo{
+			Current:   version.Version,
+			CheckedAt: now.UTC().Format(time.RFC3339),
+			URL:       "https://github.com/Anboyyt/LiMe/releases",
+		}
+	}
+	if !updateCache.refreshing {
+		updateCache.refreshing = true
+		go h.refreshUpdateCache()
+	}
 	updateCache.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, info)
+}
+
+func (h *Handler) refreshUpdateCache() {
+	info := updateCheckFetch(h)
+	updateCache.mu.Lock()
+	updateCache.at = time.Now()
+	updateCache.info = info
+	updateCache.refreshing = false
+	updateCache.mu.Unlock()
 }
 
 func (h *Handler) fetchLatestRelease() updateInfo {
