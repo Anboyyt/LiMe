@@ -3,10 +3,19 @@ package library
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"lime/internal/store"
+)
+
+// 资源站整季目录：Show.S02.2021.Complete.1080p...。
+// 只认被分隔符包住的独立 Sxx，不能匹配 S02E01 里的 S02。
+var (
+	reSeasonTokenDir = regexp.MustCompile(`(?i)(?:^|[.\s_\-])S\d{1,2}(?:[.\s_\-]|$)`)
+	// 标题目录（如「某剧 S01 (2020) {tmdb-1}」）不是季目录。
+	reTitleYearDir = regexp.MustCompile(`\s*\(\d{4}\)\s*(?:\{tmdb(?:id)?-\d+\})?\s*$`)
 )
 
 // 本地元数据/图片文件的识别规则。实时监控和快速扫描共用：
@@ -102,6 +111,11 @@ func isSeasonDirName(name string) bool {
 	}
 	// S01 / S1 这种写法：S 后面全是数字。
 	if len(lower) > 1 && lower[0] == 's' && allDigits(lower[1:]) {
+		return true
+	}
+	// 资源站整季目录名里带独立 Sxx，例如 Show.S02.2021.Complete.1080p。
+	// 标题目录（结尾带 (YYYY)）即使片名里含 Sxx 也不当季目录。
+	if reSeasonTokenDir.MatchString(lower) && !reTitleYearDir.MatchString(lower) {
 		return true
 	}
 	return strings.Contains(lower, "第") && strings.Contains(lower, "季")

@@ -381,6 +381,9 @@ type entry struct {
 	Poster   string
 	Backdrop string
 	Show     *nfo.Metadata // 剧集根目录的 tvshow.nfo
+	// SeriesMeta 是剧集条目（而非单集）的归并信息：TMDB ID / 剧名 / 首播年份。
+	// 单集的 .nfo 与文件名年份只代表那一集，不能拿来拆剧。
+	SeriesMeta strm.Metadata
 	// 剧集根目录的本地海报/背景图；单集目录里通常没有剧集图。
 	SeriesPoster   string
 	SeriesBackdrop string
@@ -1463,7 +1466,11 @@ func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 	meta := mergeMeta(stemMeta, urlMeta)
 
 	// 目录名比文件名更可靠：标题干净、带年份和 TMDB ID。
+	var pathMeta strm.Metadata
+	pathTitled := false
 	if pm, ok := strm.ParsePath(f.RelPath); ok {
+		pathMeta = pm
+		pathTitled = pm.Title != ""
 		if pm.Title != "" {
 			meta.Title = pm.Title
 		}
@@ -1538,6 +1545,7 @@ func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 		CTime:          f.CTime,
 		Info:           info,
 		Meta:           meta,
+		SeriesMeta:     seriesMetaFor(meta, pathMeta, pathTitled, show),
 		Local:          local,
 		Poster:         poster,
 		Backdrop:       backdrop,
@@ -1546,6 +1554,36 @@ func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 		SeriesBackdrop: seriesBackdrop,
 		MetaSig:        f.MetaSig,
 	}, nil
+}
+
+// seriesMetaFor 推导剧集条目的归并字段。单集 .nfo / 文件名里的年份是
+// 该集或该季的播出年份，同一部剧不同季经常不同（例如 S01 2019、S02 2021），
+// 不能参与剧集归并；否则没有 TMDB ID 的本地元数据库会按季拆成多个 Series。
+// 剧集年份只取 tvshow.nfo 或标题目录名里的 (YYYY)。
+func seriesMetaFor(meta, pathMeta strm.Metadata, pathTitled bool, show *nfo.Metadata) strm.Metadata {
+	sm := meta
+	if !meta.IsEpisode {
+		return sm
+	}
+	sm.Year = 0
+	sm.YearFromDir = false
+	if pathTitled && pathMeta.Year > 0 && !pathMeta.YearFromDir {
+		sm.Year = pathMeta.Year
+	}
+	// 没有标题目录（<标题 (年份)>）时，剧名以 tvshow.nfo 为准；有标题目录时
+	// 保持原有优先级，避免已有库的剧集 ID 因为 tvshow.nfo 标题不同而变化。
+	if !pathTitled && show != nil && show.Title != "" {
+		sm.Title = show.Title
+	}
+	if show != nil {
+		if show.Year > 0 {
+			sm.Year = show.Year
+		}
+		if sm.TmdbID == "" && show.TmdbID != "" {
+			sm.TmdbID = show.TmdbID
+		}
+	}
+	return sm
 }
 
 // mergeMeta 选信息更完整的一份作为主，另一份补齐空缺字段。
@@ -1662,13 +1700,22 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 	}
 
 	if meta.IsEpisode {
-		seriesName := meta.Title
+		seriesMeta := e.SeriesMeta
+		if seriesMeta.Title == "" && seriesMeta.Year == 0 && seriesMeta.TmdbID == "" {
+			seriesMeta = seriesMetaFor(meta, strm.Metadata{}, false, e.Show)
+		}
+		seriesName := seriesMeta.Title
 		if seriesName == "" {
 			seriesName = "未知剧集"
 		}
 		seriesSort := normalizeSort(seriesName)
 		seriesKey, seriesPY, seriesAbbr := pinyinKey(seriesName, seriesSort)
-		seriesID := itemID(lib.ID, "series", identityKey(meta, seriesSort))
+		seriesID := itemID(lib.ID, "series", identityKey(seriesMeta, seriesSort))
+		// 剧集条目的展示年份优先用剧集级年份；都拿不到时保持旧行为用单集年份。
+		seriesYear := seriesMeta.Year
+		if seriesYear == 0 {
+			seriesYear = meta.Year
+		}
 
 		series := &store.Item{
 			ID:             seriesID,
@@ -1680,8 +1727,8 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 			SortKey:        seriesKey,
 			Pinyin:         seriesPY,
 			PinyinAbbr:     seriesAbbr,
-			ProductionYear: meta.Year,
-			TmdbID:         meta.TmdbID,
+			ProductionYear: seriesYear,
+			TmdbID:         seriesMeta.TmdbID,
 			CreatedAt:      createdAt,
 		}
 		// 剧集图片在剧集根目录；只清根目录下失效的 local: 图片。
@@ -1975,7 +2022,7 @@ func (s *Scanner) dirIsSingleTitle(absDir string) bool {
 }
 
 // reTmdbTag 用于比较前去掉目录名里的 {tmdb-xxx}。
-var reTmdbTag = regexp.MustCompile(`\{tmdb-\d+\}`)
+var reTmdbTag = regexp.MustCompile(`\{tmdb(?:id)?-\d+\}`)
 
 // plainName 只保留字母（含中日文），用于比较目录名和文件名。
 func plainName(s string) string {

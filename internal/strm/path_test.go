@@ -105,6 +105,33 @@ func TestParsePath(t *testing.T) {
 	}
 }
 
+// 本地元数据库常见目录：标题 (年份) {tmdbid-xxx} + 资源站整季目录。
+func TestParsePathTMDBIDAndReleaseSeasonFolder(t *testing.T) {
+	rel := "有家室的男人 (2019) {tmdbid-93352}/有家室的男人.The.Family.Man.S02.2021.Complete.1080p.Amazon.WEB-DL.AVC.DDP.5.1-DBTV/The.Family.Man.S02E01.2021.1080p.Amazon.WEB-DL.AVC.DDP.5.1-DBTV.strm"
+	m, ok := ParsePath(rel)
+	if !ok {
+		t.Fatal("ok = false, want true")
+	}
+	if m.Title != "有家室的男人" || m.Year != 2019 || m.TmdbID != "93352" {
+		t.Fatalf("meta = %+v", m)
+	}
+	if m.Season != 2 || !m.SeasonExplicit {
+		t.Fatalf("season = %d explicit=%v, want 2/true", m.Season, m.SeasonExplicit)
+	}
+
+	// 季目录里的文件名没有季集信息时，也能从整季目录名拿到季号。
+	m2, ok := ParsePath("有家室的男人 (2019) {tmdbid-93352}/有家室的男人.The.Family.Man.S03.2025.Complete.1080p/x.strm")
+	if !ok || m2.Season != 3 || !m2.SeasonExplicit {
+		t.Fatalf("release folder season: ok=%v meta=%+v", ok, m2)
+	}
+
+	// 标题目录里的 S01 是片名的一部分，不能当成季号。
+	m3, ok := ParsePath("The S01 Show (2020) {tmdbid-1}/Season 1/The.S01.Show.S01E01.strm")
+	if !ok || m3.Title != "The S01 Show" || m3.Season != 1 || !m3.SeasonExplicit {
+		t.Fatalf("title with Sxx: ok=%v meta=%+v", ok, m3)
+	}
+}
+
 // 特别篇目录必须显式给出 Season 0，不能退化成“没有季信息”，
 // 否则扫描器会把特篇归到第 1 季。
 func TestParsePathSpecials(t *testing.T) {

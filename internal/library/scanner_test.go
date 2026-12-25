@@ -1,6 +1,7 @@
 package library
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -435,6 +436,168 @@ func TestScanUsesLocalNFO(t *testing.T) {
 	}
 	if movie.ScrapedAt == 0 {
 		t.Fatal("scraped_at should be set for local metadata")
+	}
+}
+
+// 本地元数据库常见布局：标题 (年份) {tmdbid-xxx} + 资源站整季目录 +
+// tvshow.nfo/每集 episodedetails。各季单集 NFO 的 <year> 是播出年份，
+// 不能让同一部剧拆成多个 Series。
+func TestScanLocalMetaSeriesSeasonsMerge(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "有家室的男人 (2019) {tmdbid-93352}")
+	showNFO := `<?xml version="1.0" encoding="utf-8"?>
+<tvshow>
+  <title>有家室的男人</title>
+  <originaltitle>द फ़ैमिली मैन</originaltitle>
+  <year>2019</year>
+  <tmdbid>93352</tmdbid>
+  <uniqueid type="tmdb">93352</uniqueid>
+  <actor><name>本地演员</name><role>主角</role></actor>
+</tvshow>`
+	if err := os.MkdirAll(showDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(showDir, "tvshow.nfo"), []byte(showNFO), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"poster.jpg", "fanart.jpg"} {
+		if err := os.WriteFile(filepath.Join(showDir, name), []byte("img"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seasons := []struct {
+		n    int
+		year int
+	}{{1, 2019}, {2, 2021}, {3, 2025}}
+	seq := 1
+	for _, s := range seasons {
+		seasonDir := filepath.Join(showDir, fmt.Sprintf(
+			"有家室的男人.The.Family.Man.S%02d.%d.Complete.1080p.Amazon.WEB-DL.AVC.DDP.5.1-DBTV", s.n, s.year))
+		for ep := 1; ep <= 2; ep++ {
+			stem := fmt.Sprintf("The.Family.Man.S%02dE%02d.%d.1080p.Amazon.WEB-DL.AVC.DDP.5.1-DBTV", s.n, ep, s.year)
+			writeStrm(t, filepath.Join(seasonDir, stem+".strm"),
+				fmt.Sprintf("http://host/strm/1/drive?drive_id=1&file_id=%d&size=100&file_name=x.mp4", seq))
+			seq++
+			epNFO := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<episodedetails>
+  <title>第%d集</title>
+  <year>%d</year>
+  <season>%d</season>
+  <episode>%d</episode>
+</episodedetails>`, ep, s.year, s.n, ep)
+			if err := os.WriteFile(filepath.Join(seasonDir, stem+".nfo"), []byte(epNFO), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seriesCount, seasonCount, episodeCount := 0, 0, 0
+	var series *store.Item
+	for _, it := range items {
+		switch it.Type {
+		case store.TypeSeries:
+			seriesCount++
+			series = it
+		case store.TypeSeason:
+			seasonCount++
+		case store.TypeEpisode:
+			episodeCount++
+		}
+	}
+	if seriesCount != 1 || seasonCount != 3 || episodeCount != 6 {
+		t.Fatalf("series=%d seasons=%d episodes=%d, want 1/3/6", seriesCount, seasonCount, episodeCount)
+	}
+	if series == nil {
+		t.Fatal("series item not found")
+	}
+	if series.Name != "有家室的男人" || series.ProductionYear != 2019 || series.TmdbID != "93352" {
+		t.Fatalf("series name/year/tmdb = %q/%d/%q", series.Name, series.ProductionYear, series.TmdbID)
+	}
+	if !strings.HasSuffix(series.ImagePath, "poster.jpg") {
+		t.Fatalf("series image = %q, want root poster.jpg", series.ImagePath)
+	}
+}
+
+// 没有 TMDB ID 时，单集 NFO 的年份也不能把不同季拆开；剧名和年份取 tvshow.nfo。
+func TestScanLocalMetaEpisodeYearDoesNotSplitSeries(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "某本地剧")
+	writeStrm(t, filepath.Join(showDir, "Season 1", "某本地剧.S01E01.strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=1&size=100&file_name=a.mp4")
+	writeStrm(t, filepath.Join(showDir, "Season 2", "某本地剧.S02E01.strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=2&size=100&file_name=b.mp4")
+	showNFO := `<?xml version="1.0" encoding="utf-8"?>
+<tvshow><title>某本地剧</title><year>2019</year></tvshow>`
+	if err := os.WriteFile(filepath.Join(showDir, "tvshow.nfo"), []byte(showNFO), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, year := range []int{2019, 2021} {
+		dir := filepath.Join(showDir, fmt.Sprintf("Season %d", i+1))
+		epNFO := fmt.Sprintf(`<episodedetails><title>第1集</title><year>%d</year><season>%d</season><episode>1</episode></episodedetails>`, year, i+1)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("某本地剧.S%02dE01.nfo", i+1)), []byte(epNFO), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seriesCount, seasonCount := 0, 0
+	var series *store.Item
+	for _, it := range items {
+		switch it.Type {
+		case store.TypeSeries:
+			seriesCount++
+			series = it
+		case store.TypeSeason:
+			seasonCount++
+		}
+	}
+	if seriesCount != 1 || seasonCount != 2 {
+		t.Fatalf("series=%d seasons=%d, want 1/2", seriesCount, seasonCount)
+	}
+	if series.Name != "某本地剧" || series.ProductionYear != 2019 {
+		t.Fatalf("series name/year = %q/%d", series.Name, series.ProductionYear)
 	}
 }
 
