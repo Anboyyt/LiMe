@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.42** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.43** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.42**。
+当前版本 **v1.23.43**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.43 | 单集/季封面与继续观看横图修复：单集没有独立剧照（默认继承剧集海报）时，DTO 的 `Primary`/`Thumb` 改用剧集背景图（16:9），竖版海报只通过 `SeriesPrimaryImageTag` 提供，修复 SenPlayer 继续观看卡片和单集列表取 `Primary` 显示竖版海报的问题；单集有自己的 TMDB 剧照时按 16:9 报 `PrimaryImageAspectRatio`（之前写死 2:3）；新增 `Thumb` 图片类型（`ImageTags.Thumb` / `ThumbImageTag` / `ThumbImageItemId` 与 `/Items/{id}/Images/Thumb` 端点），电影/剧集/单集/季的 16:9 缩略图统一走背景图；季的 DTO 继承剧集海报与背景图；自带 Web UI 的单集竖版位改用剧集海报，面板脚本版本 `app.js?v=150` |
 | v1.23.42 | 杜比视界元数据回填提速：每批 100 条、间隔 30 秒，剩余旧记录约十几分钟补完；`MediaStream` 输出字段不变 |
 | v1.23.41 | 杜比视界元数据回填调整：旧探测记录按 `updated_at` 最早的先重探，每批 50 条、间隔 2 分钟（启动 30 秒后开始），约 1 小时可补完线上 2400 余条旧杜比视界片源 |
 | v1.23.40 | 杜比视界信息兼容修复：探测解析 ffprobe 的 DOVI configuration record（profile/level/rpu/el/bl/兼容性 ID）与 HDR10+ 标记，迁移 0074 给 `media_streams` 新增对应列；`MediaStream` 按 Jellyfin `GetVideoColorRange` 规则返回细分的 `VideoRangeType`（`DOVIWithHDR10` / `DOVIWithHDR10Plus` / `DOVIWithSDR` / `DOVIWithHLG` / `DOVIWithEL` 等）、`VideoDoViTitle`（如 `Dolby Vision Profile 8.1 (HDR10)`）、`DvProfile` 等字段，视频轨 `DisplayTitle` 改为 Jellyfin 风格的 `4K HEVC Dolby Vision Profile 8.1 (HDR10)`，修复 SenPlayer 媒体信息把杜比视界显示成 HDR 的问题；旧探测记录由后台低优先级重探回填 |
