@@ -53,33 +53,64 @@ func cachedMem() (alloc, sys uint64) {
 	return memCache.alloc, memCache.sys
 }
 
+// deepHealthDBTimeout 是 /health/deep 等待数据库应答的上限。
+const deepHealthDBTimeout = 2 * time.Second
+
+// probeWithTimeout 在独立 goroutine 里执行 probe，最多等 timeout。
+// 慢盘/写锁竞争时 SQLite 驱动不一定能及时响应 context 取消，只靠
+// QueryRowContext 的超时会把整个健康检查拖到几十秒。
+func probeWithTimeout(ctx context.Context, timeout time.Duration, probe func(context.Context) error) (err error, timedOut bool) {
+	done := make(chan error, 1)
+	go func() { done <- probe(ctx) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err, false
+	case <-timer.C:
+		return nil, true
+	}
+}
+
+// dbPing 探测数据库能否在超时内应答。上一次探测还卡在 SQLite 里时直接判
+// 超时，不再新建 goroutine，避免每次健康检查都堆积一个卡死的查询。
+func (h *Handler) dbPing(ctx context.Context, timeout time.Duration) (ok bool, latency time.Duration, timedOut bool) {
+	if !h.dbPingBusy.CompareAndSwap(false, true) {
+		return false, 0, true
+	}
+	start := time.Now()
+	err, timedOut := probeWithTimeout(ctx, timeout, func(ctx context.Context) error {
+		defer h.dbPingBusy.Store(false)
+		var one int
+		return h.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+	})
+	return !timedOut && err == nil, time.Since(start), timedOut
+}
+
 // deepHealth 给容器 healthcheck 和排查用：确认数据库能应答，同时带一份
 // 运行时快照。整体 2 秒上限，数据库卡死时直接判 degraded，不会把容器挂着。
 func (h *Handler) deepHealth(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), deepHealthDBTimeout)
 	defer cancel()
 
-	start := time.Now()
-	dbOK := true
-	var one int
-	if err := h.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil {
-		dbOK = false
-	}
-	latency := time.Since(start).Milliseconds()
-
+	dbOK, latency, timedOut := h.dbPing(ctx, deepHealthDBTimeout)
 	alloc, sys := cachedMem()
 	status := "ok"
 	code := http.StatusOK
-	if !dbOK || latency > 2000 {
+	if !dbOK || latency > deepHealthDBTimeout {
 		status = "degraded"
 		code = http.StatusServiceUnavailable
+	}
+	dbInfo := map[string]any{"ok": dbOK, "latency_ms": latency.Milliseconds()}
+	if timedOut {
+		dbInfo["timeout"] = true
 	}
 	payload := map[string]any{
 		"status":         status,
 		"name":           "LiMe",
 		"version":        version.Version,
 		"uptime_seconds": int(time.Since(h.startedAt).Seconds()),
-		"db":             map[string]any{"ok": dbOK, "latency_ms": latency},
+		"db":             dbInfo,
 		"goroutines":     runtime.NumGoroutine(),
 		"memory":         map[string]any{"alloc_mb": alloc >> 20, "sys_mb": sys >> 20},
 	}

@@ -52,6 +52,9 @@ type Watcher struct {
 	lastRecover   atomic.Int64
 	recovering    atomic.Bool
 	watchLimit    atomic.Int64
+
+	// onInitialDone 在首次 watch 注册完成或 watcher 提前退出后调用。
+	onInitialDone func()
 }
 
 // WatchStatus 是实时监控的状态快照，/health/deep 用它暴露降级信息。
@@ -147,12 +150,20 @@ func NewWatcher(db *store.DB, scanner *Scanner, log *slog.Logger, debounce time.
 	}
 }
 
+// markInitialDone 通知等待首次 watch 注册的启动任务。
+func (w *Watcher) markInitialDone() {
+	if w.onInitialDone != nil {
+		w.onInitialDone()
+	}
+}
+
 // Run 阻塞运行，直到 ctx 取消。启动时递归给所有库目录加 watch，
 // 之后按 debounce 窗口批量解析变化的 .strm。
 func (w *Watcher) Run(ctx context.Context) {
 	fsw, err := fsnotify.NewWatcher()
 	if err != nil {
 		w.log.Error("realtime monitor init failed", "err", err)
+		w.markInitialDone()
 		return
 	}
 	defer func() { _ = fsw.Close() }()
@@ -165,6 +176,7 @@ func (w *Watcher) Run(ctx context.Context) {
 	// 库路径的父目录也要 watch：库整体被删除/改名时，只有父目录能收到事件。
 	w.addParentWatches(fsw, roots)
 	w.warnWatchUsage()
+	w.markInitialDone()
 	w.log.Info("realtime monitor watching", "event", "watch.start", "roots", len(roots), "dirs", w.WatchDirs())
 
 	// 启动后补一次对账，把停机期间漏掉的增删补上。

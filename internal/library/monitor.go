@@ -22,6 +22,11 @@ type Monitor struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	watcher *Watcher
+
+	// initialDone 在首次 watch 注册完成、监控未启用或停止后关闭，
+	// 启动期的重 IO 任务靠它错峰。
+	initialDone chan struct{}
+	initialOnce sync.Once
 }
 
 // WatchDirs 返回当前实时监控注册的目录数；未启用时返回 0。
@@ -48,7 +53,23 @@ func (m *Monitor) WatchStatus() WatchStatus {
 
 // NewMonitor 创建实时监控控制器；defOn 是没有运行时设置时的默认值。
 func NewMonitor(db *store.DB, scanner *Scanner, log *slog.Logger, defOn bool, onIngest func([]string)) *Monitor {
-	return &Monitor{db: db, scanner: scanner, log: log, defOn: defOn, onIngest: onIngest}
+	return &Monitor{
+		db: db, scanner: scanner, log: log, defOn: defOn, onIngest: onIngest,
+		initialDone: make(chan struct{}),
+	}
+}
+
+// WaitInitialWatch 阻塞到首次 watch 注册完成；监控未启用、被停止或 ctx
+// 取消时也会返回。启动期的维护/补数据任务用它在后面排队，避免同时抢磁盘。
+func (m *Monitor) WaitInitialWatch(ctx context.Context) {
+	select {
+	case <-m.initialDone:
+	case <-ctx.Done():
+	}
+}
+
+func (m *Monitor) markInitialDone() {
+	m.initialOnce.Do(func() { close(m.initialDone) })
 }
 
 // Enabled 返回当前生效的开关：数据库设置优先，其次用默认值。
@@ -83,6 +104,7 @@ func (m *Monitor) Run(ctx context.Context) {
 	if m.Enabled() {
 		m.start()
 	} else {
+		m.markInitialDone()
 		m.log.Info("realtime monitor disabled")
 	}
 	<-ctx.Done()
@@ -104,12 +126,14 @@ func (m *Monitor) start() {
 	m.cancel = cancel
 	m.done = done
 	w := NewWatcher(m.db, m.scanner, m.log, 0, m.onIngest)
+	w.onInitialDone = m.markInitialDone
 	m.watcher = w
 	m.mu.Unlock()
 
 	m.log.Info("realtime monitor enabled")
 	go func() {
 		defer close(done)
+		defer m.markInitialDone()
 		w.Run(ctx)
 	}()
 }

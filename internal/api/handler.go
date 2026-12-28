@@ -169,6 +169,8 @@ type Handler struct {
 
 	healthMu      sync.Mutex
 	healthAlertAt map[string]time.Time
+	// /health/deep 的 DB 探测单飞：上一次还卡在 SQLite 里时不再新建查询。
+	dbPingBusy atomic.Bool
 
 	// SegmentPendingCount 会扫 26 万条目；设置页每次打开都查会卡 1-2 秒。
 	// 缓存 5 分钟，过期后后台刷新，页面先拿旧值。

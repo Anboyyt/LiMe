@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.44** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.45** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.44**。
+当前版本 **v1.23.45**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.45 | 启动期健康检查与重 IO 任务错峰（接口与响应字段无变化）：`/health/deep` 的数据库探测改为独立 goroutine + 2 秒超时兜底（超时响应带 `db.timeout=true`），慢盘或写锁竞争时 SQLite 驱动不响应 context 取消也不会把健康检查拖到几十秒、导致容器被判 unhealthy，且同一时间只保留一个探测查询；启动期维护与补数据任务改为等增量首扫和实时监控首次加 watch 都完成后再执行，避免慢盘上三件事同时走盘；拆分扫描主流程 `scanLibrary`（原 481 行 / 圈复杂度 88）为遍历、写库、收尾三段（`scanState` / `scanApply` + `walkScanRoots` / `applyScanResults` / `finishFastScan` / `finishFullScan`），行为不变 |
 | v1.23.44 | 代码质量与稳定性加固（接口与响应字段无变化）：修复 store 层与导入工具中 `rows`/`stmt` 提前返回未关闭、漏查 `rows.Err()` 的资源泄漏和静默错误隐患，`rows.Close()` 统一改为 `defer`；CI 门禁新增 `gofmt`、`go vet` 与 golangci-lint（启用 `sqlclosecheck`、`rowserrcheck`、`bodyclose`、`errorlint`、`gocritic`、`misspell`），并清理全部基线告警（死代码、错误包装、nil context 等）；把设置接口 `webSettings`（原 1077 行）与后台任务接口 `webTasksActive` / `webTaskAction`（原 481 / 333 行）按领域拆成小函数，便于维护和测试 |
 | v1.23.43 | 单集/季封面与继续观看横图修复：单集没有独立剧照（默认继承剧集海报）时，DTO 的 `Primary`/`Thumb` 改用剧集背景图（16:9），竖版海报只通过 `SeriesPrimaryImageTag` 提供，修复 SenPlayer 继续观看卡片和单集列表取 `Primary` 显示竖版海报的问题；单集有自己的 TMDB 剧照时按 16:9 报 `PrimaryImageAspectRatio`（之前写死 2:3）；新增 `Thumb` 图片类型（`ImageTags.Thumb` / `ThumbImageTag` / `ThumbImageItemId` 与 `/Items/{id}/Images/Thumb` 端点），电影/剧集/单集/季的 16:9 缩略图统一走背景图；季的 DTO 继承剧集海报与背景图；自带 Web UI 的单集竖版位改用剧集海报，面板脚本版本 `app.js?v=150` |
 | v1.23.42 | 杜比视界元数据回填提速：每批 100 条、间隔 30 秒，剩余旧记录约十几分钟补完；`MediaStream` 输出字段不变 |

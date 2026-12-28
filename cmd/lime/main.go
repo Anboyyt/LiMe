@@ -223,54 +223,8 @@ func main() {
 	// 老库升级后的补数据任务放后台：100 万条目时拼音/评分/persons 可能要几分钟，
 	// 不能卡住 HTTP 启动。它们和启动扫描都是批量写，必须等扫描结束再跑，
 	// 否则两边抢 SQLite 唯一写锁，扫描批次会因 busy_timeout 静默失败。
+	// 具体排队顺序见下面 monitor 创建后的 waitStartupIO。
 	scanDone := make(chan struct{})
-	go func() {
-		<-scanDone
-		if !nightly.Lock(context.Background(), "startup-backfills") {
-			return
-		}
-		defer nightly.Unlock("startup-backfills")
-		start := time.Now()
-		logger.Info("startup backfills begin", "event", "startup.backfill_begin")
-		if err := db.BackfillRatingScores(); err != nil {
-			logger.Warn("backfill rating scores", "err", err)
-		}
-		if n, err := db.BackfillPinyin(); err != nil {
-			logger.Warn("backfill pinyin", "err", err)
-		} else if n > 0 {
-			logger.Info("pinyin sort keys built", "items", n)
-		}
-		personStart := time.Now()
-		n, err := db.BackfillPersonsFromItems()
-		if err != nil {
-			logger.Warn("backfill persons", "err", err)
-		} else if n > 0 {
-			logger.Info("persons index built", "persons", n, "dur", time.Since(personStart).String())
-		}
-		if n, err := db.BackfillItemPersons(); err != nil {
-			logger.Warn("backfill item persons", "err", err)
-		} else if n > 0 {
-			logger.Info("item persons index built", "rows", n, "dur", time.Since(personStart).String())
-		}
-		if n, err := db.BackfillItemPersonActors(); err != nil {
-			logger.Warn("backfill item person actors", "err", err)
-		} else if n > 0 {
-			logger.Info("item person actor flags built", "rows", n, "dur", time.Since(personStart).String())
-		}
-		if n, err := db.NormalizeItemGenres(); err != nil {
-			logger.Warn("normalize item genres", "err", err)
-		} else if n > 0 {
-			logger.Info("item genres normalized", "items", n)
-		}
-		if n, err := db.BackfillItemGenres(); err != nil {
-			logger.Warn("backfill item genres", "err", err)
-		} else if n > 0 {
-			logger.Info("item genres index built", "rows", n, "dur", time.Since(personStart).String())
-		}
-		_ = db.Optimize()
-		logger.Info("startup backfills done", "event", "startup.backfill_done",
-			"dur", time.Since(start).Round(time.Millisecond).String())
-	}()
 
 	if err := db.EnsureAdmin(cfg.AdminUser, cfg.AdminPass); err != nil {
 		logger.Error("ensure admin", "err", err)
@@ -372,7 +326,6 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go runStartupMaintenance(ctx, db, baseLogger)
 
 	// handler 在 monitor 之后创建，用指针让 onIngest 回调能拿到 prober。
 	var apiHandler *api.Handler
@@ -383,6 +336,68 @@ func main() {
 			apiHandler.EnqueueIngestedItems(ids)
 		}
 	})
+	// 启动期重 IO 任务错峰：首扫（增量）和实时监控首次加 watch 先走，
+	// 维护/补数据等两者都结束再开始。慢盘上几件事同时走盘会把 /health/deep
+	// 拖到几十秒、容器被判 unhealthy；实时监控本身不延后，避免停机期间的
+	// 变更落在「扫描已走过、watch 还没加上」的空档里。监控关闭时
+	// WaitInitialWatch 立即返回，没有媒体库时不等待。
+	waitStartupIO := func() {
+		<-scanDone
+		if len(libs) > 0 {
+			monitor.WaitInitialWatch(ctx)
+		}
+	}
+	go func() {
+		waitStartupIO()
+		runStartupMaintenance(ctx, db, baseLogger)
+	}()
+	go func() {
+		waitStartupIO()
+		if !nightly.Lock(ctx, "startup-backfills") {
+			return
+		}
+		defer nightly.Unlock("startup-backfills")
+		start := time.Now()
+		logger.Info("startup backfills begin", "event", "startup.backfill_begin")
+		if err := db.BackfillRatingScores(); err != nil {
+			logger.Warn("backfill rating scores", "err", err)
+		}
+		if n, err := db.BackfillPinyin(); err != nil {
+			logger.Warn("backfill pinyin", "err", err)
+		} else if n > 0 {
+			logger.Info("pinyin sort keys built", "items", n)
+		}
+		personStart := time.Now()
+		n, err := db.BackfillPersonsFromItems()
+		if err != nil {
+			logger.Warn("backfill persons", "err", err)
+		} else if n > 0 {
+			logger.Info("persons index built", "persons", n, "dur", time.Since(personStart).String())
+		}
+		if n, err := db.BackfillItemPersons(); err != nil {
+			logger.Warn("backfill item persons", "err", err)
+		} else if n > 0 {
+			logger.Info("item persons index built", "rows", n, "dur", time.Since(personStart).String())
+		}
+		if n, err := db.BackfillItemPersonActors(); err != nil {
+			logger.Warn("backfill item person actors", "err", err)
+		} else if n > 0 {
+			logger.Info("item person actor flags built", "rows", n, "dur", time.Since(personStart).String())
+		}
+		if n, err := db.NormalizeItemGenres(); err != nil {
+			logger.Warn("normalize item genres", "err", err)
+		} else if n > 0 {
+			logger.Info("item genres normalized", "items", n)
+		}
+		if n, err := db.BackfillItemGenres(); err != nil {
+			logger.Warn("backfill item genres", "err", err)
+		} else if n > 0 {
+			logger.Info("item genres index built", "rows", n, "dur", time.Since(personStart).String())
+		}
+		_ = db.Optimize()
+		logger.Info("startup backfills done", "event", "startup.backfill_done",
+			"dur", time.Since(start).Round(time.Millisecond).String())
+	}()
 
 	handler, apiHandler, err := api.New(cfg, db, baseLogger, scanner, scraper, monitor)
 	if err != nil {
@@ -390,9 +405,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 实时监控先启动：它只负责加 inotify watch 和收集事件，启动对账会
+	// 实时监控先启动：它负责加 inotify watch 和收集事件，启动对账会
 	// 自己等扫描结束（reconcile 里有 scanner.Status().Running 判断），
 	// 因此扫描期间的新增/删除不会丢，也不会和扫描抢写锁。
+	// 维护/补数据任务会等首扫和首次 watch 注册都完成（见 waitStartupIO）。
 	if len(libs) > 0 {
 		go monitor.Run(ctx)
 	}
