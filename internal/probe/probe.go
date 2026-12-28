@@ -915,7 +915,7 @@ func (p *Prober) runDoViBackfill() {
 			}
 			continue
 		}
-		srcs, err := p.db.SourcesDoViReprobe(50)
+		srcs, err := p.db.SourcesDoViReprobe(100)
 		if err != nil {
 			p.log.Warn("dovi backfill query failed", "err", err)
 			if !p.sleep(10 * time.Minute) {
@@ -942,7 +942,7 @@ func (p *Prober) runDoViBackfill() {
 			}
 		}
 		p.log.Info("dovi backfill queued", "sources", len(srcs), "queued", queued)
-		if !p.sleep(2 * time.Minute) {
+		if !p.sleep(30 * time.Second) {
 			return
 		}
 	}
