@@ -375,6 +375,7 @@ ORDER BY item_id, sort_rank, size DESC, id`, args...)
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var (
 				s   MediaSource
@@ -385,14 +386,12 @@ ORDER BY item_id, sort_rank, size DESC, id`, args...)
 				&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
 				&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
 			); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			s.UpdatedAt = time.Unix(upd, 0)
 			out[s.ItemID] = append(out[s.ItemID], &s)
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -478,16 +477,15 @@ ORDER BY source_id, stream_index`, args...)
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			s, err := scanMediaStream(rows)
 			if err != nil {
-				rows.Close()
 				return nil, err
 			}
 			out[s.SourceID] = append(out[s.SourceID], s)
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -609,35 +607,41 @@ func (d *DB) BackfillSourceCTimes(pairs []SourceCTime) (int64, error) {
 		if end > len(pairs) {
 			end = len(pairs)
 		}
-		tx, err := d.Begin()
+		n, err := d.backfillSourceCTimeChunk(pairs[start:end])
+		total += n
 		if err != nil {
-			return total, err
-		}
-		stmt, err := tx.Prepare(`UPDATE media_sources SET strm_ctime = ? WHERE strm_path = ? AND strm_ctime = 0`)
-		if err != nil {
-			_ = tx.Rollback()
-			return total, err
-		}
-		for _, p := range pairs[start:end] {
-			res, err := stmt.Exec(p.CTime, p.Path)
-			if err != nil {
-				_ = stmt.Close()
-				_ = tx.Rollback()
-				return total, err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				total += n
-			}
-		}
-		if err := stmt.Close(); err != nil {
-			_ = tx.Rollback()
-			return total, err
-		}
-		if err := tx.Commit(); err != nil {
 			return total, err
 		}
 	}
 	return total, nil
+}
+
+// backfillSourceCTimeChunk 更新单批片源的 ctime，事务与语句都在本函数内关闭。
+func (d *DB) backfillSourceCTimeChunk(pairs []SourceCTime) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE media_sources SET strm_ctime = ? WHERE strm_path = ? AND strm_ctime = 0`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	var n int64
+	for _, p := range pairs {
+		res, err := stmt.Exec(p.CTime, p.Path)
+		if err != nil {
+			return 0, err
+		}
+		if k, _ := res.RowsAffected(); k > 0 {
+			n += k
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // ForEachSourcePath 流式遍历某个库的片源路径，避免一次性加载全部路径。
@@ -684,21 +688,10 @@ JOIN items i ON i.id = src.item_id`
 		args = toAnyArgs(libraryIDs)
 	}
 	for _, typ := range []string{"Audio", "Subtitle"} {
-		rows, qerr := d.Query(`SELECT DISTINCT lower(ms.language) AS lang `+join+where+
-			` AND ms.type = ? ORDER BY lang`, append(append([]any{}, args...), typ)...)
+		out, qerr := d.mediaStreamLanguagesForType(join, where, args, typ)
 		if qerr != nil {
 			return nil, nil, qerr
 		}
-		out := make([]string, 0, 8)
-		for rows.Next() {
-			var lang string
-			if serr := rows.Scan(&lang); serr != nil {
-				_ = rows.Close()
-				return nil, nil, serr
-			}
-			out = append(out, lang)
-		}
-		_ = rows.Close()
 		if typ == "Audio" {
 			audio = out
 		} else {
@@ -706,6 +699,29 @@ JOIN items i ON i.id = src.item_id`
 		}
 	}
 	return audio, subtitle, nil
+}
+
+// mediaStreamLanguagesForType 查询单种轨道类型出现过的语言。
+func (d *DB) mediaStreamLanguagesForType(join, where string, args []any, typ string) ([]string, error) {
+	queryArgs := append(append([]any{}, args...), typ)
+	rows, err := d.Query(`SELECT DISTINCT lower(ms.language) AS lang `+join+where+
+		` AND ms.type = ? ORDER BY lang`, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0, 8)
+	for rows.Next() {
+		var lang string
+		if err := rows.Scan(&lang); err != nil {
+			return nil, err
+		}
+		out = append(out, lang)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SourcesMissingRuntime 取「条目没有时长、片源还没探测成功」的片源，

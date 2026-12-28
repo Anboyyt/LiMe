@@ -27,57 +27,71 @@ func (d *DB) BackfillPinyin() (int, error) {
 	const batch = 5000
 	lastID := ""
 	for {
-		type row struct{ id, name, sortName string }
-		rows, err := d.Query(`SELECT id, name, sort_name FROM items
-			WHERE id > ? AND sort_key = '' AND type IN ('Movie', 'Series')
-			ORDER BY id LIMIT ?`, lastID, batch)
+		items, err := d.pinyinBatch(lastID, batch)
 		if err != nil {
 			return total, err
 		}
-		var items []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.name, &r.sortName); err != nil {
-				rows.Close()
-				return total, err
-			}
-			items = append(items, r)
-		}
-		rows.Close()
 		if len(items) == 0 {
 			break
 		}
 		lastID = items[len(items)-1].id
-
-		tx, err := d.Begin()
-		if err != nil {
-			return total, err
-		}
-		stmt, err := tx.Prepare(`UPDATE items SET sort_key = ?, pinyin = ?, pinyin_abbr = ? WHERE id = ?`)
-		if err != nil {
-			_ = tx.Rollback()
-			return total, err
-		}
-		for _, r := range items {
-			full, abbr := pinyin.Key(r.name)
-			key := full
-			if key == "" {
-				key = r.sortName
-			}
-			if key == "" {
-				key = r.id // 名字和排序名都空的脏数据，至少别留空键
-			}
-			if _, err := stmt.Exec(key, full, abbr, r.id); err != nil {
-				_ = stmt.Close()
-				_ = tx.Rollback()
-				return total, err
-			}
-		}
-		_ = stmt.Close()
-		if err := tx.Commit(); err != nil {
+		if err := d.applyPinyinBatch(items); err != nil {
 			return total, err
 		}
 		total += len(items)
 	}
 	return total, nil
+}
+
+type pinyinRow struct{ id, name, sortName string }
+
+// pinyinBatch 按主键取一批还没补排序键的电影/剧集。
+func (d *DB) pinyinBatch(lastID string, batch int) ([]pinyinRow, error) {
+	rows, err := d.Query(`SELECT id, name, sort_name FROM items
+		WHERE id > ? AND sort_key = '' AND type IN ('Movie', 'Series')
+		ORDER BY id LIMIT ?`, lastID, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pinyinRow
+	for rows.Next() {
+		var r pinyinRow
+		if err := rows.Scan(&r.id, &r.name, &r.sortName); err != nil {
+			return nil, err
+		}
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// applyPinyinBatch 把一批条目的拼音排序键写进库。
+func (d *DB) applyPinyinBatch(items []pinyinRow) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE items SET sort_key = ?, pinyin = ?, pinyin_abbr = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, r := range items {
+		full, abbr := pinyin.Key(r.name)
+		key := full
+		if key == "" {
+			key = r.sortName
+		}
+		if key == "" {
+			key = r.id // 名字和排序名都空的脏数据，至少别留空键
+		}
+		if _, err := stmt.Exec(key, full, abbr, r.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

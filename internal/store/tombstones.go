@@ -94,18 +94,17 @@ FROM source_tombstones ORDER BY id`)
 	if err != nil {
 		return 0, err
 	}
+	defer rows.Close()
 	var list []tombstoneRow
 	for rows.Next() {
 		var t tombstoneRow
 		if err := rows.Scan(&t.id, &t.oldItemID, &t.itemType, &t.driveID, &t.cloudFileID, &t.sha1,
 			&t.tmdbID, &t.code, &t.seriesID, &t.seasonID, &t.index, &t.parentIndex); err != nil {
-			rows.Close()
 			return 0, err
 		}
 		list = append(list, t)
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return 0, err
 	}

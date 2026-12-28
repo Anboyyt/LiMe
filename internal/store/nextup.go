@@ -136,13 +136,13 @@ ORDER BY w.last_at DESC`
 	if err != nil {
 		return nil, 0, err
 	}
+	defer rows.Close()
 	var seriesOrder []string
 	nextBySeries := make(map[string]string)
 	for rows.Next() {
 		var sid string
 		var nextID sql.NullString
 		if err := rows.Scan(&sid, &nextID); err != nil {
-			rows.Close()
 			return nil, 0, err
 		}
 		seriesOrder = append(seriesOrder, sid)
@@ -151,10 +151,8 @@ ORDER BY w.last_at DESC`
 		}
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, 0, err
 	}
-	rows.Close()
 
 	// 全剧看完：没开重看就不出现；开了则按最近一次播放的位置继续。
 	if opts.IncludeRewatching {
@@ -274,11 +272,11 @@ WHERE r.rn = 1`
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var sid string
 			var nextID sql.NullString
 			if err := rows.Scan(&sid, &nextID); err != nil {
-				rows.Close()
 				return err
 			}
 			if nextID.Valid && nextID.String != "" {
@@ -286,10 +284,8 @@ WHERE r.rn = 1`
 			}
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
 			return err
 		}
-		rows.Close()
 	}
 	return nil
 }
@@ -330,16 +326,15 @@ func (d *DB) filterItemIDs(ids, libraryIDs []string, maxRating int) ([]string, e
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			keep[id] = struct{}{}
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}

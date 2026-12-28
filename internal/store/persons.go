@@ -100,16 +100,15 @@ func (d *DB) PersonImageURLsByIDs(ids []string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id, url string
 			if err := rows.Scan(&id, &url); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			out[id] = url
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -146,16 +145,15 @@ func (d *DB) PersonNamesByIDs(ids []string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id, name string
 			if err := rows.Scan(&id, &name); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			out[id] = name
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}

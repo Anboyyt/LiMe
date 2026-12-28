@@ -36,17 +36,19 @@ LIMIT 2`, "lib")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer planRows.Close()
 	var plan strings.Builder
 	for planRows.Next() {
 		var id, parent, notused int
 		var detail string
 		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
-			planRows.Close()
 			t.Fatal(err)
 		}
 		plan.WriteString(detail + "\n")
 	}
-	_ = planRows.Close()
+	if err := planRows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(plan.String(), "idx_items_lib_type_ep_order") {
 		t.Fatalf("plan did not use idx_items_lib_type_ep_order:\n%s", plan.String())
 	}
@@ -85,17 +87,19 @@ SELECT id FROM items WHERE library_id = ? AND type = 'Series' ORDER BY created_a
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer seriesPlan.Close()
 	var seriesPlanText strings.Builder
 	for seriesPlan.Next() {
 		var id, parent, notused int
 		var detail string
 		if err := seriesPlan.Scan(&id, &parent, &notused, &detail); err != nil {
-			seriesPlan.Close()
 			t.Fatal(err)
 		}
 		seriesPlanText.WriteString(detail + "\n")
 	}
-	_ = seriesPlan.Close()
+	if err := seriesPlan.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(seriesPlanText.String(), "idx_items_lib_type_ep_order") {
 		t.Fatalf("Series list should not use episode order index:\n%s", seriesPlanText.String())
 	}

@@ -21,17 +21,16 @@ WHERE i.type = 'Movie'
 	if err != nil {
 		return 0, err
 	}
+	defer rows.Close()
 	type orphan struct{ id, name string }
 	var list []orphan
 	for rows.Next() {
 		var o orphan
 		if err := rows.Scan(&o.id, &o.name); err != nil {
-			rows.Close()
 			return 0, err
 		}
 		list = append(list, o)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}

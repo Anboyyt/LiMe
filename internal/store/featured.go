@@ -26,17 +26,16 @@ LIMIT 500`, TypeMovie, TypeSeries)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	candidates := make([]*Item, 0, 500)
 	for rows.Next() {
 		var id, libID string
 		if err := rows.Scan(&id, &libID); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		candidates = append(candidates, &Item{ID: id, LibraryID: libID})
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}

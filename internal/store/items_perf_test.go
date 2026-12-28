@@ -89,7 +89,7 @@ func TestQueryItemsRandomWithSkipTotalStillRandom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = stmt.Close()
+	defer stmt.Close()
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}

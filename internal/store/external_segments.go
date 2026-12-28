@@ -77,11 +77,11 @@ func (d *DB) ApplyExternalSegments(itemID string, segs []MediaSegment, provider,
 	if err != nil {
 		return false, err
 	}
+	defer rows.Close()
 	manualTypes := make(map[string]bool, 2)
 	for rows.Next() {
 		var src, typ string
 		if err := rows.Scan(&src, &typ); err != nil {
-			rows.Close()
 			return false, err
 		}
 		if src == "manual" {
@@ -90,15 +90,12 @@ func (d *DB) ApplyExternalSegments(itemID string, segs []MediaSegment, provider,
 		}
 		if src != provider {
 			// 已有章节/指纹结果，外部数据不覆盖，避免把更贴近本文件的标记换掉。
-			rows.Close()
 			return false, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return false, err
 	}
-	rows.Close()
 
 	if _, err := tx.Exec(`DELETE FROM media_segments WHERE item_id = ? AND source = ?`, itemID, provider); err != nil {
 		return false, err

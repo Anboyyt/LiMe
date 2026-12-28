@@ -100,16 +100,15 @@ ORDER BY l.sort_order, l.name`)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var l LibraryStat
 		if err := rows.Scan(&l.ID, &l.Name, &l.Path, &l.Kind, &l.Items); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		s.Libraries = append(s.Libraries, l)
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -133,20 +132,19 @@ ORDER BY l.sort_order, l.name`)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var (
 			typ string
 			n   int64
 		)
 		if err := rows.Scan(&typ, &n); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		s.ItemsByType[typ] = n
 		s.TotalItems += n
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}

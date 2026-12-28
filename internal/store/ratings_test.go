@@ -88,6 +88,7 @@ func TestBackfillRatingScoresUsesPartialIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
 	found := false
 	for rows.Next() {
 		var id, parent, notused int
@@ -99,7 +100,9 @@ func TestBackfillRatingScoresUsesPartialIndex(t *testing.T) {
 			found = true
 		}
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if !found {
 		t.Fatal("BackfillRatingScores should use idx_items_rating_score_zero")
 	}

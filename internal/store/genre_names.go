@@ -110,17 +110,16 @@ ORDER BY id LIMIT 400`, lastID)
 		if err != nil {
 			return changed, err
 		}
+		defer rows.Close()
 		type row struct{ id, genres string }
 		batch := make([]row, 0, 400)
 		for rows.Next() {
 			var r row
 			if err := rows.Scan(&r.id, &r.genres); err != nil {
-				rows.Close()
 				return changed, err
 			}
 			batch = append(batch, r)
 		}
-		rows.Close()
 		if err := rows.Err(); err != nil {
 			return changed, err
 		}

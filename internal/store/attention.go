@@ -116,19 +116,18 @@ LIMIT ?`, TypeMovie, TypeSeries, limit)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	type key struct{ id, typ string }
 	keys := make([]key, 0, 16)
 	for rows.Next() {
 		var k key
 		var n int
 		if err := rows.Scan(&k.id, &k.typ, &n); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		keys = append(keys, k)
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}

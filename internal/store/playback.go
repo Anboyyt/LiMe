@@ -297,6 +297,7 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var (
 				ps  Playstate
@@ -305,7 +306,6 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 				upd int64
 			)
 			if err := rows.Scan(&ps.ItemID, &ps.PositionTicks, &pl, &fav, &upd); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			ps.Played = pl != 0
@@ -314,7 +314,6 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 			out[ps.ItemID] = ps
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -474,17 +473,16 @@ GROUP BY series_id, type`, args...)
 			if err != nil {
 				return nil, err
 			}
+			defer rows.Close()
 			for rows.Next() {
 				var id string
 				var n int
 				if err := rows.Scan(&id, &n); err != nil {
-					rows.Close()
 					return nil, err
 				}
 				totals[id] = n
 			}
 			err = rows.Err()
-			rows.Close()
 			if err != nil {
 				return nil, err
 			}
@@ -508,17 +506,16 @@ GROUP BY series_id`, args...)
 			if err != nil {
 				return nil, err
 			}
+			defer rows.Close()
 			for rows.Next() {
 				var id string
 				var n int
 				if err := rows.Scan(&id, &n); err != nil {
-					rows.Close()
 					return nil, err
 				}
 				watched[id] = n
 			}
 			err = rows.Err()
-			rows.Close()
 			if err != nil {
 				return nil, err
 			}
@@ -562,6 +559,7 @@ GROUP BY i.` + column
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var (
 				id    string
@@ -569,13 +567,11 @@ GROUP BY i.` + column
 				unwat int
 			)
 			if err := rows.Scan(&id, &total, &unwat); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			out[id] = WatchProgress{Unplayed: unwat, Total: total}
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}

@@ -221,6 +221,7 @@ func (d *DB) ListLibraries() ([]*Library, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	out := make([]*Library, 0, 4)
 	ids := make([]string, 0, 4)
 	for rows.Next() {
@@ -229,7 +230,6 @@ func (d *DB) ListLibraries() ([]*Library, error) {
 			createdAt int64
 		)
 		if err := rows.Scan(&lib.ID, &lib.Name, &lib.Path, &lib.Kind, &createdAt); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		lib.CreatedAt = time.Unix(createdAt, 0)
@@ -237,10 +237,8 @@ func (d *DB) ListLibraries() ([]*Library, error) {
 		ids = append(ids, lib.ID)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
-	rows.Close()
 
 	paths, err := d.pathsForLibraries(ids)
 	if err != nil {

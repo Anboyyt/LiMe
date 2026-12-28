@@ -11,6 +11,8 @@ linters:
     - errorlint
     - gocritic
     - misspell
+    - rowserrcheck
+    - sqlclosecheck
   settings:
     errcheck:
       # 清理类调用（Close / Remove / 写响应）的返回值统一忽略：

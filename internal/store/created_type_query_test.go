@@ -38,17 +38,19 @@ WHERE type IN (?, ?) ORDER BY created_at DESC LIMIT 2`, TypeMovie, TypeSeries)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer planRows.Close()
 	var plan strings.Builder
 	for planRows.Next() {
 		var id, parent, notused int
 		var detail string
 		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
-			planRows.Close()
 			t.Fatal(err)
 		}
 		plan.WriteString(detail + "\n")
 	}
-	_ = planRows.Close()
+	if err := planRows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(plan.String(), "idx_items_created_type") {
 		t.Fatalf("plan did not use idx_items_created_type:\n%s", plan.String())
 	}

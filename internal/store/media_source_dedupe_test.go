@@ -126,6 +126,9 @@ WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`, "
 		}
 		plan.WriteString(detail)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(plan.String(), "idx_media_sources_cloud") {
 		t.Fatalf("delete should use partial index, plan = %s", plan.String())
 	}

@@ -69,6 +69,75 @@ type agg struct {
 	updated int64
 }
 
+type embyRec struct {
+	userID  int
+	path    string
+	played  bool
+	pos     int64
+	fav     bool
+	updated int64
+}
+
+// loadEmbyUsers 读取 Emby users.db 里的本地用户。
+func loadEmbyUsers(db *sql.DB) (map[int]embyUser, error) {
+	users := map[int]embyUser{}
+	rows, err := db.Query(`SELECT Id, data FROM LocalUsersv2`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			return nil, err
+		}
+		users[id] = embyUser{ID: id, Name: embyUserName(blob)}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return users, nil
+}
+
+// loadEmbyUserData 读取 Emby 的播放记录，只保留 Emby 里存在的用户。
+func loadEmbyUserData(db *sql.DB, users map[int]embyUser) ([]embyRec, int64, int64, error) {
+	rows, err := db.Query(`
+SELECT ud.userId, mi.Path, ud.played, ud.playbackPositionTicks, ud.isFavorite, COALESCE(ud.LastPlayedDateInt,0)
+FROM UserDatas ud
+JOIN MediaItems mi ON mi.UserDataKeyId = ud.UserDataKeyId
+WHERE mi.Path IS NOT NULL AND mi.Path <> ''
+  AND (ud.played = 1 OR ud.playbackPositionTicks > 0 OR ud.isFavorite = 1)`)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer rows.Close()
+	var recs []embyRec
+	var minTS, maxTS int64
+	for rows.Next() {
+		var r embyRec
+		if err := rows.Scan(&r.userID, &r.path, &r.played, &r.pos, &r.fav, &r.updated); err != nil {
+			return nil, 0, 0, err
+		}
+		if _, ok := users[r.userID]; !ok {
+			continue
+		}
+		recs = append(recs, r)
+		if r.updated > 0 {
+			if minTS == 0 || r.updated < minTS {
+				minTS = r.updated
+			}
+			if r.updated > maxTS {
+				maxTS = r.updated
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	return recs, minTS, maxTS, nil
+}
+
 func main() {
 	embyLib := flag.String("emby-lib", "", "Emby library.db")
 	embyUsers := flag.String("emby-users", "", "Emby users.db")
@@ -104,20 +173,10 @@ func main() {
 	}
 	defer elDB.Close()
 
-	users := map[int]embyUser{}
-	rows, err := euDB.Query(`SELECT Id, data FROM LocalUsersv2`)
+	users, err := loadEmbyUsers(euDB)
 	if err != nil {
 		panic(err)
 	}
-	for rows.Next() {
-		var id int
-		var blob []byte
-		if err := rows.Scan(&id, &blob); err != nil {
-			panic(err)
-		}
-		users[id] = embyUser{ID: id, Name: embyUserName(blob)}
-	}
-	rows.Close()
 
 	lime, err := store.Open(*limePath)
 	if err != nil {
@@ -159,44 +218,10 @@ func main() {
 		targets[id] = lu
 	}
 
-	type rec struct {
-		userID  int
-		path    string
-		played  bool
-		pos     int64
-		fav     bool
-		updated int64
-	}
-	var recs []rec
-	rows, err = elDB.Query(`
-SELECT ud.userId, mi.Path, ud.played, ud.playbackPositionTicks, ud.isFavorite, COALESCE(ud.LastPlayedDateInt,0)
-FROM UserDatas ud
-JOIN MediaItems mi ON mi.UserDataKeyId = ud.UserDataKeyId
-WHERE mi.Path IS NOT NULL AND mi.Path <> ''
-  AND (ud.played = 1 OR ud.playbackPositionTicks > 0 OR ud.isFavorite = 1)`)
+	recs, minTS, maxTS, err := loadEmbyUserData(elDB, users)
 	if err != nil {
 		panic(err)
 	}
-	var minTS, maxTS int64
-	for rows.Next() {
-		var r rec
-		if err := rows.Scan(&r.userID, &r.path, &r.played, &r.pos, &r.fav, &r.updated); err != nil {
-			panic(err)
-		}
-		if _, ok := users[r.userID]; !ok {
-			continue
-		}
-		recs = append(recs, r)
-		if r.updated > 0 {
-			if minTS == 0 || r.updated < minTS {
-				minTS = r.updated
-			}
-			if r.updated > maxTS {
-				maxTS = r.updated
-			}
-		}
-	}
-	rows.Close()
 	fmt.Printf("emby userdata rows: %d, LastPlayedDate range: %d..%d\n", len(recs), minTS, maxTS)
 
 	byPath, err := lime.Prepare(`SELECT item_id FROM media_sources WHERE strm_path = ? LIMIT 1`)
@@ -289,7 +314,9 @@ WHERE excluded.updated_at >= playstates.updated_at`)
 	if err != nil {
 		panic(err)
 	}
+	defer func() { _ = tx.Rollback() }()
 	txStmt := tx.Stmt(stmt)
+	defer txStmt.Close()
 	now := time.Now().Unix()
 	written := 0
 	for _, a := range aggs {

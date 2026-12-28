@@ -145,16 +145,15 @@ ORDER BY item_id, start_ticks`, args...)
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var s MediaSegment
 			if err := rows.Scan(&s.ID, &s.ItemID, &s.Type, &s.StartTicks, &s.EndTicks, &s.Source, &s.Confidence); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			out[s.ItemID] = append(out[s.ItemID], s)
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}

@@ -443,16 +443,15 @@ func (d *DB) BackfillRatingScores() error {
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	var ratings []string
 	for rows.Next() {
 		var r string
 		if err := rows.Scan(&r); err != nil {
-			rows.Close()
 			return err
 		}
 		ratings = append(ratings, r)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
@@ -867,13 +866,13 @@ ORDER BY created_at DESC`, libraryID, TypeEpisode)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
 	ids := make([]string, 0, limit)
 	seen := make(map[string]struct{}, limit)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		if _, ok := seen[id]; ok {
@@ -886,7 +885,6 @@ ORDER BY created_at DESC`, libraryID, TypeEpisode)
 		}
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -962,16 +960,15 @@ func (d *DB) ItemsByIDs(ids []string) (map[string]*Item, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			it, err := scanItem(rows)
 			if err != nil {
-				rows.Close()
 				return nil, err
 			}
 			out[it.ID] = it
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -1148,16 +1145,15 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			if err != nil {
 				return nil, 0, err
 			}
+			defer rows.Close()
 			for rows.Next() {
 				it, err := scanItem(rows)
 				if err != nil {
-					rows.Close()
 					return nil, 0, err
 				}
 				items = append(items, it)
 			}
 			err = rows.Err()
-			rows.Close()
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1180,20 +1176,18 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
+		defer idRows.Close()
 		ids := make([]string, 0, q.Limit)
 		for idRows.Next() {
 			var id string
 			if err := idRows.Scan(&id); err != nil {
-				idRows.Close()
 				return nil, 0, err
 			}
 			ids = append(ids, id)
 		}
 		if err := idRows.Err(); err != nil {
-			idRows.Close()
 			return nil, 0, err
 		}
-		idRows.Close()
 		byID, err := d.ItemsByIDs(ids)
 		if err != nil {
 			return nil, 0, err
@@ -1217,16 +1211,15 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			it, err := scanItem(rows)
 			if err != nil {
-				rows.Close()
 				return nil, 0, err
 			}
 			items = append(items, it)
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1394,17 +1387,16 @@ WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, libID, q.Types[0], cand, of
 	if err != nil {
 		return nil, false, err
 	}
+	defer rows.Close()
 	ids := make([]string, 0, cand)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return nil, false, err
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, false, err
 	}
@@ -2183,17 +2175,16 @@ GROUP BY season_id`, args...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id string
 			var n int
 			if err := rows.Scan(&id, &n); err != nil {
-				rows.Close()
 				return nil, nil, nil, err
 			}
 			seasonCounts[id] = n
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -2210,11 +2201,11 @@ GROUP BY series_id, type`, args...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id, typ string
 			var n int
 			if err := rows.Scan(&id, &typ, &n); err != nil {
-				rows.Close()
 				return nil, nil, nil, err
 			}
 			if typ == TypeSeason {
@@ -2224,7 +2215,6 @@ GROUP BY series_id, type`, args...)
 			}
 		}
 		err = rows.Err()
-		rows.Close()
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -2439,17 +2429,16 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	ids := make([]string, 0, limit)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}
