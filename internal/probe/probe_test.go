@@ -81,11 +81,47 @@ func TestConvert(t *testing.T) {
 func TestVideoRangeDoVi(t *testing.T) {
 	var s ffStream
 	s.ColorTransfer = "smpte2084"
-	s.SideDataList = append(s.SideDataList, struct {
-		SideDataType string `json:"side_data_type"`
-	}{SideDataType: "DOVI configuration record"})
+	s.SideDataList = append(s.SideDataList, ffSideData{SideDataType: "DOVI configuration record"})
 	if got := videoRange(s); got != "DoVi" {
 		t.Fatalf("video range = %q, want DoVi", got)
+	}
+
+	// MP4 里没有 side data 时靠 codec tag 兜底。
+	var mp4 ffStream
+	mp4.ColorTransfer = "smpte2084"
+	mp4.CodecTag = "dvh1"
+	if got := videoRange(mp4); got != "DoVi" {
+		t.Fatalf("mp4 codec tag video range = %q, want DoVi", got)
+	}
+
+	// HDR10+ 动态元数据按 side data 识别。
+	var hdr10plus ffStream
+	hdr10plus.ColorTransfer = "smpte2084"
+	hdr10plus.SideDataList = append(hdr10plus.SideDataList, ffSideData{SideDataType: "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"})
+	if got := videoRange(hdr10plus); got != "HDR10+" {
+		t.Fatalf("hdr10+ video range = %q, want HDR10+", got)
+	}
+}
+
+func TestParseDoViFields(t *testing.T) {
+	raw := `{"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,
+	  "pix_fmt":"yuv420p10le","color_transfer":"smpte2084","color_primaries":"bt2020","color_space":"bt2020nc",
+	  "side_data_list":[{"side_data_type":"DOVI configuration record","dv_version_major":1,"dv_version_minor":0,
+	  "dv_profile":8,"dv_level":6,"rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,
+	  "dv_bl_signal_compatibility_id":1}]}]}`
+	var res ffprobeResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		t.Fatal(err)
+	}
+	streams := convert(&res)
+	if len(streams) != 1 {
+		t.Fatalf("streams = %d", len(streams))
+	}
+	v := streams[0]
+	if v.VideoRange != "DoVi" || v.DvProfile != 8 || v.DvLevel != 6 ||
+		v.RpuPresentFlag != 1 || v.ElPresentFlag != 0 || v.BlPresentFlag != 1 ||
+		v.DvBlSignalCompatibilityID != 1 || v.DvVersionMajor != 1 {
+		t.Fatalf("dovi stream = %+v", v)
 	}
 }
 

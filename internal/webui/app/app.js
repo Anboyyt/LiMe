@@ -1350,12 +1350,12 @@
 
   function streamRange(st) {
     const t = String(st.VideoRangeType || '').toUpperCase();
-    if (t === 'DOVI' || t === 'DOLBYVISION') return 'Dolby Vision';
-    if (t === 'HDR10+') return 'HDR10+';
+    if (t.startsWith('DOVI')) return st.VideoDoViTitle || 'Dolby Vision';
+    if (t === 'HDR10PLUS' || t === 'HDR10+') return 'HDR10+';
     if (t === 'HDR10') return 'HDR10';
     if (t === 'HLG') return 'HLG';
     const r = String(st.VideoRange || '').toUpperCase();
-    if (r === 'DOVI' || r === 'DV') return 'Dolby Vision';
+    if (r === 'DOVI' || r === 'DV') return st.VideoDoViTitle || 'Dolby Vision';
     return r || '';
   }
 

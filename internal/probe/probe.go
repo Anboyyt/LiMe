@@ -129,6 +129,8 @@ type probeJob struct {
 	// low 表示夜间/回填队列，执行期间持有后台共享门：扫描/刮削等独占任务
 	// 到来后不再放行新的低优先级任务，避免和它们并发抢盘抢库。
 	low bool
+	// force 表示即使片源已经是 done 也重新探测（杜比视界元数据回填用）。
+	force bool
 }
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
@@ -540,13 +542,23 @@ func (p *Prober) EnqueueLow(src *store.MediaSource) <-chan struct{} {
 	return p.enqueueProbe(src, p.lowQueue, false)
 }
 
+// EnqueueReprobeLow 重新探测一个已探测过的片源（忽略 done 缓存），走低优先级队列。
+// 只给后台元数据回填用。
+func (p *Prober) EnqueueReprobeLow(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueProbeForce(src, p.lowQueue, false, true)
+}
+
 func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical bool) <-chan struct{} {
+	return p.enqueueProbeForce(src, q, critical, false)
+}
+
+func (p *Prober) enqueueProbeForce(src *store.MediaSource, q chan probeJob, critical, force bool) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || src == nil {
 		return nil
 	}
 	// done 缓存永久有效，除非探测成功却没拿到时长（HLS/TS 等）：
 	// 这种 7 天后重探一次，不能因为 status=done 就永远缺时长。
-	if src.ProbeStatus == "done" && !needsRuntimeRetry(src) {
+	if !force && src.ProbeStatus == "done" && !needsRuntimeRetry(src) {
 		return nil
 	}
 	if src.ProbeStatus == "failed" && time.Since(src.UpdatedAt) < 24*time.Hour {
@@ -565,7 +577,7 @@ func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical 
 	if q == nil {
 		q = p.queue
 	}
-	job := probeJob{key: src.ID, sourceID: src.ID, critical: critical, low: q == p.lowQueue}
+	job := probeJob{key: src.ID, sourceID: src.ID, critical: critical, low: q == p.lowQueue, force: force}
 	select {
 	case q <- job:
 		if q == p.lowQueue {
@@ -824,7 +836,7 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	}
 	for _, fn := range []func(){
 		p.runNightly, p.runFingerprintBackfill, p.runSegmentTargets,
-		p.runRuntimeBackfill, p.runIngestSweep,
+		p.runRuntimeBackfill, p.runIngestSweep, p.runDoViBackfill,
 	} {
 		p.wg.Add(1)
 		go func(f func()) {
@@ -884,6 +896,53 @@ func (p *Prober) runIngestSweep() {
 		}
 		p.log.Info("ingest probe sweep queued", "sources", len(srcs), "queued", queued)
 		if !p.sleep(10 * time.Second) {
+			return
+		}
+	}
+}
+
+// runDoViBackfill 给旧探测记录（dv_profile = 0）的杜比视界片源低速重探一次，
+// 补上 DOVI 配置记录里的 profile/level/flag。只走低优先级队列，播放活动时让路；
+// 全部补完后每 6 小时才再查一次库。
+func (p *Prober) runDoViBackfill() {
+	if !p.sleep(2 * time.Minute) {
+		return
+	}
+	for {
+		if !p.enabled || p.paused.Load() {
+			if !p.sleep(5 * time.Minute) {
+				return
+			}
+			continue
+		}
+		srcs, err := p.db.SourcesDoViReprobe(25)
+		if err != nil {
+			p.log.Warn("dovi backfill query failed", "err", err)
+			if !p.sleep(10 * time.Minute) {
+				return
+			}
+			continue
+		}
+		if len(srcs) == 0 {
+			if !p.sleep(6 * time.Hour) {
+				return
+			}
+			continue
+		}
+		queued := 0
+		for _, s := range srcs {
+			p.mu.Lock()
+			_, inflight := p.inflight[s.ID]
+			p.mu.Unlock()
+			if inflight {
+				continue
+			}
+			if p.EnqueueReprobeLow(s) != nil {
+				queued++
+			}
+		}
+		p.log.Info("dovi backfill queued", "sources", len(srcs), "queued", queued)
+		if !p.sleep(5 * time.Minute) {
 			return
 		}
 	}
@@ -1773,7 +1832,7 @@ func (p *Prober) runJob(job probeJob) {
 		p.finishJob(job.key)
 		return
 	}
-	p.probeOne(job.sourceID, job.critical)
+	p.probeOne(job.sourceID, job.critical, job.force)
 	p.finishJob(job.key)
 }
 
@@ -1801,7 +1860,7 @@ func needsRuntimeRetry(src *store.MediaSource) bool {
 	return src != nil && src.DurationTicks == 0 && time.Since(src.UpdatedAt) >= runtimeRetryAfter
 }
 
-func (p *Prober) probeOne(id string, critical bool) {
+func (p *Prober) probeOne(id string, critical, force bool) {
 	if p.paused.Load() || p.stopped() {
 		return
 	}
@@ -1816,7 +1875,7 @@ func (p *Prober) probeOne(id string, critical bool) {
 		}
 		return
 	}
-	if (src.ProbeStatus == "done" && !needsRuntimeRetry(src)) || strings.TrimSpace(src.URL) == "" {
+	if (!force && src.ProbeStatus == "done" && !needsRuntimeRetry(src)) || strings.TrimSpace(src.URL) == "" {
 		return
 	}
 
@@ -2093,6 +2152,7 @@ type ffStream struct {
 	SampleRate         string            `json:"sample_rate"`
 	Channels           int               `json:"channels"`
 	ChannelLayout      string            `json:"channel_layout"`
+	CodecTag           string            `json:"codec_tag_string"`
 	Tags               map[string]string `json:"tags"`
 	Disposition        struct {
 		Default         int `json:"default"`
@@ -2100,9 +2160,21 @@ type ffStream struct {
 		HearingImpaired int `json:"hearing_impaired"`
 		AttachedPic     int `json:"attached_pic"`
 	} `json:"disposition"`
-	SideDataList []struct {
-		SideDataType string `json:"side_data_type"`
-	} `json:"side_data_list"`
+	SideDataList []ffSideData `json:"side_data_list"`
+}
+
+// ffSideData 是 ffprobe 的附流元数据：DOVI configuration record / HDR10+ 等。
+// 非杜比视界轨道这些字段为 0。
+type ffSideData struct {
+	SideDataType              string `json:"side_data_type"`
+	DvVersionMajor            int    `json:"dv_version_major"`
+	DvVersionMinor            int    `json:"dv_version_minor"`
+	DvProfile                 int    `json:"dv_profile"`
+	DvLevel                   int    `json:"dv_level"`
+	RpuPresentFlag            int    `json:"rpu_present_flag"`
+	ElPresentFlag             int    `json:"el_present_flag"`
+	BlPresentFlag             int    `json:"bl_present_flag"`
+	DvBlSignalCompatibilityID int    `json:"dv_bl_signal_compatibility_id"`
 }
 
 func (p *Prober) run(rawURL string, critical bool) (*ffprobeResult, error) {
@@ -2189,6 +2261,21 @@ func convert(res *ffprobeResult) []store.MediaStream {
 				st.Type = "EmbeddedImage"
 			}
 			st.VideoRange = videoRange(s)
+			if dv, ok := parseDoVi(s); ok {
+				st.DvVersionMajor = dv.DvVersionMajor
+				st.DvVersionMinor = dv.DvVersionMinor
+				st.DvProfile = dv.DvProfile
+				st.DvLevel = dv.DvLevel
+				st.RpuPresentFlag = dv.RpuPresentFlag
+				st.ElPresentFlag = dv.ElPresentFlag
+				st.BlPresentFlag = dv.BlPresentFlag
+				st.DvBlSignalCompatibilityID = dv.DvBlSignalCompatibilityID
+			} else if st.VideoRange == "DoVi" {
+				// 靠 codec tag 认出的杜比视界，没有 DOVI 配置记录：标记 -1，
+				// 表示已经探测过、不再进回填队列。
+				st.DvProfile = -1
+			}
+			st.Hdr10PlusPresent = hasHDR10PlusSideData(s)
 			st.AspectRatio = aspectRatio(s)
 			st.IsInterlaced = isInterlaced(s.FieldOrder)
 			st.ColorPrimaries = s.ColorPrimaries
@@ -2235,19 +2322,51 @@ func videoBitDepth(s ffStream) int {
 }
 
 func videoRange(s ffStream) string {
-	for _, sd := range s.SideDataList {
-		name := strings.ToUpper(sd.SideDataType)
-		if strings.Contains(name, "DOVI") || strings.Contains(name, "DOLBY VISION") {
-			return "DoVi"
-		}
+	if _, ok := parseDoVi(s); ok || isDoViCodecTag(s.CodecTag) {
+		return "DoVi"
 	}
 	switch strings.ToLower(s.ColorTransfer) {
 	case "smpte2084":
+		if hasHDR10PlusSideData(s) {
+			return "HDR10+"
+		}
 		return "HDR10"
 	case "arib-std-b67":
 		return "HLG"
 	}
 	return "SDR"
+}
+
+// parseDoVi 从 ffprobe 的 DOVI configuration record 取杜比视界 profile/level/flag。
+func parseDoVi(s ffStream) (ffSideData, bool) {
+	for _, sd := range s.SideDataList {
+		name := strings.ToUpper(sd.SideDataType)
+		if strings.Contains(name, "DOVI") || strings.Contains(name, "DOLBY VISION") {
+			return sd, true
+		}
+	}
+	return ffSideData{}, false
+}
+
+// isDoViCodecTag 对齐 Jellyfin：MP4 里杜比视界流的 codec tag 是 dvh1/dvhe/dav1，
+// MKV 里是 dovi。没有 side data 时靠它兜底识别。
+func isDoViCodecTag(tag string) bool {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "dovi", "dvh1", "dvhe", "dav1":
+		return true
+	}
+	return false
+}
+
+// hasHDR10PlusSideData 判断 ffprobe 是否报出 HDR10+ 动态元数据。
+func hasHDR10PlusSideData(s ffStream) bool {
+	for _, sd := range s.SideDataList {
+		name := strings.ToUpper(sd.SideDataType)
+		if strings.Contains(name, "HDR10+") || strings.Contains(name, "SMPTE2094-40") || strings.Contains(name, "HDR10PLUS") {
+			return true
+		}
+	}
+	return false
 }
 
 func isInterlaced(fieldOrder string) bool {

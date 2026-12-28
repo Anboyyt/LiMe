@@ -25,7 +25,7 @@ func TestProbeMissingSourceDoesNotWarn(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	p := &Prober{db: db, log: log}
 
-	p.probeOne("missing-source", false)
+	p.probeOne("missing-source", false, false)
 
 	out := buf.String()
 	if strings.Contains(out, "level=WARN") {

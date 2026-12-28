@@ -1744,7 +1744,10 @@
         const parts = [m.Type, m.Codec];
         if (m.Width) parts.push(`${m.Width}x${m.Height}`);
         if (m.Channels) parts.push(`${m.Channels}ch`);
-        if (m.VideoRange && m.VideoRange !== 'SDR') parts.push(m.VideoRange);
+        const vrt = String(m.VideoRangeType || '').toUpperCase();
+        if (vrt.startsWith('DOVI')) parts.push(m.VideoDoViTitle || 'Dolby Vision');
+        else if (vrt === 'HDR10PLUS') parts.push('HDR10+');
+        else if (m.VideoRange && m.VideoRange !== 'SDR') parts.push(m.VideoRange);
         return parts.filter(Boolean).join(' ');
       }).join(' · ');
       return `<tr>

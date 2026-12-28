@@ -76,24 +76,17 @@ func TestBuildUserData(t *testing.T) {
 	})
 }
 
-func TestVideoRangeType(t *testing.T) {
-	// 值必须和 jellyfin-sdk-kotlin 的 VideoRangeType 枚举一致：
-	// HDR10+ 在枚举里叫 HDR10Plus，未知值要丢掉而不是原样透传。
-	cases := map[string]string{
-		"DoVi": "DOVI", "HDR10": "HDR10", "HDR10+": "HDR10Plus",
-		"HLG": "HLG", "SDR": "SDR", "HDR": "HDR10", "weird": "",
-	}
-	for in, want := range cases {
-		if got := videoRangeType(in); got != want {
-			t.Errorf("videoRangeType(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestStreamDisplayTitle(t *testing.T) {
 	v := streamDisplayTitle(&store.MediaStream{Type: "Video", Height: 2160, Codec: "hevc", VideoRange: "HDR10"})
 	if v != "4K HDR10 HEVC" {
 		t.Fatalf("video title = %q", v)
+	}
+	dv := streamDisplayTitle(&store.MediaStream{
+		Type: "Video", Height: 2160, Codec: "hevc", VideoRange: "DoVi",
+		DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1, DvBlSignalCompatibilityID: 1,
+	})
+	if dv != "4K HEVC Dolby Vision Profile 8.1 (HDR10)" {
+		t.Fatalf("dovi video title = %q", dv)
 	}
 	a := streamDisplayTitle(&store.MediaStream{Type: "Audio", Title: "English", Codec: "eac3", ChannelLayout: "5.1"})
 	if a != "English EAC3 5.1" {

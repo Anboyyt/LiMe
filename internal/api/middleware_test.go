@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"lime/internal/store"
 )
 
 func TestCanonicalAPIPath(t *testing.T) {
@@ -132,29 +134,70 @@ func TestNormalizeStandardUUIDID(t *testing.T) {
 	}
 }
 
-func TestVideoRangeEnums(t *testing.T) {
-	cases := map[string]string{
-		"HDR10+": "HDR10Plus",
-		"HDR10":  "HDR10",
-		"HLG":    "HLG",
-		"SDR":    "SDR",
-		"HDR":    "HDR10",
-		"DOVI":   "DOVI",
-		"weird":  "",
-		"":       "",
+func TestVideoColorRange(t *testing.T) {
+	cases := []struct {
+		name      string
+		st        store.MediaStream
+		wantRange string
+		wantType  string
+	}{
+		{"sdr", store.MediaStream{VideoRange: "SDR"}, "SDR", "SDR"},
+		{"hdr10", store.MediaStream{VideoRange: "HDR10"}, "HDR", "HDR10"},
+		{"hdr10+", store.MediaStream{VideoRange: "HDR10+"}, "HDR", "HDR10Plus"},
+		{"hlg", store.MediaStream{VideoRange: "HLG"}, "HDR", "HLG"},
+		{"hdr", store.MediaStream{VideoRange: "HDR"}, "HDR", "HDR10"},
+		{"weird", store.MediaStream{VideoRange: "weird"}, "", ""},
+		{"empty", store.MediaStream{}, "", ""},
+		{"legacy dovi", store.MediaStream{VideoRange: "DoVi"}, "HDR", "DOVI"},
+		{"legacy dovi pq", store.MediaStream{VideoRange: "DoVi", ColorTransfer: "smpte2084"}, "HDR", "DOVIWithHDR10"},
+		{"profile5", store.MediaStream{VideoRange: "DoVi", DvProfile: 5, RpuPresentFlag: 1, BlPresentFlag: 1}, "HDR", "DOVI"},
+		{
+			"profile8 hdr10", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1,
+				DvBlSignalCompatibilityID: 1, ColorTransfer: "smpte2084", ColorSpace: "bt2020nc", ColorPrimaries: "bt2020",
+			}, "HDR", "DOVIWithHDR10",
+		},
+		{
+			"profile8 hdr10+", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1,
+				DvBlSignalCompatibilityID: 1, ColorTransfer: "smpte2084", ColorSpace: "bt2020nc", ColorPrimaries: "bt2020",
+				Hdr10PlusPresent: true,
+			}, "HDR", "DOVIWithHDR10Plus",
+		},
+		{
+			"profile8 sdr", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1,
+				DvBlSignalCompatibilityID: 2,
+			}, "SDR", "DOVIWithSDR",
+		},
+		{
+			"profile8 hlg", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1,
+				DvBlSignalCompatibilityID: 4, ColorTransfer: "arib-std-b67", ColorSpace: "bt2020nc", ColorPrimaries: "bt2020",
+			}, "HDR", "DOVIWithHLG",
+		},
+		{
+			"profile8 bad color", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1,
+				DvBlSignalCompatibilityID: 1, ColorTransfer: "bt709",
+			}, "SDR", "DOVIInvalid",
+		},
+		{
+			"profile7", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 7, RpuPresentFlag: 1, BlPresentFlag: 1,
+				ColorTransfer: "smpte2084", ColorSpace: "bt2020nc", ColorPrimaries: "bt2020",
+			}, "HDR", "DOVIWithEL",
+		},
+		{
+			"profile10 compat0", store.MediaStream{
+				VideoRange: "DoVi", DvProfile: 10, RpuPresentFlag: 1, BlPresentFlag: 1,
+			}, "HDR", "DOVI",
+		},
 	}
-	for in, want := range cases {
-		if got := videoRangeType(in); got != want {
-			t.Errorf("videoRangeType(%q) = %q, want %q", in, got, want)
-		}
-	}
-	vr := map[string]string{
-		"SDR": "SDR", "HDR": "HDR", "HDR10": "HDR", "HLG": "HDR",
-		"DOVI": "HDR", "": "", "weird": "",
-	}
-	for in, want := range vr {
-		if got := videoRange(in); got != want {
-			t.Errorf("videoRange(%q) = %q, want %q", in, got, want)
+	for _, c := range cases {
+		gotRange, gotType := videoColorRange(&c.st)
+		if gotRange != c.wantRange || gotType != c.wantType {
+			t.Errorf("%s: got (%q, %q), want (%q, %q)", c.name, gotRange, gotType, c.wantRange, c.wantType)
 		}
 	}
 	if got := embeddedSubtitleMethod("Subtitle"); got != "Embed" {
@@ -162,5 +205,25 @@ func TestVideoRangeEnums(t *testing.T) {
 	}
 	if got := embeddedSubtitleMethod("Video"); got != "" {
 		t.Errorf("video delivery method should be empty, got %q", got)
+	}
+}
+
+func TestVideoDoViTitle(t *testing.T) {
+	cases := []struct {
+		name string
+		st   store.MediaStream
+		want string
+	}{
+		{"profile8.1", store.MediaStream{DvProfile: 8, RpuPresentFlag: 1, BlPresentFlag: 1, DvBlSignalCompatibilityID: 1},
+			"Dolby Vision Profile 8.1 (HDR10)"},
+		{"profile5", store.MediaStream{DvProfile: 5, RpuPresentFlag: 1, BlPresentFlag: 1},
+			"Dolby Vision Profile 5"},
+		{"no rpu", store.MediaStream{DvProfile: 8, BlPresentFlag: 1, DvBlSignalCompatibilityID: 1}, ""},
+		{"legacy unknown", store.MediaStream{VideoRange: "DoVi"}, ""},
+	}
+	for _, c := range cases {
+		if got := videoDoViTitle(&c.st); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
