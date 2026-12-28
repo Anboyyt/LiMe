@@ -306,9 +306,17 @@ func (h *Handler) itemToDtoWithTag(it *store.Item, ps *store.Playstate, f itemFi
 		d.People = parsePeople(it.People)
 	}
 
-	if tags["Primary"] != "" {
-		// 海报统一按 2:3 处理，部分客户端据此排版。
+	if tags["Primary"] != "" && it.Type != store.TypeEpisode {
+		// 海报统一按 2:3 处理，部分客户端据此排版。单集不在这里写死：
+		// 单集封面可能是 16:9 剧照或继承的剧集背景图，在 itemsToDto 里按实际
+		// 图片重算（见 applyEpisodeArtwork）。
 		d.PrimaryImageAspectRatio = 2.0 / 3.0
+	}
+	// 横版缩略图（Emby Thumb）：电影/剧集/单集/季的 16:9 图直接用背景图。
+	if len(backdrops) > 0 && backdrops[0] != "" {
+		tags["Thumb"] = backdrops[0]
+		d.ThumbImageTag = backdrops[0]
+		d.ThumbImageItemId = it.ID
 	}
 
 	if it.Type == store.TypeMovie || it.Type == store.TypeEpisode ||
@@ -594,6 +602,12 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 			seriesIDs = append(seriesIDs, it.ID)
 		case store.TypeSeason:
 			seasonIDs = append(seasonIDs, it.ID)
+			// 季没有自己的图时继承剧集海报/背景图，父剧集一并批量查出来。
+			if it.SeriesID != "" {
+				episodeParentIDs = appendUnique(episodeParentIDs, it.SeriesID)
+			} else if it.ParentID != "" {
+				episodeParentIDs = appendUnique(episodeParentIDs, it.ParentID)
+			}
 		case store.TypeEpisode:
 			// 部分客户端（网易爆米花等）按 SeriesName/SeasonName 分组渲染集列表。
 			// 整部千集剧的集都指向同两个父项，去重后再批量查，避免 2000 个重复 ID。
@@ -728,6 +742,11 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 				d.ChildCount = &n
 				d.RecursiveItemCount = &n
 			}
+			// 季没有自己的图时继承剧集海报与背景图（与单集同口径），
+			// 否则客户端看不到季封面 / 横版图。
+			if series := seasonParent(it, getParent); series != nil {
+				inheritSeriesArtwork(d, series, tagOf)
+			}
 		case store.TypeEpisode:
 			season := getParent(it.SeasonID)
 			if season == nil {
@@ -747,27 +766,14 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 				if d.SeriesId == "" {
 					d.SeriesId = series.ID
 				}
-				if tag := tagOf(series.ImagePath); tag != "" {
-					d.SeriesPrimaryImageTag = tag
-					d.SeriesPrimaryImageItemId = series.ID
-				}
-				// 单集自己还没刮到图（例如刚入库/刮削失败）时继承剧集图，
-				// 避免继续观看横版卡片空白或退回竖版海报。
-				if d.ImageTags["Primary"] == "" && series.ImagePath != "" {
-					if tag := tagOf(series.ImagePath); tag != "" {
-						d.ImageTags["Primary"] = tag
-						d.PrimaryImageTag = tag
-						d.PrimaryImageAspectRatio = 2.0 / 3.0
-					}
-				}
-				if series.BackdropPath != "" {
-					if tag := tagOf(series.BackdropPath); tag != "" {
-						if len(d.BackdropImageTags) == 0 {
-							d.BackdropImageTags = []string{tag}
-						}
-						d.ParentBackdropItemId = series.ID
-						d.ParentBackdropImageTags = []string{tag}
-					}
+				applyEpisodeArtwork(d, it, series, tagOf)
+			} else if it.ImagePath != "" {
+				// 找不到剧集记录时保持单集自己的图，按 16:9 剧照处理。
+				d.PrimaryImageAspectRatio = aspectLandscape
+				if tag := d.ImageTags["Primary"]; tag != "" {
+					d.ImageTags["Thumb"] = tag
+					d.ThumbImageTag = tag
+					d.ThumbImageItemId = it.ID
 				}
 			}
 			if season != nil {
@@ -792,6 +798,93 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	}
 	h.fillPeopleImages(out)
 	return out
+}
+
+// aspectLandscape 是单集/季 16:9 封面（剧照 / 剧集背景图）的宽高比。
+const aspectLandscape = 16.0 / 9.0
+
+// seasonParent 返回季所属的剧集；兼容早期只写 ParentID 不写 SeriesID 的库。
+func seasonParent(it *store.Item, getParent func(string) *store.Item) *store.Item {
+	if it.SeriesID != "" {
+		if s := getParent(it.SeriesID); s != nil {
+			return s
+		}
+	}
+	if it.ParentID != "" {
+		return getParent(it.ParentID)
+	}
+	return nil
+}
+
+// inheritSeriesArtwork 给没有自己图片的季继承剧集海报、背景图和 16:9 缩略图。
+// 只补空缺，不覆盖条目自己的图。
+func inheritSeriesArtwork(d *dto.BaseItemDto, series *store.Item, tagOf func(string) string) {
+	posterTag := tagOf(series.ImagePath)
+	backdropTag := tagOf(series.BackdropPath)
+	if d.ImageTags["Primary"] == "" && posterTag != "" {
+		d.ImageTags["Primary"] = posterTag
+		d.PrimaryImageTag = posterTag
+		d.PrimaryImageAspectRatio = 2.0 / 3.0
+	}
+	if backdropTag != "" {
+		if len(d.BackdropImageTags) == 0 {
+			d.BackdropImageTags = []string{backdropTag}
+		}
+		d.ParentBackdropItemId = series.ID
+		d.ParentBackdropImageTags = []string{backdropTag}
+		if d.ImageTags["Thumb"] == "" {
+			d.ImageTags["Thumb"] = backdropTag
+			d.ThumbImageTag = backdropTag
+			d.ThumbImageItemId = series.ID
+		}
+	}
+}
+
+// applyEpisodeArtwork 设置单集的封面字段。Jellyfin 标准里单集的 Primary 是
+// 16:9 剧照，客户端（SenPlayer 等）的继续观看横版卡片和单集列表都取 Primary：
+//   - 单集有自己的剧照（image_path 与剧集海报不同）→ Primary/Thumb 用剧照
+//   - 没有剧照（默认「单集封面继承剧集海报」）→ Primary/Thumb 用剧集背景图（16:9），
+//     竖版海报只通过 SeriesPrimaryImageTag 给剧集卡片用
+//   - 剧集连背景图也没有 → 才退回剧集竖版海报（2:3）
+func applyEpisodeArtwork(d *dto.BaseItemDto, it *store.Item, series *store.Item, tagOf func(string) string) {
+	posterTag := tagOf(series.ImagePath)
+	backdropTag := tagOf(series.BackdropPath)
+	if posterTag != "" {
+		d.SeriesPrimaryImageTag = posterTag
+		d.SeriesPrimaryImageItemId = series.ID
+	}
+	if backdropTag != "" {
+		if len(d.BackdropImageTags) == 0 {
+			d.BackdropImageTags = []string{backdropTag}
+		}
+		d.ParentBackdropItemId = series.ID
+		d.ParentBackdropImageTags = []string{backdropTag}
+	}
+	ownStill := it.ImagePath != "" && it.ImagePath != series.ImagePath
+	switch {
+	case ownStill:
+		setLandscapeArtwork(d, tagOf(it.ImagePath), it.ID)
+	case backdropTag != "":
+		setLandscapeArtwork(d, backdropTag, series.ID)
+	case posterTag != "":
+		d.ImageTags["Primary"] = posterTag
+		d.PrimaryImageTag = posterTag
+		d.PrimaryImageAspectRatio = 2.0 / 3.0
+	}
+}
+
+// setLandscapeArtwork 把 16:9 横图同时挂到 Primary 和 Thumb（Jellyfin/Emby
+// 客户端的横版卡片和单集列表分别读这两个字段）。
+func setLandscapeArtwork(d *dto.BaseItemDto, tag string, itemID string) {
+	if tag == "" {
+		return
+	}
+	d.ImageTags["Primary"] = tag
+	d.PrimaryImageTag = tag
+	d.PrimaryImageAspectRatio = aspectLandscape
+	d.ImageTags["Thumb"] = tag
+	d.ThumbImageTag = tag
+	d.ThumbImageItemId = itemID
 }
 
 // fillPeopleImages 用 persons 表里的头像地址给 People 补 ImageTag。

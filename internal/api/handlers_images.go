@@ -17,6 +17,8 @@ import (
 	"sync"
 
 	"golang.org/x/image/draw"
+
+	"lime/internal/store"
 )
 
 // itemImage 提供海报/背景图。图是刮削时下载到 data/images 的本地文件，
@@ -55,7 +57,7 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	switch imageType {
 	case "primary":
 		rel = it.ImagePath
-	case "backdrop":
+	case "backdrop", "thumb":
 		rel = it.BackdropPath
 	case "logo":
 		rel = it.LogoPath
@@ -63,28 +65,38 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "image not found")
 		return
 	}
-	// 单集/季没自己的图时回退到剧集图：DTO 对缺少图片的单集也暴露剧集
-	// ImageTags/BackdropImageTags，客户端请求单集图片地址必须能拿到图。
-	if rel == "" && (it.Type == "Episode" || it.Type == "Season") &&
-		(imageType == "primary" || imageType == "backdrop") {
-		parentID := it.SeriesID
-		if parentID == "" && it.Type == "Episode" && it.ParentID != "" {
-			if season, serr := h.db.GetItemImageInfo(it.ParentID); serr == nil {
-				parentID = season.SeriesID
-				if parentID == "" {
-					parentID = season.ParentID
-				}
-			}
-		}
-		if parentID == "" && it.Type == "Season" {
-			parentID = it.ParentID
-		}
-		if parentID != "" {
-			if parent, perr := h.db.GetItemImageInfo(parentID); perr == nil {
-				if imageType == "primary" {
+	// 单集/季的图片与 DTO 口径保持一致（applyEpisodeArtwork / inheritSeriesArtwork）：
+	// - 单集有自己的剧照（image_path 与剧集海报不同）→ Primary/Thumb 用剧照
+	// - 单集没有剧照（默认继承剧集海报）→ Primary/Thumb 用剧集背景图（16:9），
+	//   没有背景图才退回剧集竖版海报
+	// - 季没有自己的图 → Primary 用剧集海报，Backdrop/Thumb 用剧集背景图
+	if it.Type == "Episode" || it.Type == "Season" {
+		if parent := h.seriesImageInfo(it); parent != nil {
+			ownStill := it.ImagePath != "" && it.ImagePath != parent.ImagePath
+			switch imageType {
+			case "primary":
+				if it.Type == "Episode" && !ownStill {
+					switch {
+					case parent.BackdropPath != "":
+						rel = parent.BackdropPath
+					case parent.ImagePath != "":
+						rel = parent.ImagePath
+					}
+				} else if rel == "" {
 					rel = parent.ImagePath
-				} else {
+				}
+			case "backdrop":
+				if rel == "" {
 					rel = parent.BackdropPath
+				}
+			case "thumb":
+				if it.Type == "Episode" && ownStill {
+					rel = it.ImagePath
+				} else if rel == "" {
+					rel = parent.BackdropPath
+				}
+				if rel == "" {
+					rel = parent.ImagePath
 				}
 			}
 		}
@@ -100,6 +112,31 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.serveItemImageFile(w, r, full)
+}
+
+// seriesImageInfo 找到单集/季所属剧集的图片信息，用于图片端点的回退。
+// 兼容早期单集只写 ParentID（季）不写 SeriesID 的库。
+func (h *Handler) seriesImageInfo(it *store.Item) *store.Item {
+	id := it.SeriesID
+	if id == "" && it.Type == "Episode" && it.ParentID != "" {
+		if season, err := h.db.GetItemImageInfo(it.ParentID); err == nil {
+			id = season.SeriesID
+			if id == "" {
+				id = season.ParentID
+			}
+		}
+	}
+	if id == "" && it.Type == "Season" {
+		id = it.ParentID
+	}
+	if id == "" {
+		return nil
+	}
+	parent, err := h.db.GetItemImageInfo(id)
+	if err != nil {
+		return nil
+	}
+	return parent
 }
 
 // resolveItemImagePath 把 items.image_path 解析成真实文件路径，支持两种来源：

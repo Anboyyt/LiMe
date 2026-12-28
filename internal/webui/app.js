@@ -920,8 +920,12 @@
     const tags = it.ImageTags || {};
     let posterId = it.Id;
     let posterTag = tags.Primary || (detail && detail.ImageTags && detail.ImageTags.Primary) || '';
-    // 单集没有自己的图时退回剧集海报，避免卡片空一块。
-    if (!posterTag && it.SeriesPrimaryImageTag) {
+    // 单集在竖版海报位一律用剧集海报（单集 Primary 现在是 16:9 横图），
+    // 没有剧集海报时才退回单集自己的图，避免卡片空一块。
+    if (isEp && it.SeriesPrimaryImageTag) {
+      posterId = it.SeriesPrimaryImageItemId || it.SeriesId;
+      posterTag = it.SeriesPrimaryImageTag;
+    } else if (!posterTag && it.SeriesPrimaryImageTag) {
       posterId = it.SeriesPrimaryImageItemId || it.SeriesId;
       posterTag = it.SeriesPrimaryImageTag;
     }
@@ -1775,9 +1779,15 @@
     if (it.SeriesId) links.push(`<a href="#/item/${encodeURIComponent(it.SeriesId)}">所属剧集</a>`);
     if (it.SeasonId) links.push(`<a href="#/item/${encodeURIComponent(it.SeasonId)}">所属季</a>`);
 
-    const posterTag = it.ImageTags && it.ImageTags.Primary;
+    // 单集 Primary 是 16:9 横图，竖版海报位改用剧集海报（SeriesPrimaryImageTag）。
+    let posterId = it.Id;
+    let posterTag = it.ImageTags && it.ImageTags.Primary;
+    if (it.Type === 'Episode' && it.SeriesPrimaryImageTag) {
+      posterId = it.SeriesPrimaryImageItemId || it.SeriesId;
+      posterTag = it.SeriesPrimaryImageTag;
+    }
     const posterHTML = posterTag
-      ? `<img class="detail-poster" alt="" src="/Items/${esc(it.Id)}/Images/Primary?tag=${esc(posterTag)}&maxWidth=700"
+      ? `<img class="detail-poster" alt="" src="/Items/${esc(posterId)}/Images/Primary?tag=${esc(posterTag)}&maxWidth=700"
         decoding="async" onerror="this.style.display='none'">`
       : '';
     const logoTag = it.ImageTags && it.ImageTags.Logo;

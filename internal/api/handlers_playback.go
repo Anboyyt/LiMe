@@ -1305,10 +1305,9 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 			if d.Type == store.TypeEpisode {
 				if series := relatedByID[it.SeriesID]; series != nil {
 					d.SeriesName = series.Name
-					if tag := imageTag(series.ImagePath); tag != "" {
-						d.SeriesPrimaryImageTag = tag
-						d.SeriesPrimaryImageItemId = series.ID
-					}
+					// 与会话列表之外的单集 DTO 同口径：Primary/Thumb 用 16:9
+					// 横图（剧照或剧集背景图），竖海报只走 SeriesPrimaryImageTag。
+					applyEpisodeArtwork(d, it, series, imageTag)
 				}
 				if season := relatedByID[it.SeasonID]; season != nil {
 					d.SeasonName = season.Name

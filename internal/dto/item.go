@@ -51,8 +51,13 @@ type BaseItemDto struct {
 	PrimaryImageItemId string   `json:"PrimaryImageItemId,omitempty"`
 	BackdropImageTags  []string `json:"BackdropImageTags"`
 	// 单集/季本身没有背景图时，Jellyfin 客户端用父级剧集的背景图（横版卡片）。
-	ParentBackdropItemId    string         `json:"ParentBackdropItemId,omitempty"`
-	ParentBackdropImageTags []string       `json:"ParentBackdropImageTags,omitempty"`
+	ParentBackdropItemId    string   `json:"ParentBackdropItemId,omitempty"`
+	ParentBackdropImageTags []string `json:"ParentBackdropImageTags,omitempty"`
+	// ThumbImageTag / ThumbImageItemId 是 Emby 的 16:9 横版缩略图入口。
+	// 单集/季没有自己的横图时指向剧集背景图；Sen 等客户端的横版卡片、
+	// 单集卡片会用 /Items/{ThumbImageItemId}/Images/Thumb?tag=... 取图。
+	ThumbImageTag           string         `json:"ThumbImageTag,omitempty"`
+	ThumbImageItemId        string         `json:"ThumbImageItemId,omitempty"`
 	ImageBlurHashes         map[string]any `json:"ImageBlurHashes"`
 	LocationType            string         `json:"LocationType"`
 	CanDownload             bool           `json:"CanDownload"`
