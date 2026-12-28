@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.41** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.42** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -983,10 +983,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.41**。
+当前版本 **v1.23.42**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.42 | 杜比视界元数据回填提速：每批 100 条、间隔 30 秒，剩余旧记录约十几分钟补完；`MediaStream` 输出字段不变 |
 | v1.23.41 | 杜比视界元数据回填调整：旧探测记录按 `updated_at` 最早的先重探，每批 50 条、间隔 2 分钟（启动 30 秒后开始），约 1 小时可补完线上 2400 余条旧杜比视界片源 |
 | v1.23.40 | 杜比视界信息兼容修复：探测解析 ffprobe 的 DOVI configuration record（profile/level/rpu/el/bl/兼容性 ID）与 HDR10+ 标记，迁移 0074 给 `media_streams` 新增对应列；`MediaStream` 按 Jellyfin `GetVideoColorRange` 规则返回细分的 `VideoRangeType`（`DOVIWithHDR10` / `DOVIWithHDR10Plus` / `DOVIWithSDR` / `DOVIWithHLG` / `DOVIWithEL` 等）、`VideoDoViTitle`（如 `Dolby Vision Profile 8.1 (HDR10)`）、`DvProfile` 等字段，视频轨 `DisplayTitle` 改为 Jellyfin 风格的 `4K HEVC Dolby Vision Profile 8.1 (HDR10)`，修复 SenPlayer 媒体信息把杜比视界显示成 HDR 的问题；旧探测记录由后台低优先级重探回填 |
 | v1.23.39 | 片源多版本标签分辨率修复：优先用文件名与 `VersionName` 里的标称分辨率，仅标称分辨率缺失时才回退探测高度。片源裁掉黑边后探测高度偏小（如 3840x1744、1920x874），之前按探测高度档位会把 2160p 标成 1080p、1080p 标成 720p，现在按片源标称分辨率显示 |
