@@ -122,12 +122,20 @@ func formatSourceName(f sourceNameFormat, s *store.MediaSource, streams []*store
 	if part := strm.PartOf(s.FileName); part > 0 {
 		values["part"] = fmt.Sprintf("CD%d", part)
 	}
+	// 分辨率标签优先用文件名 / 版本名里的标称分辨率：片源裁掉黑边后
+	// 探测高度会变小（例如 3840x1744、1920x874），直接套探测高度会把
+	// 2160p 标成 1080p、1080p 标成 720p。只有标称分辨率缺失时才回退探测高度。
 	height := info.height
+	if height == 0 {
+		height = heightFromText(s.VersionName)
+	}
 	videoRange := info.videoRange
 	fps := info.fps
 	codec := info.codec
 	if video != nil {
-		height = video.Height
+		if height == 0 {
+			height = video.Height
+		}
 		videoRange = video.VideoRange
 		if videoRange == "" {
 			videoRange = "SDR"
