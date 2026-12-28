@@ -837,7 +837,7 @@ WHERE ms.probe_status = 'done' AND ms.url <> ''
     WHERE st.source_id = ms.id AND st.type = 'Video'
       AND upper(st.video_range) LIKE '%DOVI%' AND st.dv_profile = 0
   )
-ORDER BY ms.updated_at DESC
+ORDER BY ms.updated_at ASC
 LIMIT ?`, limit)
 	if err != nil {
 		return nil, err

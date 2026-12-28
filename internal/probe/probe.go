@@ -905,17 +905,17 @@ func (p *Prober) runIngestSweep() {
 // 补上 DOVI 配置记录里的 profile/level/flag。只走低优先级队列，播放活动时让路；
 // 全部补完后每 6 小时才再查一次库。
 func (p *Prober) runDoViBackfill() {
-	if !p.sleep(2 * time.Minute) {
+	if !p.sleep(30 * time.Second) {
 		return
 	}
 	for {
 		if !p.enabled || p.paused.Load() {
-			if !p.sleep(5 * time.Minute) {
+			if !p.sleep(2 * time.Minute) {
 				return
 			}
 			continue
 		}
-		srcs, err := p.db.SourcesDoViReprobe(25)
+		srcs, err := p.db.SourcesDoViReprobe(50)
 		if err != nil {
 			p.log.Warn("dovi backfill query failed", "err", err)
 			if !p.sleep(10 * time.Minute) {
@@ -942,7 +942,7 @@ func (p *Prober) runDoViBackfill() {
 			}
 		}
 		p.log.Info("dovi backfill queued", "sources", len(srcs), "queued", queued)
-		if !p.sleep(5 * time.Minute) {
+		if !p.sleep(2 * time.Minute) {
 			return
 		}
 	}
