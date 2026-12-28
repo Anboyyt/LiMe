@@ -1218,7 +1218,7 @@ func (p *Prober) schedAllowed(cfg WarmupConfig, now time.Time) bool {
 func (p *Prober) runNightly() {
 	// 启动后先让扫描/刮削忙完，再开始夜间探测；登记了立即全量则直接开跑。
 	startupUntil := time.Now().Add(2 * time.Minute)
-	for !(p.FullRequested() && p.FullImmediate()) {
+	for !p.FullRequested() || !p.FullImmediate() {
 		left := time.Until(startupUntil)
 		if left <= 0 {
 			break

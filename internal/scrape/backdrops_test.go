@@ -44,15 +44,15 @@ func TestRefreshBackdropPicksLargestAndReplaces(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/movie/123/images":
+		switch r.URL.Path {
+		case "/movie/123/images":
 			_, _ = w.Write([]byte(`{"backdrops":[
 				{"file_path":"/small.jpg","width":1280,"height":720,"vote_average":9.0},
 				{"file_path":"/big.jpg","width":3840,"height":2160,"vote_average":5.0}
 			]}`))
-		case r.URL.Path == "/original/small.jpg":
+		case "/original/small.jpg":
 			_, _ = w.Write([]byte("SMALL"))
-		case r.URL.Path == "/original/big.jpg":
+		case "/original/big.jpg":
 			_, _ = w.Write([]byte("BIG"))
 		default:
 			http.NotFound(w, r)

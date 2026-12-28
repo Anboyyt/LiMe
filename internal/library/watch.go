@@ -155,7 +155,7 @@ func (w *Watcher) Run(ctx context.Context) {
 		w.log.Error("realtime monitor init failed", "err", err)
 		return
 	}
-	defer fsw.Close()
+	defer func() { _ = fsw.Close() }()
 
 	roots := w.libraryRoots()
 	w.setRoots(roots)

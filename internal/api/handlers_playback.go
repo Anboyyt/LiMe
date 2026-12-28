@@ -631,7 +631,7 @@ func cachedResolveRedirect(ctx context.Context, raw, userAgent string, limiter *
 				ttl = 5 * time.Second
 			} else {
 				var ne net.Error
-				if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) {
+				if errors.As(err, &ne) && ne.Timeout() {
 					ttl = 5 * time.Second
 				}
 			}

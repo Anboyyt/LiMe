@@ -27,10 +27,10 @@ func TestPrefixRange(t *testing.T) {
 	if lo != "san" {
 		t.Fatalf("lo = %q", lo)
 	}
-	if !(lo <= "santi" && "santi" < hi) {
+	if lo > "santi" || "santi" >= hi {
 		t.Fatalf("range [%q, %q) should cover santi", lo, hi)
 	}
-	if !(hi <= "sb" || "sb" >= hi) {
+	if hi > "sb" && "sb" < hi {
 		t.Fatalf("range upper bound should exclude sb")
 	}
 }

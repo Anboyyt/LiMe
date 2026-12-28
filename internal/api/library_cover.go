@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	_ "embed"
 	"encoding/hex"
@@ -238,7 +239,7 @@ func (h *Handler) RunPreGenerateCovers(source string) {
 
 func (h *Handler) preGenerateCovers(record bool, source string) {
 	start := time.Now()
-	if !nightly.Lock(nil, "covers") {
+	if !nightly.Lock(context.Background(), "covers") {
 		return
 	}
 	defer nightly.Unlock("covers")
@@ -425,7 +426,7 @@ func collageSignature(lib *store.Library, meta coverTitle, sources []coverSource
 		b.WriteString("|")
 		b.WriteString(s.item.ImagePath)
 		if st, err := os.Stat(s.full); err == nil {
-			b.WriteString(fmt.Sprintf("|%d|%d", st.ModTime().UnixNano(), st.Size()))
+			fmt.Fprintf(&b, "|%d|%d", st.ModTime().UnixNano(), st.Size())
 		}
 	}
 	sum := sha1.Sum([]byte(b.String()))

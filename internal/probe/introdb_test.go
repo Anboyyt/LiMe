@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -98,7 +99,7 @@ func TestFetchTheIntroDBRequestAndResponse(t *testing.T) {
 
 func TestExternalRateLimiterDailyCap(t *testing.T) {
 	r := &externalRateLimiter{dayCount: 4500, day: time.Now().Format("2006-01-02")}
-	if err := r.wait(context.Background(), false); err != errExternalDailyCap {
+	if err := r.wait(context.Background(), false); !errors.Is(err, errExternalDailyCap) {
 		t.Fatalf("daily cap err = %v, want %v", err, errExternalDailyCap)
 	}
 }

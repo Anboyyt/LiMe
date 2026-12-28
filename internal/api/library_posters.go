@@ -342,14 +342,3 @@ func serveCoverStill(w http.ResponseWriter, r *http.Request, full string, maxW i
 	w.Header().Set("Content-Type", "image/jpeg")
 	_ = jpeg.Encode(w, dst, &jpeg.Options{Quality: 82})
 }
-
-// validArtworkRel 确认图片真实可读，避免返回一个客户端必然拿到 404 的 tag。
-func (h *Handler) validArtworkRel(rel string) string {
-	if rel == "" {
-		return ""
-	}
-	if _, ok := h.resolveItemImagePath(rel); ok {
-		return rel
-	}
-	return ""
-}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -47,7 +48,7 @@ func TestUserPasswordAndDisable(t *testing.T) {
 	if err := db.SetUserDisabled(u.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UserByToken(token); err != ErrNotFound {
+	if _, err := db.UserByToken(token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("disabled user token err = %v, want ErrNotFound", err)
 	}
 	got, _ = db.GetUserByID(u.ID)
@@ -95,7 +96,7 @@ func TestUserByTokenCacheInvalidatedOnChanges(t *testing.T) {
 	if err := db.DeleteToken(token); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UserByToken(token); err != ErrNotFound {
+	if _, err := db.UserByToken(token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted token err = %v, want ErrNotFound", err)
 	}
 }
@@ -132,10 +133,10 @@ func TestUserAdminAndDelete(t *testing.T) {
 	if err := db.DeleteUser(user.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.GetUserByID(user.ID); err != ErrNotFound {
+	if _, err := db.GetUserByID(user.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted user still exists: %v", err)
 	}
-	if _, err := db.UserByToken(token); err != ErrNotFound {
+	if _, err := db.UserByToken(token); !errors.Is(err, ErrNotFound) {
 		t.Fatal("tokens should be deleted with the user")
 	}
 	if _, err := db.GetUserByID(admin.ID); err != nil {
@@ -161,7 +162,7 @@ func TestAPITokenExpiryAndDeleteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UserByToken(key); err != ErrNotFound {
+	if _, err := db.UserByToken(key); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expired key err = %v, want ErrNotFound", err)
 	}
 
@@ -174,7 +175,7 @@ func TestAPITokenExpiryAndDeleteGuard(t *testing.T) {
 	}
 
 	// /Auth/Keys 的删除只能作用于 API Key，不能误删登录 token。
-	if err := db.DeleteAPIToken(login); err != ErrNotFound {
+	if err := db.DeleteAPIToken(login); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete login token err = %v, want ErrNotFound", err)
 	}
 	if _, err := db.UserByToken(login); err != nil {

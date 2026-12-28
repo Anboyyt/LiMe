@@ -176,7 +176,7 @@ func TestLibraryGIFCoverServedAnimated(t *testing.T) {
 	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/gif") {
 		t.Fatalf("web content type = %q, want gif", ct)
 	}
-	if string(rr.Body.Bytes()) != string(want) {
+	if rr.Body.String() != string(want) {
 		t.Fatalf("gif body changed: got %d bytes, want %d", rr.Body.Len(), len(want))
 	}
 

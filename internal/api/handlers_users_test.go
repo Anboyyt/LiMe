@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -159,7 +160,7 @@ func TestUpdatePasswordAndRevoke(t *testing.T) {
 	if _, err := f.env.db.UserByToken(f.bobTok); err != nil {
 		t.Fatal("current token should survive password change")
 	}
-	if _, err := f.env.db.UserByToken(otherTok); err != store.ErrNotFound {
+	if _, err := f.env.db.UserByToken(otherTok); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("other tokens should be revoked")
 	}
 
@@ -210,7 +211,7 @@ func TestDeleteUser(t *testing.T) {
 	if rr := f.do(http.MethodDelete, "/Users/"+f.bob.ID, nil, f.adminTok); rr.Code != http.StatusNoContent {
 		t.Fatalf("delete bob = %d", rr.Code)
 	}
-	if _, err := f.env.db.GetUserByID(f.bob.ID); err != store.ErrNotFound {
+	if _, err := f.env.db.GetUserByID(f.bob.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("bob still exists: %v", err)
 	}
 }

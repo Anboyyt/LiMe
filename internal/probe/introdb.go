@@ -403,7 +403,7 @@ func (p *Prober) prefetchExternalSeasonSync(parent context.Context, seriesID str
 				return
 			}
 			defer func() { <-sem }()
-			p.ensureExternal(ctx, itemID)
+			_ = p.ensureExternal(ctx, itemID)
 		}(id)
 	}
 	wg.Wait()

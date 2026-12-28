@@ -544,9 +544,10 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 			detail = "正在预生成封面"
 		} else if t, ok := lastByKind["covers"]; ok {
 			detail = t.Detail
-			if t.Status == "error" {
+			switch t.Status {
+			case "error":
 				state = "error"
-			} else if t.Status == "partial" {
+			case "partial":
 				state = "partial"
 			}
 		}

@@ -59,7 +59,7 @@ func withRecovery(log *slog.Logger, next http.Handler) http.Handler {
 				return
 			}
 			// net/http 用它主动中断连接（客户端断开），不是 bug。
-			if v == http.ErrAbortHandler {
+			if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 				panic(v)
 			}
 			log.Error("panic in handler",
@@ -281,14 +281,6 @@ func normalizeDashedIDs(next http.Handler) http.Handler {
 		r2.URL.RawPath = ""
 		r2.URL.RawQuery = raw
 		next.ServeHTTP(w, r2)
-	})
-}
-
-// noCache 让内嵌静态文件每次都回源校验，避免升级后仍加载旧 JS/CSS。
-func noCache(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		next.ServeHTTP(w, r)
 	})
 }
 

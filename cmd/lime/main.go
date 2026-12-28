@@ -177,9 +177,9 @@ func main() {
 	})
 	if err != nil {
 		logger.Error("open database", "err", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:gocritic // 启动期失败直接退出；defer 的日志关闭由 OS 回收
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	logger.Info("database migrating", "event", "db.migrate.start")
 	migrateStart := time.Now()
@@ -804,30 +804,6 @@ func cleanupImageCache(dataDir string, logger *slog.Logger) {
 	}
 }
 
-func durationUntilDaily(at string) (time.Duration, error) {
-	parts := strings.SplitN(strings.TrimSpace(at), ":", 2)
-	if len(parts) != 2 {
-		return 0, fmt.Errorf("want HH:MM")
-	}
-	h, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if err != nil {
-		return 0, err
-	}
-	m, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err != nil {
-		return 0, err
-	}
-	if h < 0 || h > 23 || m < 0 || m > 59 {
-		return 0, fmt.Errorf("time out of range")
-	}
-	now := time.Now()
-	next := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
-	if !next.After(now) {
-		next = next.Add(24 * time.Hour)
-	}
-	return time.Until(next), nil
-}
-
 // normalizeDaily 把 "3:00" / "03:00" 统一成 "03:00"，非法返回空。
 func normalizeDaily(s string) string {
 	parts := strings.SplitN(strings.TrimSpace(s), ":", 2)
@@ -840,20 +816,6 @@ func normalizeDaily(s string) string {
 		return ""
 	}
 	return fmt.Sprintf("%02d:%02d", h, m)
-}
-
-// parseClock 把 "04:30" 解析成当天的分钟数。
-func parseClock(v string) (int, bool) {
-	parts := strings.Split(strings.TrimSpace(v), ":")
-	if len(parts) != 2 {
-		return 0, false
-	}
-	h, err1 := strconv.Atoi(parts[0])
-	m, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-		return 0, false
-	}
-	return h*60 + m, true
 }
 
 // runBackupOnce 做一次 SQLite 快照并清理旧备份；备份属于重 IO 独占任务。

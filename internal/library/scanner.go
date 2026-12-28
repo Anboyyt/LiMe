@@ -699,7 +699,7 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 			}
 			if !isDir {
 				if err := fn(p, false, info); err != nil {
-					if err == fs.SkipDir {
+					if errors.Is(err, fs.SkipDir) {
 						continue
 					}
 					return err
@@ -707,7 +707,7 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 				continue
 			}
 			if err := fn(p, true, info); err != nil {
-				if err == fs.SkipDir {
+				if errors.Is(err, fs.SkipDir) {
 					continue
 				}
 				return err
@@ -747,7 +747,7 @@ func walkLibraryTree(root string, fn func(path string, isDir bool, info fs.FileI
 		return nil
 	}
 	if err := fn(root, true, st); err != nil {
-		if err == fs.SkipDir {
+		if errors.Is(err, fs.SkipDir) {
 			return nil
 		}
 		return err
@@ -961,13 +961,13 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				ref.MetaSig = sig
 				if fast && hasStub && stub.MTime == ref.Mtime && stub.Size == ref.Size &&
 					stub.MetaSig == ref.MetaSig {
-					switch {
-					case stub.CTime == 0:
+					switch stub.CTime {
+					case 0:
 						// 老库还没回填 ctime；先按未变化跳过，等写库结束后补一列。
 						addCTimeFix(path, ref.CTime)
 						atomic.AddInt64(&skipped, 1)
 						return nil
-					case stub.CTime == ref.CTime:
+					case ref.CTime:
 						atomic.AddInt64(&skipped, 1)
 						return nil
 					}

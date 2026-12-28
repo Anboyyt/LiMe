@@ -140,7 +140,7 @@ func TestNormalizeSeriesView(t *testing.T) {
 		"":           "seasons",
 		"seasons":    "seasons",
 		"episodes":   "episodes",
-		" EPISODES ": "episodes",
+		" EPISODES ": "episodes", //nolint:gocritic // 故意带首尾空格，验证 normalizeSeriesView 会 Trim
 		"weird":      "seasons",
 	}
 	for in, want := range cases {

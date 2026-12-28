@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // 修改单集时要把所属剧集的演员一并刷新，否则新增剧的演员永远进不了索引。
 func TestIndexPersonsFromItemsIncludesSeries(t *testing.T) {
@@ -89,7 +92,7 @@ func TestPersonsBackfillAndFilter(t *testing.T) {
 		t.Fatalf("person filter = %d %v, want m1", total, got)
 	}
 
-	got, total, err = db.QueryItems(ItemQuery{Persons: []string{"无头像"}})
+	_, total, err = db.QueryItems(ItemQuery{Persons: []string{"无头像"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +135,7 @@ func TestPersonImages(t *testing.T) {
 	if err != nil || byName.ID != id {
 		t.Fatalf("by name = %+v, %v", byName, err)
 	}
-	if _, err := db.PersonImageByID("missing"); err != ErrNotFound {
+	if _, err := db.PersonImageByID("missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing err = %v", err)
 	}
 }
@@ -169,7 +172,7 @@ func TestListPersonsInLibraries(t *testing.T) {
 		t.Fatalf("scoped persons = %d %v, want only 演员乙", total, list)
 	}
 
-	list, total, err = db.ListPersonsInLibraries("", 0, 50, nil, true)
+	_, total, err = db.ListPersonsInLibraries("", 0, 50, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

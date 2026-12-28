@@ -112,7 +112,9 @@ func main() {
 	for rows.Next() {
 		var id int
 		var blob []byte
-		rows.Scan(&id, &blob)
+		if err := rows.Scan(&id, &blob); err != nil {
+			panic(err)
+		}
 		users[id] = embyUser{ID: id, Name: embyUserName(blob)}
 	}
 	rows.Close()
@@ -121,7 +123,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	defer lime.Close()
+	defer func() { _ = lime.Close() }()
 
 	// Emby 用户 -> LiMe 用户
 	targets := map[int]*store.User{}

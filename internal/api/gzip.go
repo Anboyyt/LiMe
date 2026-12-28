@@ -77,7 +77,7 @@ func withGzip(next http.Handler) http.Handler {
 			return
 		}
 		gw := &gzipWriter{ResponseWriter: w}
-		defer gw.Close()
+		defer func() { _ = gw.Close() }()
 		next.ServeHTTP(gw, r)
 	})
 }

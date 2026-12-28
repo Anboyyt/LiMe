@@ -405,10 +405,6 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	_, _ = w.Write([]byte(message))
 }
 
-func writeStatus(w http.ResponseWriter, status int) {
-	w.WriteHeader(status)
-}
-
 func (h *Handler) userDto(u *store.User) *dto.UserDto {
 	policy := dto.DefaultPolicy(u.IsAdmin)
 	policy.IsDisabled = u.IsDisabled

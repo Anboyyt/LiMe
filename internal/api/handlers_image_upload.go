@@ -523,7 +523,7 @@ func apngToGIF(body []byte) ([]byte, error) {
 		"-loop", "0", out,
 	)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: %v: %s", err, strings.TrimSpace(string(b)))
+		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(string(b)))
 	}
 	data, err := os.ReadFile(out)
 	if err != nil {

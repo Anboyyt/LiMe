@@ -697,10 +697,6 @@ func findRepeat(a, b []float64) (fpSpan, fpSpan, float64, bool) {
 	if len(a) < 60 || len(b) < 60 {
 		return fpSpan{}, fpSpan{}, 0, false
 	}
-	type lagScore struct {
-		lag   int
-		score float64
-	}
 	// 用 30 秒窗口的局部相关给每个 lag 打分。整段 600 秒直接算相关会被
 	// 不相干的剧情稀释，90 秒的片头只剩 0.1~0.2，永远过不了阈值。
 	scores := localLagScores(a, b)
@@ -787,23 +783,6 @@ func localLagScores(a, b []float64) []struct {
 		}
 	}
 	return out
-}
-
-func pearsonLag(a, b []float64, lag int) float64 {
-	i0, j0 := 0, 0
-	if lag < 0 {
-		i0 = -lag
-	} else {
-		j0 = lag
-	}
-	n := len(a) - i0
-	if m := len(b) - j0; m < n {
-		n = m
-	}
-	if n < 20 {
-		return 0
-	}
-	return pearson(a[i0:i0+n], b[j0:j0+n])
 }
 
 func pearson(x, y []float64) float64 {

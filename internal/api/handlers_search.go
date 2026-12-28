@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"lime/internal/dto"
@@ -109,9 +110,9 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.EqualFold(h.searchMatchOrder(), "person") {
-		result.SearchHints = append(peopleHints, mediaHints...)
+		result.SearchHints = append(slices.Clone(peopleHints), mediaHints...)
 	} else {
-		result.SearchHints = append(mediaHints, peopleHints...)
+		result.SearchHints = append(slices.Clone(mediaHints), peopleHints...)
 	}
 	if len(result.SearchHints) > limit {
 		result.SearchHints = result.SearchHints[:limit]

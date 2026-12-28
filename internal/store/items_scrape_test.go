@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -317,7 +318,7 @@ func TestEpisodeByNumber(t *testing.T) {
 		t.Fatalf("got %s, want e2", it.ID)
 	}
 
-	if _, err := db.EpisodeByNumber("s1", 1, 99); err != ErrNotFound {
+	if _, err := db.EpisodeByNumber("s1", 1, 99); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }

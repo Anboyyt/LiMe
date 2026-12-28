@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestLibraryCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateLibrary("重复", []string{"/strm/电影"}, "movies"); err != ErrLibraryPathExists {
+	if _, err := db.CreateLibrary("重复", []string{"/strm/电影"}, "movies"); !errors.Is(err, ErrLibraryPathExists) {
 		t.Fatalf("duplicate create err = %v", err)
 	}
 
@@ -36,14 +37,14 @@ func TestLibraryCRUD(t *testing.T) {
 	}
 
 	other, _ := db.CreateLibrary("剧集", []string{"/strm/剧集"}, "tvshows")
-	if err := db.UpdateLibrary(other.ID, "剧集", []string{"/strm/电影3"}, "tvshows"); err != ErrLibraryPathExists {
+	if err := db.UpdateLibrary(other.ID, "剧集", []string{"/strm/电影3"}, "tvshows"); !errors.Is(err, ErrLibraryPathExists) {
 		t.Fatalf("conflict update err = %v", err)
 	}
 
 	if err := db.DeleteLibrary(lib.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.GetLibrary(lib.ID); err != ErrNotFound {
+	if _, err := db.GetLibrary(lib.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted get err = %v", err)
 	}
 }

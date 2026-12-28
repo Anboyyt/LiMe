@@ -56,14 +56,14 @@ type BaseItemDto struct {
 	// ThumbImageTag / ThumbImageItemId 是 Emby 的 16:9 横版缩略图入口。
 	// 单集/季没有自己的横图时指向剧集背景图；Sen 等客户端的横版卡片、
 	// 单集卡片会用 /Items/{ThumbImageItemId}/Images/Thumb?tag=... 取图。
-	ThumbImageTag           string         `json:"ThumbImageTag,omitempty"`
-	ThumbImageItemId        string         `json:"ThumbImageItemId,omitempty"`
-	ImageBlurHashes         map[string]any `json:"ImageBlurHashes"`
-	LocationType            string         `json:"LocationType"`
-	CanDownload             bool           `json:"CanDownload"`
-	Type                    string         `json:"Type"`
-	MediaType               string         `json:"MediaType,omitempty"`
-	IsFolder                bool           `json:"IsFolder"`
+	ThumbImageTag    string         `json:"ThumbImageTag,omitempty"`
+	ThumbImageItemId string         `json:"ThumbImageItemId,omitempty"`
+	ImageBlurHashes  map[string]any `json:"ImageBlurHashes"`
+	LocationType     string         `json:"LocationType"`
+	CanDownload      bool           `json:"CanDownload"`
+	Type             string         `json:"Type"`
+	MediaType        string         `json:"MediaType,omitempty"`
+	IsFolder         bool           `json:"IsFolder"`
 	// ChildCount 是直接子项数（剧→季数、季→集数）；
 	// RecursiveItemCount 是剧的总集数。部分客户端靠它决定是否渲染集列表。
 	ChildCount         *int `json:"ChildCount,omitempty"`

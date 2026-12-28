@@ -48,13 +48,6 @@ func (h *Handler) resolveURL(ctx context.Context, raw, ua string, budget time.Du
 	return final, err
 }
 
-// resolveBounded 是带硬预算的解析，不参与熔断计数。
-// 列表页的批量预热也走这里：预算超时是设计内行为，不该被当成
-// PanSave 故障把熔断打开。
-func (h *Handler) resolveBounded(ctx context.Context, raw, ua string, budget time.Duration) (string, error) {
-	return h.resolveBoundedPriority(ctx, raw, ua, budget, upstream.Background)
-}
-
 func (h *Handler) resolveBoundedPriority(ctx context.Context, raw, ua string, budget time.Duration, priority upstream.Priority) (string, error) {
 	if budget <= 0 {
 		budget = autoResolveTimeout

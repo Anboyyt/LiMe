@@ -253,7 +253,7 @@ func (d *DB) Optimize() error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `PRAGMA analysis_limit=400`); err != nil {
 		return err
 	}
