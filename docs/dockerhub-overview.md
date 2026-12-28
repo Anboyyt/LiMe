@@ -4,7 +4,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-当前版本 **v1.22.28**。
+当前版本 **v1.23.42**。
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -28,6 +28,7 @@ PanSave 慢或连不上时会自动回退原 302，不会把起播卡死。
 - **Jellyfin / Emby 兼容**：同时接受 `/emby/...` 前缀，PanSave 的 Emby 校验可直接通过
 - **302 直连**：服务端只发重定向，不吃带宽、不做转码
 - **多人同播**：同一视频第二台设备由 PanSave 自动分配网盘副本，避开同一直链并发 403（运维面板可开关，默认自动识别反代入口）
+- **播放设置面板**：跟跳模式、DirectStreamUrl、播放鉴权、多人同播全部在 `/web/` 里调，保存即时生效，不用改 compose
 - **下载 / 离线缓存**：兼容 `Items/{id}/Download`、`Items/{id}/File`，默认 302 到 CDN；`LIME_DOWNLOAD_MODE=proxy` 可兜底不跟 302 的下载器
 - **STRM 索引**：扫描 `.strm`，自动识别电影 / 剧集 / 季 / 单集，同一部片多版本归并
 - **多盘 / 多路径**：一个媒体库可包含多个文件夹；面板直接列出容器内已挂载的目录，下拉选中即可添加，不用手写路径；移除文件夹后，全量扫描会清掉该目录下的条目和播放记录
@@ -41,15 +42,17 @@ PanSave 慢或连不上时会自动回退原 302，不会把起播卡死。
 - **演员按库分页**：`/Persons?ParentId=` 走物化索引，媒体库很大时 NGi 等工具也能快速拉取
 - **实时监控**：新 `.strm` 落盘后自动入库并精准刮削，删除/改名同步清理；最后一个片源删除后播放记录保留一年，同文件重新入库自动迁回
 - **片源优先 / 片源名称**：按分辨率 / HDR / DV / 编码等偏好重排片源（全局默认 + 用户覆盖）；版本列表显示平台和发布组，片源名称格式可配置
-- **媒体信息**：详情页展示视频 / 音频 / 字幕轨道信息（编码、分辨率、帧率、码率、HDR、位深、语言、声道等），多片源可切换
+- **媒体信息**：详情页展示视频 / 音频 / 字幕轨道信息（编码、分辨率、帧率、码率、HDR、杜比视界、位深、语言、声道等），多片源可切换
 - **从库中移除**：运维面板与详情页支持单条从库中移除（只删数据库，不动 STRM / 网盘）
-- **片头片尾**：章节 + 音频指纹两种来源，返回 `MediaSegments`，支持手动标记
-- **多用户**：独立播放进度、收藏、已看状态，支持按库授权
+- **片头片尾**：章节 + 音频指纹 + TheIntroDB 三种来源，返回 `MediaSegments`，支持手动标记
+- **多用户**：独立播放进度、收藏、已看状态，支持按库授权、并发上限、播放/下载开关、设备管理
+- **访问控制**：按国家/省份白名单或黑名单放行，支持 IP/CIDR 清单、内网与管理员放行
 - **相似推荐**：按类型 / 演员 / 评分 / 年份打分，电影推电影、剧集推剧集
-- **本地播放器**：可唤起 PotPlayer / VLC / MPV / IINA / Infuse
+- **本地播放器**：可唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u
 - **播放通知与卡顿监控**：Telegram 推送播放事件，带 16:9 背景图；卡顿自动告警并落库
 - **入库通知**：刮削后推送 Telegram，同剧同季多集合并、电影逐部通知，支持独立 Bot
 - **自带 Web UI**：`/` 原生媒体界面，`/web/` 运维面板，无前端框架；详情页支持手动识别
+- **健康检查**：`/health` 进程级；`/health/deep` 带数据库探测、uptime、goroutine 和内存快照
 - **单二进制**：Go 静态编译，SQLite 存储，无外部数据库依赖
 
 ## 客户端兼容
@@ -134,7 +137,8 @@ docker run -d --name lime \
 | `LIME_LOG_DIR` | 日志目录，自动轮转 | `<数据目录>/logs` |
 | `LIME_LOG_FILE_MB` / `LIME_LOG_KEEP` | 单文件大小 / 保留份数；`0` 关闭文件日志 | `16` / `5` |
 | `LIME_BACKUP_KEEP` | 备份保留份数 | `3` |
-| `LIME_LIBRARY_ROOTS` | 面板新建库允许的根路径 | 自动：已建库路径 + 存在的 `/strm`、`/media` |
+| `LIME_LIBRARY_ROOTS` | 面板新建库允许的根路径 | 空（不限制） |
+| `LIME_TRUSTED_PROXIES` | 可信反代的 IP/CIDR，只采信这些来源的转发头 | 空 |
 | `LIME_SCAN_ON_START` | 启动时全量扫描 | `true` |
 | `LIME_SCAN_DAILY_AT` | 每日增量扫描时间 `HH:MM`，留空关闭 | 空（面板默认 03:30） |
 | `LIME_REALTIME_MONITOR` | 实时监控媒体目录 | `true` |
@@ -142,6 +146,7 @@ docker run -d --name lime \
 | `LIME_RESOLVE_REDIRECT` | 302 前先跟一跳 PanSave，直接给 CDN 地址；`auto` 500ms 超时并失败回退/熔断，`true` 严格，`false` 关闭 | `auto` |
 | `LIME_PLAYBACK_DIRECT_URL` | `DirectStreamUrl` 直接给 CDN 直链；`auto` 只对会用该字段的客户端预解析，`true` 对所有客户端，`false` 关闭 | `auto` |
 | `LIME_INTERNAL_URL` | PanSave 反代用的内网上游地址 | 空 |
+| `LIME_PROXY_HOSTS` | PanSave Emby 反代的公网域名，逗号分隔，命中按反代场景处理 | 空 |
 | `LIME_MEDIA_PATH_STRM` | `MediaSources[].Path` 返回 STRM 原文，供 PanSave 启用 115 复制同播；`auto` 只在请求来自内网反代时启用 | `auto` |
 | `LIME_REWRITE_ENABLED` | 改写 STRM 里的 302 地址 | `false` |
 | `LIME_REWRITE_FROM` / `LOCAL` / `PUBLIC` | 地址改写规则 | — |
@@ -149,13 +154,16 @@ docker run -d --name lime \
 | `LIME_TMDB_API_KEY` | TMDB Key，留空关闭刮削 | 空 |
 | `LIME_TMDB_PROXY` | TMDB 代理（国内需要，写宿主机 IP） | 空 |
 | `LIME_SCRAPE_TIMEOUT` | 单次刮削上限，到点正常暂停 | `6h` |
+| `LIME_SCRAPE_WORKERS` | 刮削并发数（1-8） | `3` |
 | `LIME_SEGMENT_EXTRACT` | 是否提取片头片尾 | `true` |
-| `LIME_SEGMENT_SCOPE` | 存量回填范围：`favorites`/`watching`/`recent`/`all` | `watching` |
+| `LIME_SEGMENT_SCOPE` | 存量回填范围：`active`/`favorites`/`watching`/`recent`/`all` | `active` |
 | `LIME_SEGMENT_AUTO_AFTER` | 观看多久后补齐整剧；`0` 关闭 | `10m` |
 | `LIME_UPSTREAM_CONCURRENCY` | 访问 115/PanSave 的总并发硬上限（1-8） | `6` |
 | `LIME_DIRECT_URL_CONCURRENCY` | 列表直链预热并发（1-6） | `4` |
 | `LIME_BACKGROUND_CONCURRENCY` | 夜间后台任务并发上限（1-6） | `4` |
 | `LIME_PLAYBACK_RESERVE` | 播放中给前台预留的并发 | `2` |
+| `LIME_TG_BOT_TOKEN` / `LIME_TG_CHAT_ID` | Telegram 通知（也可在面板填写，面板优先） | 空 |
+| `LIME_SQLITE_CACHE_MB` / `LIME_SQLITE_MMAP_MB` | SQLite 每连接页缓存 / mmap 大小 | `32` / `256` |
 
 完整列表见 GitHub 仓库 README。
 
@@ -167,7 +175,7 @@ docker run -d --name lime \
 ## 镜像
 
 - 平台：`linux/amd64`、`linux/arm64`
-- 标签：`latest`、`1.22`、`1.22.x`、`edge`（`main` 分支自动构建）
+- 标签：`latest`、`1.23`、`1.23.x`、`edge`（`main` 分支自动构建）
 - 基础镜像：`alpine` + `ffmpeg`（用于 ffprobe 探测和音频指纹）
 
 ## 链接
