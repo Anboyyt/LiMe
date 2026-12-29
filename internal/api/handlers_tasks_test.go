@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"lime/internal/scrape"
 	"lime/internal/store"
 )
 
@@ -398,5 +401,38 @@ func TestWebTasksActiveIdleActions(t *testing.T) {
 		if !found[key] {
 			t.Errorf("%s task missing %q action: %+v", key, action, out.Tasks)
 		}
+	}
+}
+
+// 合集回填从未跑过时也要常驻任务列表，否则「合集管理」页没有「开始回填」按钮可点。
+func TestCollectionBackfillTaskAlwaysVisible(t *testing.T) {
+	env := newTestEnv(t)
+	h := &Handler{
+		cfg:     env.cfg,
+		db:      env.db,
+		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		scraper: scrape.New(env.cfg, env.db, slog.New(slog.NewTextHandler(io.Discard, nil))),
+	}
+	tasks := h.appendBackfillTasks(nil)
+	var col *taskActivity
+	for i := range tasks {
+		if tasks[i].Key == "collection" {
+			col = &tasks[i]
+		}
+	}
+	if col == nil {
+		t.Fatalf("collection backfill task missing: %+v", tasks)
+	}
+	if col.State != "idle" || !strings.Contains(col.Detail, "尚未运行") {
+		t.Fatalf("collection task = %+v", col)
+	}
+	startFound := false
+	for _, a := range col.Actions {
+		if a.Key == "start" {
+			startFound = true
+		}
+	}
+	if !startFound {
+		t.Fatalf("collection task missing start action: %+v", col.Actions)
 	}
 }

@@ -553,8 +553,11 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity) []taskActivity {
 	}
 	for _, bf := range backfills {
 		st := bf.st
-		if !st.Running && st.LastFinished == 0 && st.Total == 0 {
-			continue // 从未跑过且没在跑，不占版面
+		// 从未跑过且没在跑的补图任务不占版面；合集回填要常驻显示，
+		// 否则升级后「合集管理」页里根本没有「开始回填」按钮可以点。
+		neverRan := !st.Running && st.LastFinished == 0 && st.Total == 0
+		if neverRan && bf.key != "collection" {
+			continue
 		}
 		unit := "张"
 		if bf.key == "collection" {
@@ -570,6 +573,8 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity) []taskActivity {
 			}
 		case st.LastError != "":
 			state, detail = "error", "上次失败："+st.LastError
+		case neverRan:
+			detail = "尚未运行，点击「开始回填」为存量电影补齐 TMDB 合集"
 		default:
 			detail = fmt.Sprintf("上次完成 %d %s", st.Processed, unit)
 		}

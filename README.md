@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.49** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.50** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -986,10 +986,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.49**。
+当前版本 **v1.23.50**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.50 | 合集回填入口修复：升级后从未运行过合集回填时，任务列表会省略该行导致运维面板「合集管理」页没有「开始回填」按钮可点；现在「合集回填」任务常驻显示（未运行显示「尚未运行」），概览页后台任务与合集管理页均可直接点「开始回填」，进度实时显示，可随时停止、下次续跑 |
 | v1.23.49 | 电影合集（BoxSet）：迁移 0075 新增 `collections` / `item_collections` / `item_collection_checks` 三张表，合集不进 `items` 表、不改现有数据，老库升级只多三张空表；新刮削电影顺带读取 TMDB `belongs_to_collection`（零额外请求）并写入合集，存量电影无需重刮，在运维面板「合集管理」点「开始合集回填」即可（独立后台任务，可停可续，只按需补拉 `/movie/{id}` 与 `/collection/{id}`，详情与海报/背景图独立缓存）；API 层按需合成 Jellyfin `BoxSet`：`/Items?IncludeItemTypes=BoxSet`、`ParentId=collections`、`/Items/{id}`、`/Items?ParentId={合集}`、`/Items/{id}/Collections`、`/Views` 合集视图、`/Items/Counts.BoxSetCount`、`UserConfiguration.DisplayCollectionsView`，合集缺图用成员图兜底，图片走 `/Items/{id}/Images/{Primary\|Backdrop\|Thumb}`；合集可见性统一按用户库权限与分级过滤（可见成员 < 2 即隐藏）；三个开关：总开关 `collections_enabled`、TMDB 自动合集开关 `collections_auto_enabled`、单合集隐藏 `hidden`（关闭后列表/详情/视图/计数/媒体端入口同步生效）；支持手动合集：Jellyfin 写接口 `POST /Collections`、`POST\|DELETE /Collections/{id}/Items`，运维面板接口 `/web/api/collections` CRUD（自动合集成员不可手动增删、不可删除，仅可隐藏）；运维面板新增「合集管理」页（开关、回填任务、筛选、新建/编辑/隐藏/删除、按标题搜电影选成员）与「系统 → 合集」设置面板；自带 Web UI 新增合集导航、首页合集栏、`#/collections` 列表、合集详情成员网格与电影详情合集链接；静态资源版本 `app.css?v=42`、`app.js?v=35`、`style.css?v=152`、`app.js?v=152` |
 | v1.23.48 | 媒体界面与运维面板视觉系统打磨（接口与响应字段无变化，纯 CSS/HTML 资源改动）：双主题对比度全面达标——亮色主题加深 `--muted #6a6153` / `--accent #5b6a37` / `--ok #42712f` / `--warn #86601c` / `--danger #a4432f`，正文与标签对比度全部 ≥ 4.5，亮色阴影改用暖褐基色消除黑晕；暗色重校表面阶梯与 `--muted #978e7c`，新增上缘受光 / 接触阴影 / 大半径扩散影令牌，海报卡、继续观看、媒体库卡与详情海报统一受光与接触影；区块标题与详情小节标题新增「左端 22px 青柠起笔、向右渐隐」发丝线签名，空态同款细线；焦点态统一为按钮/链接双环 + 输入柔环（修正旧的 2px 实心环覆盖）；首页 hero 顶栏遮罩提升为不透明单色（滚动平滑过渡）并抬高品牌 / 导航 / 搜索 / 图标 / 占位符 alpha，hero 态搜索框改深色压暗；登录页统一 372px / 26px 圆角 / 入场动效，运维面板登录光斑改为静态（移除全屏无限漂移动画）；中文信息文本下限 12px，移动端卡片标题与馆名层级修正、移动输入保持 16px，图标笔画统一 1.75，补齐播放键 / 导航开关 / 文字按钮触控命中区；弹层 z-index 统一令牌化，播放器遮罩模糊 26→18px；静态资源版本 `tokens.css?v=5`、`app.css?v=41`、`style.css?v=151` |
 | v1.23.47 | TMDB 目录标记识别扩展（只做精确匹配，不影响现有库）：目录名里的 TMDB 标记从只认 `{tmdb-123}` / `{tmdbid-123}` 扩展为兼容 `{}` / `[]` / `【】` 三种外框、大小写不限、关键字 `tmdb` / `tmdbid`、连接符 `-` / `=`（共 12 种写法），标记在标题前、中、后都能正确解析标题与年份；仍只从目录名取纯数字 ID，没有标记的目录照旧不识别、不做标题猜测；目录名比较、标题目录/整季目录判定与条目归并同步兼容新写法，原有 `{tmdb-xxx}` 写法、归并结果和已入库数据不受影响；新增表驱动解析测试与模拟 NAS 目录的端到端扫描测试 |
