@@ -486,8 +486,8 @@ func (d *DB) ListCollections(f CollectionFilter) ([]*Collection, int, error) {
 	}
 	if term := strings.TrimSpace(f.Search); term != "" {
 		like := "%" + escapeLike(strings.ToLower(term)) + "%"
-		where = append(where, `(lower(c.name) LIKE ? ESCAPE '\' OR lower(c.sort_name) LIKE ? ESCAPE '\' OR c.sort_key LIKE ? ESCAPE '\')`)
-		args = append(args, like, like, like)
+		where = append(where, `(lower(c.name) LIKE ? ESCAPE '\' OR lower(c.sort_name) LIKE ? ESCAPE '\' OR c.sort_key LIKE ? ESCAPE '\' OR c.tmdb_id = ?)`)
+		args = append(args, like, like, like, term)
 	}
 	whereSQL := strings.Join(where, " AND ")
 

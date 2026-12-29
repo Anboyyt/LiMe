@@ -136,6 +136,18 @@ func (h *Handler) webCollectionsList(w http.ResponseWriter, r *http.Request, adm
 	v := r.URL.Query()
 	includeHidden := !strings.EqualFold(v.Get("includeHidden"), "0")
 	source := strings.ToLower(strings.TrimSpace(v.Get("source")))
+	// 管理端合集可达上千个，强制分页（默认 50、上限 200），避免一次返回全部拖慢渲染。
+	limit := atoiDefault(v.Get("limit"), 50)
+	if limit < 1 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	start := atoiDefault(v.Get("start"), 0)
+	if start < 0 {
+		start = 0
+	}
 	cols, total, err := h.db.ListCollections(store.CollectionFilter{
 		UserID: admin.ID,
 		// 管理端要能看到空合集和单成员合集（新建后还没补成员），否则列表里会凭空消失。
@@ -145,8 +157,8 @@ func (h *Handler) webCollectionsList(w http.ResponseWriter, r *http.Request, adm
 		IncludeHidden: includeHidden,
 		Search:        v.Get("search"),
 		SortBy:        "name",
-		StartIndex:    atoiDefault(v.Get("start"), 0),
-		Limit:         atoiDefault(v.Get("limit"), 500),
+		StartIndex:    start,
+		Limit:         limit,
 	})
 	if err != nil {
 		h.log.Error("web list collections", "err", err)

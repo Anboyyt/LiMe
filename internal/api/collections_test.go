@@ -496,3 +496,54 @@ func TestCollectionScopeFixes(t *testing.T) {
 	}
 	_ = singleID
 }
+
+func TestWebCollectionsPagingAndSearch(t *testing.T) {
+	env, _, _ := newAuthedEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("admin", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atok, err := env.db.CreateToken(admin.ID, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Pager A", "Pager B", "Pager C", "Pager D", "Pager E"} {
+		colDecode(t, colDo(t, env, http.MethodPost, "/web/api/collections", atok, `{"Name":"`+name+`"}`))
+	}
+	if _, err := env.db.UpsertTMDBCollection("999001", "TMDB Special", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 默认分页：每页 2 个，总计 6 个（5 个手动 + 1 个 TMDB），越界页返回空但总数不变。
+	page1 := colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?limit=2&start=0", atok, ""))
+	if total := page1["TotalRecordCount"].(float64); total != 6 {
+		t.Fatalf("total = %v", total)
+	}
+	if items := colItems(t, page1); len(items) != 2 {
+		t.Fatalf("page1 len = %d", len(items))
+	}
+	page3 := colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?limit=2&start=4", atok, ""))
+	if items := colItems(t, page3); len(items) != 2 || page3["TotalRecordCount"].(float64) != 6 {
+		t.Fatalf("page3 = %v", page3)
+	}
+	empty := colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?limit=2&start=6", atok, ""))
+	if items := colItems(t, empty); len(items) != 0 || empty["TotalRecordCount"].(float64) != 6 {
+		t.Fatalf("empty page = %v", empty)
+	}
+
+	// 2. 名称搜索与来源筛选走服务端，不再只过滤当前页。
+	byName := colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?search=Pager&limit=50", atok, ""))
+	if items := colItems(t, byName); len(items) != 5 || byName["TotalRecordCount"].(float64) != 5 {
+		t.Fatalf("search by name = %v", byName)
+	}
+	// TMDB 合集 ID 也能直接搜。
+	byTmdb := colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?search=999001", atok, ""))
+	if items := colItems(t, byTmdb); len(items) != 1 || items[0]["Name"] != "TMDB Special" || byTmdb["TotalRecordCount"].(float64) != 1 {
+		t.Fatalf("search by tmdb id = %v", byTmdb)
+	}
+	manual := colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?source=manual&limit=50", atok, ""))
+	if items := colItems(t, manual); len(items) != 5 {
+		t.Fatalf("manual filter = %v", manual)
+	}
+}

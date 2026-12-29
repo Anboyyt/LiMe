@@ -2359,6 +2359,21 @@ button.primary:hover {
 }
 .col-actions { white-space: nowrap; }
 .col-actions button { margin-right: 4px; }
+.col-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.col-pager-btns {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.col-pager-btns select { width: auto; min-width: 104px; }
 .col-modal-card {
   width: 640px;
   max-width: 100%;

@@ -44,9 +44,11 @@
     apiKeys: [],
     keyUsers: [],
     newKey: null,
-    // 合集管理页的筛选条件与编辑草稿。
+    // 合集管理页的筛选、分页条件与编辑草稿。
     colSearch: '',
     colSource: '',
+    colStart: 0,
+    colLimit: 50,
     colEdit: null,
   };
 
@@ -2969,23 +2971,45 @@
   }
 
   // ---------- 合集管理 ----------
+  // 合集可达上千个，列表走服务端分页（默认 50 / 页）+ 名称/TMDB ID 搜索 + 来源筛选。
+  function scrollToCollectionsList() {
+    const panel = document.getElementById('colListPanel');
+    const view = $('#view');
+    if (!panel || !view) return;
+    const top = panel.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop - 12;
+    view.scrollTop = Math.max(0, top);
+  }
+
+  function reloadCollections() {
+    return renderCollections().then(scrollToCollectionsList).catch((err) => toast(err.message, true));
+  }
+
   async function renderCollections() {
     $('#crumb').textContent = '合集管理';
     closeCollectionEditor();
+    const limit = state.colLimit || 50;
+    const start = Math.max(0, state.colStart || 0);
+    const kw = (state.colSearch || '').trim();
+    const qs = ['limit=' + encodeURIComponent(limit), 'start=' + encodeURIComponent(start)];
+    if (kw) qs.push('search=' + encodeURIComponent(kw));
+    if (state.colSource) qs.push('source=' + encodeURIComponent(state.colSource));
     const [data, taskAct] = await Promise.all([
-      api('/web/api/collections?limit=1000'),
+      api('/web/api/collections?' + qs.join('&')),
       api('/web/api/tasks/active').catch(() => null),
     ]);
-    const all = data.Items || [];
+    const items = data.Items || [];
+    const total = data.TotalRecordCount != null ? data.TotalRecordCount : items.length;
+    // 当前页被删空/筛选后越界：退回最后一页重新拉，避免停在空页。
+    if (items.length === 0 && total > 0 && start > 0) {
+      state.colStart = Math.max(0, Math.floor((total - 1) / limit) * limit);
+      return renderCollections();
+    }
     const enabled = data.CollectionsEnabled !== false;
     const autoEnabled = data.CollectionsAutoEnabled !== false;
     const backfill = ((taskAct && taskAct.Tasks) || []).find((t) => t.Key === 'collection');
-    const kw = (state.colSearch || '').trim().toLowerCase();
-    const items = all.filter((c) => {
-      if (state.colSource && c.Source !== state.colSource) return false;
-      if (kw && !(c.Name || '').toLowerCase().includes(kw) && !(c.TmdbId || '').includes(kw)) return false;
-      return true;
-    });
+    const filtered = !!(kw || state.colSource);
+    const sizes = [50, 100, 200];
+    if (sizes.indexOf(limit) < 0) sizes.push(limit);
 
     const rows = items.map((c) => {
       const poster = c.PosterTag
@@ -2999,7 +3023,7 @@
         <td>
           <a href="/#/item/${encodeURIComponent(c.Id)}" target="_blank" rel="noopener">${esc(c.Name)}</a>
           ${c.Hidden ? '<span class="badge">已隐藏</span>' : ''}
-          ${c.Overview ? `<div class="muted mini col-ov">${esc(c.Overview)}</div>` : ''}
+          ${c.Overview ? `<div class="muted mini col-ov" title="${esc(c.Overview)}">${esc(c.Overview)}</div>` : ''}
         </td>
         <td><span class="badge">${c.Source === 'tmdb' ? 'TMDB 自动' : '手动'}</span></td>
         <td>${c.MemberCount || 0} 部</td>
@@ -3010,9 +3034,21 @@
           ${c.Source === 'manual' ? `<button class="danger" data-action="collection-delete" data-id="${esc(c.Id)}" data-name="${esc(c.Name)}">删除</button>` : ''}
         </td>
       </tr>`;
-    }).join('') || `<tr><td colspan="6" class="muted">${all.length
+    }).join('') || `<tr><td colspan="6" class="muted">${filtered
       ? '没有符合筛选条件的合集'
       : '还没有合集。开启「自动生成 TMDB 合集」后运行合集回填，或点「新建合集」手动创建。'}</td></tr>`;
+
+    const pager = total > 0 ? `
+        <div class="col-pager">
+          <span class="muted mini">第 ${start + 1}–${start + items.length} 个，共 ${total} 个</span>
+          <span class="col-pager-btns">
+            <button data-action="collection-page" data-start="${Math.max(0, start - limit)}" ${start <= 0 ? 'disabled' : ''}>上一页</button>
+            <button data-action="collection-page" data-start="${start + limit}" ${start + items.length >= total ? 'disabled' : ''}>下一页</button>
+            <select id="colPageSize" aria-label="每页条数">
+              ${sizes.map((n) => `<option value="${n}" ${n === limit ? 'selected' : ''}>每页 ${n} 个</option>`).join('')}
+            </select>
+          </span>
+        </div>` : '';
 
     $('#view').innerHTML = `
       <div class="panel">
@@ -3034,10 +3070,10 @@
         <div class="task-list">${renderTaskRows({ Tasks: backfill ? [backfill] : [] })}</div>
         <p class="muted" style="margin:8px 0 0">存量电影不需要重新刮削：回填会逐部查询 TMDB 所属合集并补齐合集简介与海报/背景图，可随时停止、下次继续（约每万部 8–10 分钟）。之后新刮削的电影会自动归入合集。</p>
       </div>
-      <div class="panel">
-        <h3>合集列表 <span class="muted mini">共 ${data.TotalRecordCount != null ? data.TotalRecordCount : all.length} 个</span></h3>
+      <div class="panel" id="colListPanel">
+        <h3>合集列表 <span class="muted mini">共 ${total} 个${filtered ? '（已筛选）' : ''}</span></h3>
         <div class="row" style="margin-bottom:12px">
-          <input id="colSearch" placeholder="搜索合集名称" style="max-width:240px" value="${esc(state.colSearch || '')}">
+          <input id="colSearch" placeholder="搜索合集名称 / TMDB ID（回车）" style="max-width:260px" value="${esc(state.colSearch || '')}">
           <select id="colSource" style="max-width:160px">
             <option value="" ${state.colSource ? '' : 'selected'}>全部来源</option>
             <option value="tmdb" ${state.colSource === 'tmdb' ? 'selected' : ''}>TMDB 自动</option>
@@ -3050,6 +3086,7 @@
           <thead><tr><th>封面</th><th>名称</th><th>来源</th><th>成员</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
+        ${pager}
       </div>`;
   }
 
@@ -3202,6 +3239,7 @@
   async function saveCollectionEditor() {
     const ed = state.colEdit;
     if (!ed) return;
+    const isNew = !ed.id;
     const nameEl = document.getElementById('colName');
     const ovEl = document.getElementById('colOverview');
     const hiddenEl = document.getElementById('colHidden');
@@ -3218,9 +3256,14 @@
         !confirm('少于 2 部影片的合集不会在客户端显示。仍然创建？')) return;
       await api('/web/api/collections', { method: 'POST', body: JSON.stringify(body) });
       toast('合集已创建');
+      // 新建后回到第一页并清掉筛选，避免新建的合集被旧筛选/页码藏起来。
+      state.colStart = 0;
+      state.colSearch = '';
+      state.colSource = '';
     }
     closeCollectionEditor();
     await renderCollections();
+    if (isNew) scrollToCollectionsList();
   }
 
   // ---------- 系统 ----------
@@ -4136,7 +4179,14 @@
       case 'collection-filter':
         state.colSearch = (($('#colSearch') && $('#colSearch').value) || '').trim();
         state.colSource = ($('#colSource') && $('#colSource').value) || '';
+        state.colStart = 0;
         await renderCollections();
+        scrollToCollectionsList();
+        break;
+      case 'collection-page':
+        state.colStart = Math.max(0, parseInt(el.dataset.start || '0', 10) || 0);
+        await renderCollections();
+        scrollToCollectionsList();
         break;
       case 'collection-new':
         await openCollectionEditor('');
@@ -5724,6 +5774,20 @@
     }
     if (e.target.id === 'keyUser') {
       renderKeyPrivilege();
+      return;
+    }
+    if (e.target.id === 'colSource') {
+      state.colSource = e.target.value || '';
+      state.colStart = 0;
+      reloadCollections();
+      return;
+    }
+    if (e.target.id === 'colPageSize') {
+      const n = parseInt(e.target.value, 10) || 50;
+      state.colLimit = n;
+      state.colStart = 0;
+      reloadCollections();
+      return;
     }
   });
 
@@ -5735,6 +5799,16 @@
       clearTimeout(logSearchTimer);
       logSearchTimer = setTimeout(paintLogRows, 180);
     }
+  });
+
+  // 合集搜索框回车直接筛选（与「筛选」按钮等价）。
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !e.target || e.target.id !== 'colSearch') return;
+    e.preventDefault();
+    state.colSearch = (e.target.value || '').trim();
+    state.colSource = ($('#colSource') && $('#colSource').value) || '';
+    state.colStart = 0;
+    reloadCollections();
   });
 
   // 焦点不在输入框时，阻止老内核的 Backspace 后退行为。

@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.51** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.52** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -986,10 +986,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.51**。
+当前版本 **v1.23.52**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.52 | 运维面板「合集管理」列表折叠与搜索优化：合集列表改为服务端分页（默认每页 50 个，可选 50/100/200，上一页/下一页与「第 x–y 个，共 N 个」计数），不再一次拉取并渲染全部合集；名称/拼音/TMDB ID 搜索与来源筛选改走服务端查询（搜索框回车或点「筛选」即生效，下拉来源/每页条数自动刷新，筛选与翻页后回到列表顶部；当前页被删空自动退回最后一页，新建合集后重置分页与筛选）；`/web/api/collections` 默认 `limit` 从 500 降为 50、上限 200，且只对当前页合集查询封面兜底，接口与页面响应更快；静态资源版本 `style.css?v=153`、`app.js?v=153` |
 | v1.23.51 | 合集回填提速、404 死链处理与合集视图封面：合集回填电影阶段并发改为与其他批量任务一致的 `workers×2`（上限 8），可跑满 50ms/次限速（实测从约 7.5 部/秒提升到接近 20 部/秒上限，1.5 万部电影约 35 分钟→十几分钟）；TMDB 404 的电影（ID 已失效）与合集（TMDB 已删除）标记为已处理并清掉旧自动映射/记入刮削失败，不再每次重跑重复请求、进度可以归零；`/Views` 的「合集」CollectionFolder 新增与媒体库同款的自动生成封面（`/Items/collections/Images/{Primary\|Backdrop\|Thumb}`，跟随 `library_cover_style` 的 collage/minimal/latest 与封面文字设置，海报来源为可见合集、缺图用成员图兜底；受限账号按可见库与分级独立缓存封面；视图 DTO 返回 `PrimaryImageTag`/`PrimaryImageItemId`/`BackdropImageTags`）；运维面板「库封面」预览增加「合集」磁贴 |
 | v1.23.50 | 合集回填入口修复：升级后从未运行过合集回填时，任务列表会省略该行导致运维面板「合集管理」页没有「开始回填」按钮可点；现在「合集回填」任务常驻显示（未运行显示「尚未运行」），概览页后台任务与合集管理页均可直接点「开始回填」，进度实时显示，可随时停止、下次续跑 |
 | v1.23.49 | 电影合集（BoxSet）：迁移 0075 新增 `collections` / `item_collections` / `item_collection_checks` 三张表，合集不进 `items` 表、不改现有数据，老库升级只多三张空表；新刮削电影顺带读取 TMDB `belongs_to_collection`（零额外请求）并写入合集，存量电影无需重刮，在运维面板「合集管理」点「开始合集回填」即可（独立后台任务，可停可续，只按需补拉 `/movie/{id}` 与 `/collection/{id}`，详情与海报/背景图独立缓存）；API 层按需合成 Jellyfin `BoxSet`：`/Items?IncludeItemTypes=BoxSet`、`ParentId=collections`、`/Items/{id}`、`/Items?ParentId={合集}`、`/Items/{id}/Collections`、`/Views` 合集视图、`/Items/Counts.BoxSetCount`、`UserConfiguration.DisplayCollectionsView`，合集缺图用成员图兜底，图片走 `/Items/{id}/Images/{Primary\|Backdrop\|Thumb}`；合集可见性统一按用户库权限与分级过滤（可见成员 < 2 即隐藏）；三个开关：总开关 `collections_enabled`、TMDB 自动合集开关 `collections_auto_enabled`、单合集隐藏 `hidden`（关闭后列表/详情/视图/计数/媒体端入口同步生效）；支持手动合集：Jellyfin 写接口 `POST /Collections`、`POST\|DELETE /Collections/{id}/Items`，运维面板接口 `/web/api/collections` CRUD（自动合集成员不可手动增删、不可删除，仅可隐藏）；运维面板新增「合集管理」页（开关、回填任务、筛选、新建/编辑/隐藏/删除、按标题搜电影选成员）与「系统 → 合集」设置面板；自带 Web UI 新增合集导航、首页合集栏、`#/collections` 列表、合集详情成员网格与电影详情合集链接；静态资源版本 `app.css?v=42`、`app.js?v=35`、`style.css?v=152`、`app.js?v=152` |
