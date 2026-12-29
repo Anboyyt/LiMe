@@ -1,0 +1,288 @@
+package scrape
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"lime/internal/nightly"
+	"lime/internal/store"
+	"lime/internal/tmdb"
+)
+
+// 合集回填任务：给存量电影补上「所属 TMDB 系列合集」的映射，并拉取合集详情与图片。
+//
+// 新刮削的电影在 scrapeMovie 里已经顺带写入映射（电影详情接口自带
+// belongs_to_collection，不额外请求 TMDB），只有升级前已刮过的电影需要跑一次
+// 这个任务。TMDB 没有批量「电影 → 合集」接口，只能逐部发一次轻量详情请求，
+// 按现有刮削限速（默认 50ms/次）1 万部约 8–10 分钟；可随时停止，下次续跑。
+
+// CollectionStatus 返回合集回填进度。
+func (s *Scraper) CollectionStatus() BackfillStatus {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	return s.collection
+}
+
+// StartCollectionBackfill 启动后台合集回填；已有回填任务在跑时返回 false。
+func (s *Scraper) StartCollectionBackfill() bool {
+	s.backdropMu.Lock()
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running || s.collection.Running {
+		s.backdropMu.Unlock()
+		return false
+	}
+	if !nightly.TryLock("collection") {
+		s.backdropMu.Unlock()
+		return false
+	}
+	ctx, cancel := s.newBackfillContext()
+	s.collection = BackfillStatus{Running: true}
+	s.collectionCancel = cancel
+	s.backdropMu.Unlock()
+	go func() {
+		defer cancel()
+		s.runCollectionBackfill(ctx)
+	}()
+	return true
+}
+
+// StopCollectionBackfill 停止合集回填，已处理的电影和合集保留。
+func (s *Scraper) StopCollectionBackfill() bool {
+	s.backdropMu.Lock()
+	defer s.backdropMu.Unlock()
+	if !s.collection.Running || s.collectionCancel == nil {
+		return false
+	}
+	s.collectionCancel()
+	return true
+}
+
+func (s *Scraper) finishCollection(err error) {
+	s.backdropMu.Lock()
+	s.collection.Running = false
+	s.collection.LastFinished = time.Now().Unix()
+	if err != nil {
+		s.collection.LastError = err.Error()
+	} else {
+		s.collection.LastError = ""
+	}
+	s.collectionCancel = nil
+	s.backdropMu.Unlock()
+	nightly.Unlock("collection")
+}
+
+func (s *Scraper) setCollectionProgress(processed, total int) {
+	s.backdropMu.Lock()
+	s.collection.Processed = processed
+	s.collection.Total = total
+	s.backdropMu.Unlock()
+}
+
+func (s *Scraper) bumpCollectionProcessed(processed int) {
+	s.backdropMu.Lock()
+	s.collection.Processed = processed
+	s.backdropMu.Unlock()
+}
+
+func (s *Scraper) runCollectionBackfill(ctx context.Context) {
+	if !s.Enabled() {
+		s.finishCollection(errors.New("tmdb api key not configured"))
+		return
+	}
+	moviesTotal, err := s.db.CountMoviesMissingCollectionCheck()
+	if err != nil {
+		s.finishCollection(err)
+		return
+	}
+	detailsTotal, err := s.db.CountCollectionsNeedingDetails()
+	if err != nil {
+		s.finishCollection(err)
+		return
+	}
+	s.setCollectionProgress(0, moviesTotal+detailsTotal)
+	if moviesTotal+detailsTotal == 0 {
+		s.finishCollection(nil)
+		return
+	}
+	s.log.Info("collection backfill started", "event", "collection.backfill.start",
+		"movies", moviesTotal, "collections", detailsTotal)
+
+	var failed atomic.Int64
+	done := 0
+	if moviesTotal > 0 {
+		n, berr := s.backfillMovieCollections(ctx, &failed)
+		done += n
+		if berr != nil && ctx.Err() == nil {
+			s.finishCollection(berr)
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		s.finishCollection(nil)
+		return
+	}
+	// 电影重新识别成独立影片或删除后，旧合集可能已经没有成员，顺手清理。
+	if n, err := s.db.DeleteEmptyTMDBCollections(); err != nil {
+		s.log.Warn("cleanup empty collections failed", "err", err)
+	} else if n > 0 {
+		s.log.Info("removed empty collections", "count", n)
+	}
+
+	// 阶段一可能新建了合集，重新统计待拉详情的数量，进度条才准。
+	remaining, err := s.db.CountCollectionsNeedingDetails()
+	if err == nil {
+		s.setCollectionProgress(done, done+remaining)
+	}
+	done += s.backfillCollectionDetails(ctx, done, &failed)
+	if ctx.Err() != nil {
+		s.finishCollection(nil)
+		return
+	}
+	if done > 0 && failed.Load() == int64(done) {
+		s.finishCollection(errors.New("全部合集请求失败，检查 TMDB Key / 代理"))
+		return
+	}
+	s.finishCollection(nil)
+}
+
+// backfillMovieCollections 逐部电影查 belongs_to_collection 并写入映射。
+// 返回已处理数量和分页查询错误（单部电影失败只记日志并计入 failed，不中断整轮）。
+func (s *Scraper) backfillMovieCollections(ctx context.Context, failed *atomic.Int64) (int, error) {
+	workers := s.workers
+	if workers <= 0 {
+		workers = 3
+	}
+	if workers > 8 {
+		workers = 8
+	}
+	jobs := make(chan store.MovieCollectionCandidate)
+	var wg sync.WaitGroup
+	var processed atomic.Int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for c := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				ref, err := s.tmdb().MovieCollection(ctx, c.TmdbID)
+				s.pace()
+				if err != nil {
+					if ctx.Err() == nil {
+						failed.Add(1)
+						s.log.Warn("collection backfill movie failed",
+							"item", c.ID, "tmdb", c.TmdbID, "err", err)
+					}
+				} else if err := s.applyMovieCollection(c.ID, ref); err != nil {
+					failed.Add(1)
+					s.log.Warn("collection link failed", "item", c.ID, "err", err)
+				}
+				s.bumpCollectionProcessed(int(processed.Add(1)))
+			}
+		}()
+	}
+
+	afterID := ""
+	var feedErr error
+feed:
+	for {
+		page, err := s.db.MoviesMissingCollectionCheck(afterID, backfillPageSize)
+		if err != nil {
+			s.log.Warn("collection backfill candidates failed", "err", err)
+			feedErr = err
+			break
+		}
+		if len(page) == 0 {
+			break
+		}
+		afterID = page[len(page)-1].ID
+		for _, c := range page {
+			select {
+			case jobs <- c:
+			case <-ctx.Done():
+				break feed
+			}
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	return int(processed.Load()), feedErr
+}
+
+// applyMovieCollection 把一部电影的合集归属写入映射；独立影片清掉旧的自动映射。
+// 归属替换、建映射、标记已检查在同一个事务里完成（store.SetItemTMDBCollection）。
+func (s *Scraper) applyMovieCollection(itemID string, ref *tmdb.CollectionRef) error {
+	tmdbID, name := "", ""
+	if ref != nil && ref.ID > 0 {
+		tmdbID = strconv.Itoa(ref.ID)
+		name = ref.Name
+	}
+	return s.db.SetItemTMDBCollection(itemID, tmdbID, name)
+}
+
+// syncMovieCollection 是 scrapeMovie 的顺带写入：详情接口已经带回
+// belongs_to_collection，这里只落库，不再请求 TMDB。
+func (s *Scraper) syncMovieCollection(itemID string, ref *tmdb.CollectionRef) {
+	if err := s.applyMovieCollection(itemID, ref); err != nil {
+		s.log.Warn("sync movie collection failed", "item", itemID, "err", err)
+	}
+}
+
+// backfillCollectionDetails 拉取合集详情（简介、海报、背景图）。
+// 按 (created_at, id) 游标前进，单个合集失败不会卡住后面的合集，下次运行重试。
+func (s *Scraper) backfillCollectionDetails(ctx context.Context, base int, failed *atomic.Int64) int {
+	processed := 0
+	var afterCreated int64
+	afterID := ""
+	for ctx.Err() == nil {
+		cols, err := s.db.CollectionsNeedingDetails(afterCreated, afterID, 20)
+		if err != nil {
+			s.log.Warn("collection details candidates failed", "err", err)
+			break
+		}
+		if len(cols) == 0 {
+			break
+		}
+		for _, col := range cols {
+			if ctx.Err() != nil {
+				break
+			}
+			if err := s.refreshCollectionDetails(ctx, col); err != nil {
+				failed.Add(1)
+				s.log.Warn("collection details failed", "collection", col.ID, "tmdb", col.TmdbID, "err", err)
+			}
+			processed++
+			s.bumpCollectionProcessed(base + processed)
+		}
+		last := cols[len(cols)-1]
+		afterCreated = last.CreatedAt.Unix()
+		afterID = last.ID
+	}
+	return processed
+}
+
+// refreshCollectionDetails 拉取一个自动合集的详情并下载海报/背景图。
+func (s *Scraper) refreshCollectionDetails(ctx context.Context, col *store.Collection) error {
+	detail, err := s.tmdb().Collection(ctx, col.TmdbID)
+	s.pace()
+	if err != nil {
+		return err
+	}
+	poster, err := s.tmdb().DownloadImage(ctx, detail.PosterPath, s.PosterSize(), s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	backdrop, err := s.tmdb().DownloadImage(ctx, detail.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	name := detail.Name
+	if name == "" {
+		name = col.Name
+	}
+	return s.db.UpdateCollectionDetails(col.ID, name, detail.Overview, poster, backdrop)
+}

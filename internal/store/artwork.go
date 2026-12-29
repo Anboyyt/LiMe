@@ -86,6 +86,10 @@ func (d *DB) ClearImageRefs(missing []string) (int64, error) {
 			`UPDATE items SET image_path = '', art_checked_at = 0, art_missing = 0 WHERE image_path IN (` + ph + `)`,
 			`UPDATE items SET backdrop_path = '', art_checked_at = 0, art_missing = 0 WHERE backdrop_path IN (` + ph + `)`,
 			`UPDATE items SET logo_path = '', logo_checked = 0 WHERE logo_path IN (` + ph + `)`,
+			// 合集海报/背景图同样参与引用核对：文件丢了就清引用并重置详情标记，
+			// 下一次「合集回填」会重新拉取。
+			`UPDATE collections SET poster_path = '', metadata_checked = 0 WHERE poster_path IN (` + ph + `)`,
+			`UPDATE collections SET backdrop_path = '', metadata_checked = 0 WHERE backdrop_path IN (` + ph + `)`,
 		}
 		for _, stmt := range stmts {
 			res, err := tx.Exec(stmt, args...)

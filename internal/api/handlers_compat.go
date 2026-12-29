@@ -47,7 +47,7 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 		"AlbumCount":      0,
 		"SongCount":       0,
 		"MusicVideoCount": 0,
-		"BoxSetCount":     0,
+		"BoxSetCount":     h.boxSetCount(user, libIDs),
 		"BookCount":       0,
 		"TrailerCount":    0,
 		"ProgramCount":    0,

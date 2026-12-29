@@ -37,7 +37,7 @@ func (s *Scraper) maintenanceBusy() bool {
 		return true
 	}
 	s.backdropMu.Lock()
-	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running || s.collection.Running {
 		s.backdropMu.Unlock()
 		return true
 	}

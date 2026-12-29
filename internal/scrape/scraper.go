@@ -76,11 +76,13 @@ type Scraper struct {
 	poster     BackdropStatus
 	still      BackdropStatus
 	art        BackdropStatus
+	collection BackdropStatus
 	// 各图片回填任务自己的取消函数，面板可以随时停止。
-	backdropCancel context.CancelFunc
-	posterCancel   context.CancelFunc
-	stillCancel    context.CancelFunc
-	artCancel      context.CancelFunc
+	backdropCancel   context.CancelFunc
+	posterCancel     context.CancelFunc
+	stillCancel      context.CancelFunc
+	artCancel        context.CancelFunc
+	collectionCancel context.CancelFunc
 
 	// 失败条目一键重试是独立任务，和整库刮削/图片回填互不影响。
 	retryMu     sync.Mutex
@@ -1561,6 +1563,8 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		return err
 	}
 	s.savePeople(m.Credits.Cast)
+	// 电影详情自带 belongs_to_collection：顺带维护合集映射，不额外请求 TMDB。
+	s.syncMovieCollection(it.ID, m.BelongsToCollection)
 
 	poster, err := s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {

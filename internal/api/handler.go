@@ -421,6 +421,9 @@ func (h *Handler) userDto(u *store.User) *dto.UserDto {
 		policy.MaxParentalRating = &v
 	}
 
+	cfg := dto.DefaultUserConfiguration()
+	// Jellyfin 客户端按它决定是否显示「合集」入口；与总开关保持一致。
+	cfg.DisplayCollectionsView = h.collectionsEnabled()
 	d := &dto.UserDto{
 		Name:                      u.Name,
 		ServerId:                  h.serverID,
@@ -429,7 +432,7 @@ func (h *Handler) userDto(u *store.User) *dto.UserDto {
 		HasConfiguredPassword:     u.PasswordHash != "",
 		HasConfiguredEasyPassword: false,
 		EnableAutoLogin:           false,
-		Configuration:             dto.DefaultUserConfiguration(),
+		Configuration:             cfg,
 		Policy:                    policy,
 	}
 	if u.LastLoginAt != nil {

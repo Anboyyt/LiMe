@@ -44,6 +44,10 @@
     apiKeys: [],
     keyUsers: [],
     newKey: null,
+    // 合集管理页的筛选条件与编辑草稿。
+    colSearch: '',
+    colSource: '',
+    colEdit: null,
   };
 
   // 视口外海报卸载：长列表滚动时释放看不到的位图，回来再从 7 天 HTTP 缓存恢复。
@@ -549,6 +553,7 @@
         case 'attention': await renderAttention(); break;
         case 'library': await renderLibrary(decodeURIComponent(arg)); break;
         case 'libraries': await renderLibraries(); break;
+        case 'collections': await renderCollections(); break;
         case 'item': await renderItem(decodeURIComponent(arg)); break;
         case 'search': await renderSearch(decodeURIComponent(arg)); break;
         case 'history': await renderHistory(); break;
@@ -2963,6 +2968,261 @@
     toast('片源名称格式已保存');
   }
 
+  // ---------- 合集管理 ----------
+  async function renderCollections() {
+    $('#crumb').textContent = '合集管理';
+    closeCollectionEditor();
+    const [data, taskAct] = await Promise.all([
+      api('/web/api/collections?limit=1000'),
+      api('/web/api/tasks/active').catch(() => null),
+    ]);
+    const all = data.Items || [];
+    const enabled = data.CollectionsEnabled !== false;
+    const autoEnabled = data.CollectionsAutoEnabled !== false;
+    const backfill = ((taskAct && taskAct.Tasks) || []).find((t) => t.Key === 'collection');
+    const kw = (state.colSearch || '').trim().toLowerCase();
+    const items = all.filter((c) => {
+      if (state.colSource && c.Source !== state.colSource) return false;
+      if (kw && !(c.Name || '').toLowerCase().includes(kw) && !(c.TmdbId || '').includes(kw)) return false;
+      return true;
+    });
+
+    const rows = items.map((c) => {
+      const poster = c.PosterTag
+        ? `/Items/${encodeURIComponent(c.Id)}/Images/Primary?tag=${encodeURIComponent(c.PosterTag)}&maxWidth=160`
+        : '';
+      const thumb = poster
+        ? `<img class="col-thumb" loading="lazy" decoding="async" src="${esc(poster)}" alt="">`
+        : `<span class="col-thumb col-thumb-ph">${esc((c.Name || '?').slice(0, 1))}</span>`;
+      return `<tr>
+        <td>${thumb}</td>
+        <td>
+          <a href="/#/item/${encodeURIComponent(c.Id)}" target="_blank" rel="noopener">${esc(c.Name)}</a>
+          ${c.Hidden ? '<span class="badge">已隐藏</span>' : ''}
+          ${c.Overview ? `<div class="muted mini col-ov">${esc(c.Overview)}</div>` : ''}
+        </td>
+        <td><span class="badge">${c.Source === 'tmdb' ? 'TMDB 自动' : '手动'}</span></td>
+        <td>${c.MemberCount || 0} 部</td>
+        <td class="muted">${c.Source === 'manual' ? '可编辑' : (c.MetadataChecked ? '已同步' : '待同步')}</td>
+        <td class="col-actions">
+          <button data-action="collection-edit" data-id="${esc(c.Id)}">编辑</button>
+          <button data-action="collection-toggle" data-id="${esc(c.Id)}" data-hidden="${c.Hidden ? '0' : '1'}">${c.Hidden ? '显示' : '隐藏'}</button>
+          ${c.Source === 'manual' ? `<button class="danger" data-action="collection-delete" data-id="${esc(c.Id)}" data-name="${esc(c.Name)}">删除</button>` : ''}
+        </td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="6" class="muted">${all.length
+      ? '没有符合筛选条件的合集'
+      : '还没有合集。开启「自动生成 TMDB 合集」后运行合集回填，或点「新建合集」手动创建。'}</td></tr>`;
+
+    $('#view').innerHTML = `
+      <div class="panel">
+        <h3>合集开关</h3>
+        <div class="row">
+          <label class="check-field"><input type="checkbox" id="colEnabled" ${enabled ? 'checked' : ''}><span>启用合集功能（总开关）</span></label>
+          <label class="check-field"><input type="checkbox" id="colAuto" ${autoEnabled ? 'checked' : ''}><span>自动生成 TMDB 合集</span></label>
+          <button class="primary" data-action="collection-save-settings">保存开关</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">总开关关闭后，所有客户端（Jellyfin / Emby 客户端和 LiMe WebUI）都不再显示合集入口，已有合集数据保留，重新开启即恢复。关闭自动合集只隐藏 TMDB 合集，手动合集不受影响。</p>
+        <div class="kv" style="margin-top:12px">
+          <div><b>自动合集</b><span>${data.AutoCount || 0} 个</span></div>
+          <div><b>手动合集</b><span>${data.ManualCount || 0} 个</span></div>
+          <div><b>已隐藏</b><span>${data.HiddenCount || 0} 个</span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>合集回填</h3>
+        <div class="task-list">${renderTaskRows({ Tasks: backfill ? [backfill] : [] })}</div>
+        <p class="muted" style="margin:8px 0 0">存量电影不需要重新刮削：回填会逐部查询 TMDB 所属合集并补齐合集简介与海报/背景图，可随时停止、下次继续（约每万部 8–10 分钟）。之后新刮削的电影会自动归入合集。</p>
+      </div>
+      <div class="panel">
+        <h3>合集列表 <span class="muted mini">共 ${data.TotalRecordCount != null ? data.TotalRecordCount : all.length} 个</span></h3>
+        <div class="row" style="margin-bottom:12px">
+          <input id="colSearch" placeholder="搜索合集名称" style="max-width:240px" value="${esc(state.colSearch || '')}">
+          <select id="colSource" style="max-width:160px">
+            <option value="" ${state.colSource ? '' : 'selected'}>全部来源</option>
+            <option value="tmdb" ${state.colSource === 'tmdb' ? 'selected' : ''}>TMDB 自动</option>
+            <option value="manual" ${state.colSource === 'manual' ? 'selected' : ''}>手动</option>
+          </select>
+          <button data-action="collection-filter">筛选</button>
+          <button class="primary" data-action="collection-new">新建合集</button>
+        </div>
+        <table>
+          <thead><tr><th>封面</th><th>名称</th><th>来源</th><th>成员</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  async function openCollectionEditor(id) {
+    let meta = null;
+    let members = [];
+    if (id) {
+      const res = await api('/web/api/collections/' + encodeURIComponent(id));
+      meta = res.Item;
+      members = res.Items || [];
+    }
+    state.colEdit = {
+      id: id || '',
+      source: meta ? meta.Source : 'manual',
+      name: meta ? meta.Name : '',
+      overview: meta ? (meta.Overview || '') : '',
+      hidden: !!(meta && meta.Hidden),
+      members: members.map((m) => ({
+        Id: m.Id, Name: m.Name, ProductionYear: m.ProductionYear, ImageTags: m.ImageTags || {},
+      })),
+      results: [],
+      searched: false,
+    };
+    paintCollectionEditor();
+  }
+
+  function closeCollectionEditor() {
+    state.colEdit = null;
+    const el = document.getElementById('colModal');
+    if (el) el.remove();
+  }
+
+  function paintCollectionEditor() {
+    const ed = state.colEdit;
+    if (!ed) return;
+    let el = document.getElementById('colModal');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'colModal';
+      el.className = 'modal';
+      document.body.appendChild(el);
+    }
+    const manual = ed.source === 'manual';
+    el.innerHTML = `<div class="modal-card col-modal-card" role="dialog" aria-modal="true" aria-label="编辑合集">
+      <div class="col-modal-head">
+        <h3>${ed.id ? '编辑合集' : '新建合集'}</h3>
+        <button type="button" data-action="collection-close">关闭</button>
+      </div>
+      <label class="field"><span>名称</span>
+        <input id="colName" maxlength="120" value="${esc(ed.name || '')}" placeholder="例如：哈利·波特系列"></label>
+      <label class="field"><span>简介（可选）</span>
+        <textarea id="colOverview" rows="2" placeholder="合集简介">${esc(ed.overview || '')}</textarea></label>
+      ${ed.id ? `<label class="check-field"><input type="checkbox" id="colHidden" ${ed.hidden ? 'checked' : ''}><span>隐藏该合集（客户端不显示）</span></label>` : ''}
+      ${manual ? `
+        <div class="col-pick">
+          <div class="row">
+            <input id="colMovieSearch" placeholder="搜索电影片名，回车或点搜索" style="flex:1">
+            <button type="button" data-action="collection-movie-search">搜索</button>
+          </div>
+          <div id="colResults" class="col-results"></div>
+          <div class="col-sel-head">已选影片 <span id="colSelCount">${ed.members.length}</span> 部</div>
+          <div id="colSelected" class="col-selected"></div>
+        </div>` : '<p class="muted">自动合集的成员由 TMDB 同步，这里只能修改名称、简介和隐藏状态；要调整成员请重新刮削对应电影。</p>'}
+      <div class="modal-actions">
+        <button type="button" data-action="collection-close">取消</button>
+        <button type="button" class="primary" data-action="collection-save">保存</button>
+      </div>
+    </div>`;
+    paintCollectionSelected();
+    paintCollectionResults();
+    const input = document.getElementById('colMovieSearch');
+    if (input) {
+      input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        searchCollectionMovies().catch((err) => toast(err.message, true));
+      });
+    }
+  }
+
+  function paintCollectionSelected() {
+    const ed = state.colEdit;
+    const box = document.getElementById('colSelected');
+    if (!ed || !box) return;
+    const count = document.getElementById('colSelCount');
+    if (count) count.textContent = String(ed.members.length);
+    box.innerHTML = ed.members.length
+      ? ed.members.map((m) => `<span class="col-chip">${esc(m.Name)}${m.ProductionYear ? ` <em>${m.ProductionYear}</em>` : ''}
+          <button type="button" data-action="collection-remove-movie" data-id="${esc(m.Id)}" aria-label="移除">×</button></span>`).join('')
+      : '<span class="muted mini">还没有选择影片（至少 2 部才会在客户端显示）</span>';
+  }
+
+  function paintCollectionResults() {
+    const ed = state.colEdit;
+    const box = document.getElementById('colResults');
+    if (!ed || !box) return;
+    const results = ed.results || [];
+    if (!results.length) {
+      box.innerHTML = ed.searched ? '<span class="muted mini">没有找到匹配的电影</span>' : '';
+      return;
+    }
+    const chosen = new Set(ed.members.map((m) => m.Id));
+    box.innerHTML = results.map((m) => `<button type="button" class="col-res" data-action="collection-add-movie"
+        data-id="${esc(m.Id)}" ${chosen.has(m.Id) ? 'disabled' : ''}>
+        <span>${esc(m.Name)}${m.ProductionYear ? ` <em>${m.ProductionYear}</em>` : ''}</span>
+        <span class="muted mini">${chosen.has(m.Id) ? '已加入' : '+ 加入'}</span>
+      </button>`).join('');
+  }
+
+  async function searchCollectionMovies() {
+    const ed = state.colEdit;
+    const input = document.getElementById('colMovieSearch');
+    if (!ed || !input) return;
+    const term = (input.value || '').trim();
+    if (!term) return;
+    ed.searched = true;
+    ed.results = [];
+    paintCollectionResults();
+    try {
+      const data = await api('/Items?' + new URLSearchParams({
+        Recursive: 'true', IncludeItemTypes: 'Movie', SearchTerm: term,
+        Limit: '20', SortBy: 'SortName', SortOrder: 'Ascending',
+      }));
+      if (state.colEdit !== ed) return;
+      ed.results = data.Items || [];
+    } catch (e) {
+      toast(e.message, true);
+    }
+    paintCollectionResults();
+  }
+
+  function addCollectionMovie(id) {
+    const ed = state.colEdit;
+    if (!ed || ed.members.some((m) => m.Id === id)) return;
+    const m = (ed.results || []).find((x) => x.Id === id);
+    if (!m) return;
+    ed.members.push({ Id: m.Id, Name: m.Name, ProductionYear: m.ProductionYear, ImageTags: m.ImageTags || {} });
+    paintCollectionSelected();
+    paintCollectionResults();
+  }
+
+  function removeCollectionMovie(id) {
+    const ed = state.colEdit;
+    if (!ed) return;
+    ed.members = ed.members.filter((m) => m.Id !== id);
+    paintCollectionSelected();
+    paintCollectionResults();
+  }
+
+  async function saveCollectionEditor() {
+    const ed = state.colEdit;
+    if (!ed) return;
+    const nameEl = document.getElementById('colName');
+    const ovEl = document.getElementById('colOverview');
+    const hiddenEl = document.getElementById('colHidden');
+    const name = ((nameEl && nameEl.value) || '').trim();
+    if (!name) { toast('请填写合集名称', true); return; }
+    const body = { Name: name, Overview: ((ovEl && ovEl.value) || '').trim() };
+    if (ed.id) body.Hidden = !!(hiddenEl && hiddenEl.checked);
+    if (ed.source === 'manual') body.ItemIds = ed.members.map((m) => m.Id);
+    if (ed.id) {
+      await api('/web/api/collections/' + encodeURIComponent(ed.id), { method: 'PUT', body: JSON.stringify(body) });
+      toast('合集已保存');
+    } else {
+      if ((body.ItemIds || []).length < 2 &&
+        !confirm('少于 2 部影片的合集不会在客户端显示。仍然创建？')) return;
+      await api('/web/api/collections', { method: 'POST', body: JSON.stringify(body) });
+      toast('合集已创建');
+    }
+    closeCollectionEditor();
+    await renderCollections();
+  }
+
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
@@ -3124,6 +3384,20 @@
           <button class="primary" data-action="save-settings" data-save-group="basic">保存显示</button>
         </div>
         <p class="muted" style="margin:8px 0 0">只影响 LiMe 自带 WebUI 的剧集详情页，保存后刷新页面生效。Jellyfin 客户端（SenPlayer / VidHub / Infuse / Flow）的界面由客户端自己渲染，服务端只提供总集数和未看集数字段。</p>
+      </div>
+      <div class="panel" data-sys="basic"><h3>合集</h3>
+        <div class="kv">
+          <div><b>合集功能</b><span>${settings.CollectionsEnabled === false ? '已关闭' : '已启用'}</span></div>
+          <div><b>TMDB 自动合集</b><span>${settings.CollectionsAutoEnabled === false ? '已关闭' : '已启用'}</span></div>
+          <div><b>合集数量</b><span>自动 ${settings.CollectionAutoCount || 0} 个 · 手动 ${settings.CollectionManualCount || 0} 个 · 隐藏 ${settings.CollectionHiddenCount || 0} 个</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label class="check-field"><input type="checkbox" id="collectionsEnabled" ${settings.CollectionsEnabled === false ? '' : 'checked'}><span>启用合集功能（总开关）</span></label>
+          <label class="check-field"><input type="checkbox" id="collectionsAutoEnabled" ${settings.CollectionsAutoEnabled === false ? '' : 'checked'}><span>自动生成 TMDB 合集</span></label>
+          <button class="primary" data-action="save-settings" data-save-group="collection">保存合集设置</button>
+          <a href="#/collections">合集管理 →</a>
+        </div>
+        <p class="muted" style="margin:8px 0 0">总开关关闭后，客户端不再显示合集入口，已有数据保留；重新开启即恢复。自动合集依赖 TMDB：存量电影不用重新刮削，在「合集管理」运行一次合集回填即可补齐，之后新刮削的电影会自动归入合集。手动合集也在「合集管理」里创建和编辑。</p>
       </div>
       <div class="panel" data-sys="basic"><h3>定时任务</h3>
         <div class="kv">
@@ -3848,6 +4122,59 @@
         state.systemTab = el.dataset.tab || 'basic';
         applySystemTab();
         break;
+      case 'collection-save-settings': {
+        const enEl = $('#colEnabled');
+        const autoEl = $('#colAuto');
+        const body = {};
+        if (enEl) body.CollectionsEnabled = enEl.checked;
+        if (autoEl) body.CollectionsAutoEnabled = autoEl.checked;
+        await api('/web/api/settings', { method: 'PUT', body: JSON.stringify(body) });
+        toast('合集开关已保存');
+        await renderCollections();
+        break;
+      }
+      case 'collection-filter':
+        state.colSearch = (($('#colSearch') && $('#colSearch').value) || '').trim();
+        state.colSource = ($('#colSource') && $('#colSource').value) || '';
+        await renderCollections();
+        break;
+      case 'collection-new':
+        await openCollectionEditor('');
+        break;
+      case 'collection-edit':
+        await openCollectionEditor(el.dataset.id);
+        break;
+      case 'collection-close':
+        closeCollectionEditor();
+        break;
+      case 'collection-save':
+        await saveCollectionEditor();
+        break;
+      case 'collection-movie-search':
+        await searchCollectionMovies();
+        break;
+      case 'collection-add-movie':
+        addCollectionMovie(el.dataset.id);
+        break;
+      case 'collection-remove-movie':
+        removeCollectionMovie(el.dataset.id);
+        break;
+      case 'collection-toggle': {
+        const hidden = el.dataset.hidden === '1';
+        await api('/web/api/collections/' + encodeURIComponent(el.dataset.id), {
+          method: 'PUT', body: JSON.stringify({ Hidden: hidden }),
+        });
+        toast(hidden ? '已隐藏合集' : '已显示合集');
+        await renderCollections();
+        break;
+      }
+      case 'collection-delete': {
+        if (!confirm(`确定删除手动合集「${el.dataset.name || ''}」？合集内的电影不会被删除。`)) break;
+        await api('/web/api/collections/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+        toast('合集已删除');
+        await renderCollections();
+        break;
+      }
       case 'attention-tab':
         state.attentionTab = el.dataset.tab || 'notmdb';
         paintAttention();
@@ -3956,6 +4283,12 @@
         if (nextUpLookbackEl) body.NextUpLookbackDays = parseInt(nextUpLookbackEl.value || '365', 10);
         const seriesViewEl = $('#seriesView');
         if (seriesViewEl) body.SeriesView = seriesViewEl.value;
+        const colEnabledEl = $('#collectionsEnabled');
+        if (want('collection') && colEnabledEl) {
+          body.CollectionsEnabled = colEnabledEl.checked;
+          const colAutoEl = $('#collectionsAutoEnabled');
+          if (colAutoEl) body.CollectionsAutoEnabled = colAutoEl.checked;
+        }
         const resolveModeEl = $('#resolveMode');
         if (want('playback') && resolveModeEl) {
           body.ResolveMode = resolveModeEl.value;
@@ -4376,7 +4709,7 @@
             scan: '扫描', scrape: '刮削', backup: '定时备份', covers: '定时封面预生成',
             artwork: '缺图回填', retry: '刮削重试', backdrop: '背景图回填',
             poster: '海报回填', still: '剧照回填', realtime: '实时监控',
-            segment: '片头片尾分析',
+            segment: '片头片尾分析', collection: '合集回填',
           };
           if (!confirm(`确定${labels[ctrl]}${names[key] || '该任务'}？`)) break;
         }

@@ -91,7 +91,11 @@ SELECT image_path FROM items WHERE image_path LIKE 'images/%'
 UNION
 SELECT backdrop_path FROM items WHERE backdrop_path LIKE 'images/%'
 UNION
-SELECT logo_path FROM items WHERE logo_path LIKE 'images/%'`)
+SELECT logo_path FROM items WHERE logo_path LIKE 'images/%'
+UNION
+SELECT poster_path FROM collections WHERE poster_path LIKE 'images/%'
+UNION
+SELECT backdrop_path FROM collections WHERE backdrop_path LIKE 'images/%'`)
 	if err != nil {
 		return nil, err
 	}

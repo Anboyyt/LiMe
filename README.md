@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.48** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.49** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -95,6 +95,7 @@
 | 多用户 | 独立进度、收藏、已看状态；按库授权、并发上限、播放/下载开关、设备管理与一键下线 |
 | 访问控制 | 按国家/省份白名单或黑名单放行，支持 IP/CIDR 清单、内网与管理员放行 |
 | 相似推荐 | 按类型 / 演员 / 评分 / 年份打分，电影只推电影、剧集只推剧集 |
+| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤 |
 | 本地播放器 | 唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u |
 | 自带 Web UI | `/` 原生媒体界面，`/web/` 运维面板，均无前端框架 |
 | 单二进制 | Go 静态编译 + SQLite，镜像约 150MB（含 ffmpeg） |
@@ -985,10 +986,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.48**。
+当前版本 **v1.23.49**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.49 | 电影合集（BoxSet）：迁移 0075 新增 `collections` / `item_collections` / `item_collection_checks` 三张表，合集不进 `items` 表、不改现有数据，老库升级只多三张空表；新刮削电影顺带读取 TMDB `belongs_to_collection`（零额外请求）并写入合集，存量电影无需重刮，在运维面板「合集管理」点「开始合集回填」即可（独立后台任务，可停可续，只按需补拉 `/movie/{id}` 与 `/collection/{id}`，详情与海报/背景图独立缓存）；API 层按需合成 Jellyfin `BoxSet`：`/Items?IncludeItemTypes=BoxSet`、`ParentId=collections`、`/Items/{id}`、`/Items?ParentId={合集}`、`/Items/{id}/Collections`、`/Views` 合集视图、`/Items/Counts.BoxSetCount`、`UserConfiguration.DisplayCollectionsView`，合集缺图用成员图兜底，图片走 `/Items/{id}/Images/{Primary\|Backdrop\|Thumb}`；合集可见性统一按用户库权限与分级过滤（可见成员 < 2 即隐藏）；三个开关：总开关 `collections_enabled`、TMDB 自动合集开关 `collections_auto_enabled`、单合集隐藏 `hidden`（关闭后列表/详情/视图/计数/媒体端入口同步生效）；支持手动合集：Jellyfin 写接口 `POST /Collections`、`POST\|DELETE /Collections/{id}/Items`，运维面板接口 `/web/api/collections` CRUD（自动合集成员不可手动增删、不可删除，仅可隐藏）；运维面板新增「合集管理」页（开关、回填任务、筛选、新建/编辑/隐藏/删除、按标题搜电影选成员）与「系统 → 合集」设置面板；自带 Web UI 新增合集导航、首页合集栏、`#/collections` 列表、合集详情成员网格与电影详情合集链接；静态资源版本 `app.css?v=42`、`app.js?v=35`、`style.css?v=152`、`app.js?v=152` |
 | v1.23.48 | 媒体界面与运维面板视觉系统打磨（接口与响应字段无变化，纯 CSS/HTML 资源改动）：双主题对比度全面达标——亮色主题加深 `--muted #6a6153` / `--accent #5b6a37` / `--ok #42712f` / `--warn #86601c` / `--danger #a4432f`，正文与标签对比度全部 ≥ 4.5，亮色阴影改用暖褐基色消除黑晕；暗色重校表面阶梯与 `--muted #978e7c`，新增上缘受光 / 接触阴影 / 大半径扩散影令牌，海报卡、继续观看、媒体库卡与详情海报统一受光与接触影；区块标题与详情小节标题新增「左端 22px 青柠起笔、向右渐隐」发丝线签名，空态同款细线；焦点态统一为按钮/链接双环 + 输入柔环（修正旧的 2px 实心环覆盖）；首页 hero 顶栏遮罩提升为不透明单色（滚动平滑过渡）并抬高品牌 / 导航 / 搜索 / 图标 / 占位符 alpha，hero 态搜索框改深色压暗；登录页统一 372px / 26px 圆角 / 入场动效，运维面板登录光斑改为静态（移除全屏无限漂移动画）；中文信息文本下限 12px，移动端卡片标题与馆名层级修正、移动输入保持 16px，图标笔画统一 1.75，补齐播放键 / 导航开关 / 文字按钮触控命中区；弹层 z-index 统一令牌化，播放器遮罩模糊 26→18px；静态资源版本 `tokens.css?v=5`、`app.css?v=41`、`style.css?v=151` |
 | v1.23.47 | TMDB 目录标记识别扩展（只做精确匹配，不影响现有库）：目录名里的 TMDB 标记从只认 `{tmdb-123}` / `{tmdbid-123}` 扩展为兼容 `{}` / `[]` / `【】` 三种外框、大小写不限、关键字 `tmdb` / `tmdbid`、连接符 `-` / `=`（共 12 种写法），标记在标题前、中、后都能正确解析标题与年份；仍只从目录名取纯数字 ID，没有标记的目录照旧不识别、不做标题猜测；目录名比较、标题目录/整季目录判定与条目归并同步兼容新写法，原有 `{tmdb-xxx}` 写法、归并结果和已入库数据不受影响；新增表驱动解析测试与模拟 NAS 目录的端到端扫描测试 |
 | v1.23.46 | 媒体界面与运维面板 CSS/动效优化（接口与响应字段无变化，纯前端资源改动）：纸纹噪点层改为仅亮色主题渲染并降到顶栏/播放器/toast 之下，不再盖住视频与弹层；移除 hero/磨砂背景/大海报的常驻 `will-change`；播放器内层重复背景模糊收敛为单层，药丸标签、按钮、流信息卡、事实卡、toast、轨道箭头等去 `backdrop-filter` 改半透明纯色或实色面板（媒体页可见模糊元素从数十处降到 0，仅保留顶栏等悬浮层）；hero/详情底部渐隐遮罩由内联 SVG 湍流位移滤镜烘焙为静态 `fade-mask.png`（约 23KB），滚动不再重算遮罩；滚动视差合并为单一控制器（唯一 scroll/resize 监听、resize 缓存高度、`prefers-reduced-motion` 下停止写视差变量）；搜索框聚焦不再过渡宽度，顶部加载条改 `scaleX` 动画；平滑滚动统一在减少动态下降级；`z-index`/顶栏几何/动效时长令牌化，清理重复规则与未使用变量；登录页光斑去 90px 高斯模糊改径向渐变柔边；`100vh` 补 `dvh` 回退；静态资源版本 `tokens.css?v=4`、`app.css?v=40`、`app.js?v=34`，运维面板 `style.css?v=150`、`app.js?v=151` |

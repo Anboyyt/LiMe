@@ -718,6 +718,10 @@ WHERE e.type = 'Episode'
 // 同时置 tmdb_locked，重扫时目录名里的旧 ID 不会再覆盖它。
 func (d *DB) SetItemTmdbID(id, tmdbID string) error {
 	_, err := d.Exec(`UPDATE items SET tmdb_id = ?, tmdb_locked = 1 WHERE id = ?`, tmdbID, id)
+	if err == nil {
+		// 换了 TMDB ID，旧的合集归属作废，让下一次合集回填重查。
+		_ = d.ClearItemCollectionCheck(id)
+	}
 	return err
 }
 
@@ -737,6 +741,9 @@ WHERE id = ?
 // ResetItemScrape 把单个条目标记为未刮削，让下一次刮削重新拉元数据。
 func (d *DB) ResetItemScrape(id string) error {
 	_, err := d.Exec(`UPDATE items SET scraped_at = 0 WHERE id = ?`, id)
+	if err == nil {
+		_ = d.ClearItemCollectionCheck(id)
+	}
 	return err
 }
 

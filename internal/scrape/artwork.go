@@ -28,7 +28,7 @@ func (s *Scraper) ArtworkStatus() BackfillStatus {
 // StartArtworkBackfill 启动缺图回填；和其它图片回填任务互斥。
 func (s *Scraper) StartArtworkBackfill() bool {
 	s.backdropMu.Lock()
-	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
+	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running || s.collection.Running {
 		s.backdropMu.Unlock()
 		return false
 	}

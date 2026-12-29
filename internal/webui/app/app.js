@@ -24,6 +24,8 @@
     views: [],
     list: null,
     loadingMore: false,
+    // 合集开关（/web/api/ui-config）：总开关关闭时不显示合集入口。
+    ui: { collectionsEnabled: true, collectionsAutoEnabled: true },
   };
 
   // 返回上一页时恢复滚动位置：详情页打开前停在列表中部，
@@ -41,7 +43,7 @@
     ['infuse', 'Infuse'],
   ];
 
-  const TYPE = { Movie: '电影', Series: '剧集', Season: '季', Episode: '单集' };
+  const TYPE = { Movie: '电影', Series: '剧集', Season: '季', Episode: '单集', BoxSet: '合集' };
 
   // 产品版本（/health 公开接口，不依赖登录）
   fetch('/health').then((r) => r.json()).then((d) => {
@@ -223,15 +225,31 @@
     state.user = await api('/Users/Me');
     store.set('lime.app.user', JSON.stringify(state.user));
     $('#userName').textContent = state.user.Name;
+    await loadUIConfig();
     await loadViews();
     if (!location.hash) location.hash = '#/';
     else await route();
   }
 
+  // 展示类开关（合集总开关等）：/web/api/ui-config 普通账号也能读。
+  async function loadUIConfig() {
+    try {
+      const cfg = await api('/web/api/ui-config', { cache: 'no-store' });
+      state.ui = {
+        collectionsEnabled: !cfg || cfg.CollectionsEnabled !== false,
+        collectionsAutoEnabled: !cfg || cfg.CollectionsAutoEnabled !== false,
+      };
+    } catch (e) {
+      state.ui = { collectionsEnabled: true, collectionsAutoEnabled: true };
+    }
+  }
+
   async function loadViews() {
     try {
       const data = await api(`/Users/${state.user.Id}/Views`);
-      state.views = data.Items || [];
+      // 「合集」视图（boxsets）是给 Jellyfin 客户端用的虚拟收藏夹，
+      // Web UI 用独立的合集页展示，这里滤掉避免当成媒体库卡片/最新入库。
+      state.views = (data.Items || []).filter((v) => v.Id !== 'collections' && v.CollectionType !== 'boxsets');
     } catch (e) {
       state.views = [];
     }
@@ -242,13 +260,19 @@
     const hash = location.hash || '#/';
     // 媒体库不再挤在顶栏，统一放到首页的封面卡片区。
     const links = [`<a href="#/" class="${hash === '#/' ? 'active' : ''}">首页</a>`];
+    if (state.ui.collectionsEnabled) {
+      links.push(`<a href="#/collections" class="${hash === '#/collections' ? 'active' : ''}">合集</a>`);
+    }
     links.push(`<a href="#/favorites" class="${hash === '#/favorites' ? 'active' : ''}">收藏</a>`);
     $('#nav').innerHTML = links.join('');
 
-    // 移动端底部导航的选中态。
+    // 移动端底部导航的选中态与合集入口显隐。
+    const mCol = $('[data-mnav="collections"]');
+    if (mCol) mCol.classList.toggle('hidden', !state.ui.collectionsEnabled);
     document.querySelectorAll('[data-mnav]').forEach((el) => {
       const key = el.dataset.mnav;
       const active = key === 'home' ? hash === '#/' || hash === '#'
+        : key === 'collections' ? hash === '#/collections'
         : key === 'favorites' ? hash === '#/favorites'
         : key === 'search' ? hash.startsWith('#/search') : false;
       el.classList.toggle('active', active);
@@ -439,6 +463,9 @@
       if (it.UserData && it.UserData.UnplayedItemCount > 0) {
         bits.push(`<span>${it.UserData.UnplayedItemCount} 集未看</span>`);
       }
+    }
+    if (it.Type === 'BoxSet') {
+      if (it.ChildCount > 0) bits.push(`<span>${it.ChildCount} 部</span>`);
     }
     if (it.UserData && it.UserData.Played) bits.push('<span class="seen">已看</span>');
     return bits.join('<span class="dot">·</span>');
@@ -681,6 +708,7 @@
         case 'genre': await renderBrowse('genre', decodeURIComponent(arg), seq); break;
         case 'person': await renderBrowse('person', decodeURIComponent(arg), seq); break;
         case 'favorites': await renderFavorites(seq); break;
+        case 'collections': await renderCollections(seq); break;
         default: await renderHome(seq);
       }
     } catch (e) {
@@ -727,10 +755,18 @@
     const initialViews = state.views.slice(0, HOME_RAIL_BATCH);
     const libRequests = initialViews.map((v) =>
       api(`/Items/Latest?ParentId=${encodeURIComponent(v.Id)}&Limit=12`).catch(() => ({ Items: [] })));
-    const [hero, resume, latest, ...libLatest] = await Promise.all([
+    // 合集开关打开时才拉合集行；关闭或没有合集时返回空。
+    const collectionsReq = state.ui.collectionsEnabled
+      ? api('/Items?' + new URLSearchParams({
+          Recursive: 'true', IncludeItemTypes: 'BoxSet',
+          SortBy: 'DateCreated', SortOrder: 'Descending', Limit: '12',
+        })).catch(() => ({ Items: [] }))
+      : Promise.resolve({ Items: [] });
+    const [hero, resume, latest, collectionsRes, ...libLatest] = await Promise.all([
       api('/web/api/featured?limit=20').catch(() => ({ Items: [] })),
       api(`/Users/${uid}/Items/Resume?Limit=12`).catch(() => ({ Items: [] })),
       api('/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=DateCreated&SortOrder=Descending&Limit=12').catch(() => ({ Items: [] })),
+      collectionsReq,
       ...libRequests,
     ]);
     if (seq !== undefined && seq !== routeSeq) return;
@@ -756,6 +792,12 @@
     const latestItems = latest.Items || [];
     if (latestItems.length) {
       html += posterSection('最近添加', latestItems, { index: nextSec(), sub: '近期入库' });
+    }
+    const collectionItems = (collectionsRes && collectionsRes.Items) || [];
+    if (collectionItems.length) {
+      html += rail('合集', collectionItems, card, {
+        index: nextSec(), sub: '系列电影', href: '#/collections',
+      });
     }
 
     // 首页「放映室」：用封面卡片展示所有媒体库，替代顶栏的一排文字链接。
@@ -930,6 +972,31 @@
         <div class="lib-count">${esc(count)}</div>
       </div>
     </a>`;
+  }
+
+  // ---------- 合集 ----------
+  async function renderCollections(seq) {
+    if (!state.ui.collectionsEnabled) {
+      view.innerHTML = '<div class="empty">合集功能已在运维面板关闭</div>';
+      return;
+    }
+    const data = await api('/Items?' + new URLSearchParams({
+      Recursive: 'true',
+      IncludeItemTypes: 'BoxSet',
+      SortBy: 'SortName',
+      SortOrder: 'Ascending',
+      Limit: '300',
+    }));
+    if (seq !== undefined && seq !== routeSeq) return;
+    const items = data.Items || [];
+    const total = data.TotalRecordCount || items.length;
+    view.innerHTML = `<div class="page">
+      <div class="page-head"><h1>合集</h1><span class="muted">共 ${total} 个</span></div>
+      ${items.length
+        ? `<div class="grid">${items.map(card).join('')}</div>`
+        : `<div class="empty">还没有合集<br><span class="muted">在运维面板「合集」里可以手动创建；也可以在设置里开启 TMDB 自动合集后运行合集回填</span></div>`}
+    </div>`;
+    window.scrollTo({ top: restoreScrollY || 0 });
   }
 
   // ---------- 媒体库 ----------
@@ -1559,11 +1626,27 @@
     const similarPromise = ['Movie', 'Series', 'Episode', 'Season'].includes(it.Type)
       ? api(`/Items/${encodeURIComponent(id)}/Similar?Limit=12`).catch(() => ({ Items: [] }))
       : Promise.resolve({ Items: [] });
+    // 电影详情展示「所属合集」入口（合集开关关闭时接口返回空）。
+    const collectionsPromise = it.Type === 'Movie' && state.ui.collectionsEnabled
+      ? api(`/Items/${encodeURIComponent(id)}/Collections`).catch(() => ({ Items: [] }))
+      : Promise.resolve({ Items: [] });
 
     let childrenHTML = '';
     let nextItem = null;
     let isContinue = false;
-    if (it.Type === 'Series') {
+    if (it.Type === 'BoxSet') {
+      // 合集成员：按上映日期升序（服务端已排序）。
+      const members = await api('/Items?' + new URLSearchParams({
+        ParentId: id, Recursive: 'true', Limit: '300',
+      }));
+      const list = members.Items || [];
+      childrenHTML = `<section class="detail-section">
+        <h2>合集影片${list.length ? ` · ${list.length} 部` : ''}</h2>
+        ${list.length
+          ? `<div class="pgrid">${list.map(card).join('')}</div>`
+          : '<div class="empty">合集里还没有影片</div>'}
+      </section>`;
+    } else if (it.Type === 'Series') {
       const [seasons, nextUp, mode] = await Promise.all([
         api(`/Shows/${encodeURIComponent(id)}/Seasons`),
         api(`/Shows/NextUp?SeriesId=${encodeURIComponent(id)}&Limit=1&EnableResumable=true`),
@@ -1610,6 +1693,7 @@
     const meta = [
       it.ProductionYear ? `<span>${it.ProductionYear}</span>` : '',
       typeLabel ? `<span>${esc(typeLabel)}</span>` : '',
+      it.Type === 'BoxSet' && it.ChildCount ? `<span>${it.ChildCount} 部</span>` : '',
       it.CommunityRating ? `<span class="star">★ ${it.CommunityRating.toFixed(1)}</span>` : '',
       it.RunTimeTicks ? `<span>${fmtMinutes(it.RunTimeTicks)}</span>` : '',
       it.OfficialRating ? `<span>${esc(it.OfficialRating)}</span>` : '',
@@ -1630,8 +1714,13 @@
     const parents = [];
     if (it.SeriesId) parents.push(`<a class="btn" href="#/item/${encodeURIComponent(it.SeriesId)}">所属剧集</a>`);
     if (it.SeasonId) parents.push(`<a class="btn" href="#/item/${encodeURIComponent(it.SeasonId)}">所属季</a>`);
+    if (it.Type === 'Movie') {
+      const cols = ((await collectionsPromise).Items || []).slice(0, 3);
+      cols.forEach((c) => parents.push(`<a class="btn" href="#/item/${encodeURIComponent(c.Id)}">合集 · ${esc(c.Name)}</a>`));
+    }
 
     const similarItems = (await similarPromise).Items || [];
+    const isBoxSet = it.Type === 'BoxSet';
 
     const sources = it.MediaSources || [];
     const curPlayer = store.get('lime.localPlayer.v2') || 'potplayer';
@@ -1691,10 +1780,10 @@
             <div class="detail-actions">
               ${playable ? `<button class="btn primary" id="playBtn">${ud.PlaybackPositionTicks ? '继续观看' : '开始观看'}</button>` : ''}
               ${nextItem ? `<button class="btn ${playable ? '' : 'primary'}" id="nextBtn">${it.Type === 'Series' ? (isContinue ? '继续观看' : '开始观看') : '下一集'} ${epLabel(nextItem)}</button>` : ''}
-              <button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
-              <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>
+              ${isBoxSet ? '' : `<button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
+              <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>`}
               ${canIdentify ? '<button class="btn" id="identifyBtn">手动识别</button>' : ''}
-              ${isAdmin ? '<button class="btn danger" id="deleteBtn">从库中移除</button>' : ''}
+              ${isAdmin && !isBoxSet ? '<button class="btn danger" id="deleteBtn">从库中移除</button>' : ''}
               ${parents.join('')}
             </div>
           </div>
@@ -1731,10 +1820,12 @@
         ovBtn.textContent = clamped ? '展开简介' : '收起简介';
       };
     }
-    $('#playedBtn').onclick = () => togglePlayed(it, ud);
-    $('#favBtn').onclick = () => toggleFavorite(it, ud);
+    if (!isBoxSet) {
+      $('#playedBtn').onclick = () => togglePlayed(it, ud);
+      $('#favBtn').onclick = () => toggleFavorite(it, ud);
+    }
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);
-    if (isAdmin) $('#deleteBtn').onclick = () => deleteEntry(it);
+    if (isAdmin && !isBoxSet) $('#deleteBtn').onclick = () => deleteEntry(it);
     $('#backBtn').onclick = () => history.back();
 
     // 桌面端让详情大图垫到顶栏下面：首屏顶栏透明，滚过 40px 变回玻璃。

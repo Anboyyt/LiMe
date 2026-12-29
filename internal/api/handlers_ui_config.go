@@ -32,6 +32,8 @@ func (h *Handler) webUIConfig(w http.ResponseWriter, r *http.Request) {
 	// 设置页保存后刷新就要立即生效，不能吃 60 秒浏览器缓存。
 	w.Header().Set("Cache-Control", "private, no-cache")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"SeriesView": h.seriesViewValue(),
+		"SeriesView":             h.seriesViewValue(),
+		"CollectionsEnabled":     h.collectionsEnabled(),
+		"CollectionsAutoEnabled": h.collectionsAutoEnabled(),
 	})
 }

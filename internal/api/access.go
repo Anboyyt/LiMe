@@ -55,7 +55,8 @@ func filterViewsByAccess(views []*dto.BaseItemDto, allowed []string, all bool) [
 	}
 	out := make([]*dto.BaseItemDto, 0, len(views))
 	for _, v := range views {
-		if set[v.Id] {
+		// 合集视图不属于任何媒体库，受限账号也保留；成员在合集查询里按库过滤。
+		if set[v.Id] || v.Id == collectionsViewID {
 			out = append(out, v)
 		}
 	}

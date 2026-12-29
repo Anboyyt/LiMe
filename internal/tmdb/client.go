@@ -208,6 +208,35 @@ type Movie struct {
 	Credits       Credits         `json:"credits"`
 	ReleaseDates  ReleaseDateList `json:"release_dates"`
 	Images        ImageSet        `json:"images"`
+	// BelongsToCollection 是电影所属的 TMDB 系列合集；独立影片为 null。
+	// 电影详情接口默认就带这个字段，刮削时不需要额外请求。
+	BelongsToCollection *CollectionRef `json:"belongs_to_collection"`
+}
+
+// CollectionRef 是电影详情里的 belongs_to_collection 字段。
+type CollectionRef struct {
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	PosterPath   string `json:"poster_path"`
+	BackdropPath string `json:"backdrop_path"`
+}
+
+// Collection 是 GET /collection/{id} 的响应：合集简介、图片与全部 parts。
+type Collection struct {
+	ID           int              `json:"id"`
+	Name         string           `json:"name"`
+	Overview     string           `json:"overview"`
+	PosterPath   string           `json:"poster_path"`
+	BackdropPath string           `json:"backdrop_path"`
+	Parts        []CollectionPart `json:"parts"`
+}
+
+// CollectionPart 是合集里的一部影片（可能尚未入库）。
+type CollectionPart struct {
+	ID          int    `json:"id"`
+	Title       string `json:"title"`
+	ReleaseDate string `json:"release_date"`
+	PosterPath  string `json:"poster_path"`
 }
 
 type TV struct {
@@ -545,6 +574,47 @@ func (c *Client) TVPoster(ctx context.Context, id string) (string, error) {
 		return "", err
 	}
 	return out.PosterPath, nil
+}
+
+// Collection 拉取 TMDB 合集详情：名称、简介、海报/背景图路径和全部 parts。
+// 主语言缺名称/简介时用备用语言补齐，和电影/剧集同一套回退逻辑。
+func (c *Client) Collection(ctx context.Context, id string) (*Collection, error) {
+	var out Collection
+	path := "/collection/" + url.PathEscape(id)
+	if err := c.get(ctx, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Name != "" && out.Overview != "" {
+		return &out, nil
+	}
+	for _, lang := range c.fallback[1:] {
+		var alt Collection
+		if err := c.getLang(ctx, path, nil, &alt, lang); err != nil {
+			continue
+		}
+		if out.Name == "" && alt.Name != "" {
+			out.Name = alt.Name
+		}
+		if out.Overview == "" && alt.Overview != "" {
+			out.Overview = alt.Overview
+		}
+		if out.Name != "" && out.Overview != "" {
+			break
+		}
+	}
+	return &out, nil
+}
+
+// MovieCollection 只取电影的 belongs_to_collection（不带 append_to_response，
+// 响应只有几 KB），给存量电影的合集归属回填用。独立影片返回 nil, nil。
+func (c *Client) MovieCollection(ctx context.Context, id string) (*CollectionRef, error) {
+	var out struct {
+		BelongsToCollection *CollectionRef `json:"belongs_to_collection"`
+	}
+	if err := c.get(ctx, "/movie/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.BelongsToCollection, nil
 }
 
 func (c *Client) SeasonDetail(ctx context.Context, tvID string, season int) (*Season, error) {

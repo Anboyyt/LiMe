@@ -31,6 +31,11 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 			h.serveLibraryImage(w, r, lib)
 			return
 		}
+		// 合集（BoxSet）的图存在 collections 表；没有自己的图时用成员图兜底。
+		if c, cerr := h.db.GetCollection(r.PathValue("itemId")); cerr == nil && c != nil {
+			h.serveCollectionImage(w, r, c)
+			return
+		}
 		// 演员不是 media item，用独立的 person_images 表兜底。
 		if strings.EqualFold(r.PathValue("imageType"), "primary") {
 			if p, perr := h.db.PersonImageByID(r.PathValue("itemId")); perr == nil {

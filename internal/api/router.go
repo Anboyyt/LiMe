@@ -98,6 +98,11 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/update-check", h.webUpdateCheck)
 	mux.HandleFunc("GET /web/api/settings", h.webSettings)
 	mux.HandleFunc("PUT /web/api/settings", h.webSettings)
+	mux.HandleFunc("GET /web/api/collections", h.webCollections)
+	mux.HandleFunc("POST /web/api/collections", h.webCollections)
+	mux.HandleFunc("GET /web/api/collections/{id}", h.webCollectionByID)
+	mux.HandleFunc("PUT /web/api/collections/{id}", h.webCollectionByID)
+	mux.HandleFunc("DELETE /web/api/collections/{id}", h.webCollectionByID)
 	// 非管理员 WebUI 读取只读展示配置（目前只有剧集默认视图）。
 	mux.HandleFunc("GET /web/api/ui-config", h.webUIConfig)
 	mux.HandleFunc("POST /web/api/backup", h.webBackup)
@@ -266,10 +271,14 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Items/{itemId}/ThemeSongs", h.emptyQuery)
 	mux.HandleFunc("GET /Items/{itemId}/ThemeVideos", h.emptyQuery)
 	mux.HandleFunc("GET /Items/{itemId}/CriticReviews", h.emptyQuery)
-	// Jellyfin 12.0 新增「Included In」：条目属于哪些合集。
-	// LiMe 没有合集，但必须回 QueryResult JSON；不注册会落到 Go 默认的
+	// Jellyfin 12.0 新增「Included In」：条目属于哪些合集（BoxSet）。
+	// 没有合集/条目不存在时也回 QueryResult JSON；不注册会落到 Go 默认的
 	// text/plain 404，jellyfin-sdk-kotlin 解析失败后只报 Deserialization failed。
-	mux.HandleFunc("GET /Items/{itemId}/Collections", h.emptyQuery)
+	mux.HandleFunc("GET /Items/{itemId}/Collections", h.itemCollections)
+	// 合集写接口（jellyfin-web / 第三方客户端建合集）：只操作手动合集。
+	mux.HandleFunc("POST /Collections", h.createCollection)
+	mux.HandleFunc("POST /Collections/{collectionId}/Items", h.collectionItemsWrite)
+	mux.HandleFunc("DELETE /Collections/{collectionId}/Items", h.collectionItemsWrite)
 	mux.HandleFunc("GET /Movies/{itemId}/Similar", h.similarItems)
 	mux.HandleFunc("GET /Shows/{itemId}/Similar", h.similarItems)
 	mux.HandleFunc("GET /Trailers/{itemId}/Similar", h.similarItems)

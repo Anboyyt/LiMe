@@ -149,7 +149,7 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 		items = h.itemsToDto(r, user, rows)
 
 	case "MyMedia":
-		views, err := h.libraryViews()
+		views, err := h.libraryViews(user)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return

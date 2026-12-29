@@ -545,6 +545,7 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity) []taskActivity {
 		key, title string
 		st         scrape.BackfillStatus
 	}{
+		{"collection", "合集回填", h.scraper.CollectionStatus()},
 		{"backdrop", "背景图回填", h.scraper.BackdropStatus()},
 		{"poster", "海报回填", h.scraper.PosterStatus()},
 		{"still", "剧照回填", h.scraper.StillStatus()},
@@ -555,15 +556,22 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity) []taskActivity {
 		if !st.Running && st.LastFinished == 0 && st.Total == 0 {
 			continue // 从未跑过且没在跑，不占版面
 		}
+		unit := "张"
+		if bf.key == "collection" {
+			unit = "项"
+		}
 		state := "idle"
 		detail := ""
 		switch {
 		case st.Running:
 			state, detail = "running", fmt.Sprintf("下载中 %d / %d", st.Processed, st.Total)
+			if bf.key == "collection" {
+				detail = fmt.Sprintf("处理中 %d / %d", st.Processed, st.Total)
+			}
 		case st.LastError != "":
 			state, detail = "error", "上次失败："+st.LastError
 		default:
-			detail = fmt.Sprintf("上次完成 %d 张", st.Processed)
+			detail = fmt.Sprintf("上次完成 %d %s", st.Processed, unit)
 		}
 		var actions []taskAction
 		if st.Running {
@@ -692,18 +700,19 @@ func (h *Handler) webTaskAction(w http.ResponseWriter, r *http.Request) {
 	key := strings.ToLower(strings.TrimSpace(body.Key))
 	action := strings.ToLower(strings.TrimSpace(body.Action))
 	handlers := map[string]taskActionHandler{
-		"scan":     h.taskActionScan,
-		"scrape":   h.taskActionScrape,
-		"probe":    h.taskActionProbe,
-		"artwork":  h.taskActionArtwork,
-		"backdrop": h.taskActionImageBackfill,
-		"poster":   h.taskActionImageBackfill,
-		"still":    h.taskActionImageBackfill,
-		"retry":    h.taskActionRetry,
-		"segment":  h.taskActionSegment,
-		"backup":   h.taskActionBackup,
-		"covers":   h.taskActionCovers,
-		"realtime": h.taskActionRealtime,
+		"scan":       h.taskActionScan,
+		"scrape":     h.taskActionScrape,
+		"probe":      h.taskActionProbe,
+		"artwork":    h.taskActionArtwork,
+		"collection": h.taskActionCollection,
+		"backdrop":   h.taskActionImageBackfill,
+		"poster":     h.taskActionImageBackfill,
+		"still":      h.taskActionImageBackfill,
+		"retry":      h.taskActionRetry,
+		"segment":    h.taskActionSegment,
+		"backup":     h.taskActionBackup,
+		"covers":     h.taskActionCovers,
+		"realtime":   h.taskActionRealtime,
 	}
 	handler, ok := handlers[key]
 	if !ok {
@@ -829,6 +838,31 @@ func (h *Handler) taskActionArtwork(w http.ResponseWriter, _, action string) boo
 	case "stop":
 		if !h.scraper.StopArtworkBackfill() {
 			return failTask(w, http.StatusConflict, "没有正在运行的缺图回填")
+		}
+	default:
+		return failTask(w, http.StatusBadRequest, "unsupported action")
+	}
+	return true
+}
+
+func (h *Handler) taskActionCollection(w http.ResponseWriter, _, action string) bool {
+	if h.scraper == nil {
+		return failTask(w, http.StatusBadRequest, "刮削未初始化")
+	}
+	if !h.scraper.Enabled() {
+		return failTask(w, http.StatusBadRequest, "未配置 TMDB Key")
+	}
+	switch action {
+	case "start":
+		if !h.collectionsAutoEnabled() {
+			return failTask(w, http.StatusConflict, "自动合集已关闭，请先在设置中开启")
+		}
+		if !h.scraper.StartCollectionBackfill() {
+			return failTask(w, http.StatusConflict, "回填任务正在进行")
+		}
+	case "stop":
+		if !h.scraper.StopCollectionBackfill() {
+			return failTask(w, http.StatusConflict, "没有正在运行的合集回填")
 		}
 	default:
 		return failTask(w, http.StatusBadRequest, "unsupported action")

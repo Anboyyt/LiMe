@@ -45,6 +45,7 @@ func (h *Handler) webSettingsView() map[string]any {
 	h.fillSegmentSettingsView(out)
 	h.fillBackupSettingsView(out)
 	h.fillNotifySettingsView(out)
+	h.fillCollectionSettingsView(out)
 	return out
 }
 
@@ -354,6 +355,10 @@ type webSettingsPayload struct {
 
 	// 剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
 	SeriesView *string `json:"SeriesView"`
+
+	// 合集开关：总开关（collections_enabled）与 TMDB 自动合集开关（collections_auto_enabled）。
+	CollectionsEnabled     *bool `json:"CollectionsEnabled"`
+	CollectionsAutoEnabled *bool `json:"CollectionsAutoEnabled"`
 }
 
 // settingsError 携带 HTTP 状态码的设置校验/保存错误，由 writeSettingsError 统一输出。
@@ -409,6 +414,10 @@ func (h *Handler) updateWebSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.applyClientSettings(&p); err != nil {
+		writeSettingsError(w, err)
+		return
+	}
+	if err := h.applyCollectionSettings(&p); err != nil {
 		writeSettingsError(w, err)
 		return
 	}

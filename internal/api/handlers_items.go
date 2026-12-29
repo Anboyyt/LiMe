@@ -1074,6 +1074,11 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		q.Limit = maxItems
 	}
 
+	// 合集（BoxSet）不在 items 表里：列表、成员、合集视图都在这里分流。
+	if h.tryQueryCollections(w, r, user, q, allowed, all) {
+		return
+	}
+
 	// SenPlayer 搜演员时把人物和媒体混在同一个 IncludeItemTypes 里
 	// （Movie,Series,Video,Person）。演员不在 items 表，单独查一批和媒体
 	// 拼成同一个结果；谁在前由面板 search_match_order 决定（默认片名优先）。
@@ -1187,7 +1192,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	// 请求拿首页，旧逻辑会一次吐出 26 万条（实测 15s / 179MB）。
 	if q.ParentID == "" && !q.Recursive && q.SearchTerm == "" && len(q.Persons) == 0 &&
 		len(q.IDs) == 0 && q.NameStartsWith == "" {
-		views, err := h.libraryViews()
+		views, err := h.libraryViews(user)
 		if err != nil {
 			h.log.Error("load library views", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
@@ -1301,6 +1306,19 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, h.libraryViewDto(lib))
 			return
+		}
+		// 合集（BoxSet）不是 items 行，按 ID 查 collections 表合成详情。
+		if id == collectionsViewID {
+			if v := h.collectionsViewDto(user); v != nil {
+				writeJSON(w, http.StatusOK, v)
+				return
+			}
+		}
+		if c, cerr := h.db.GetCollection(id); cerr == nil && c != nil {
+			if d, ok := h.collectionDetailDto(user, c, parseItemFields(r)); ok {
+				writeJSON(w, http.StatusOK, d)
+				return
+			}
 		}
 		// 演员不是 media item；客户端点演员时可能直接请求 /Items/{personId}。
 		if looksLikePersonID(id) {
@@ -1768,7 +1786,7 @@ func (h *Handler) userViews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.libraryViews()
+	items, err := h.libraryViews(user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -1797,7 +1815,7 @@ func (h *Handler) userViewGroupingOptions(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	views, err := h.libraryViews()
+	views, err := h.libraryViews(user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -1813,15 +1831,19 @@ func (h *Handler) userViewGroupingOptions(w http.ResponseWriter, r *http.Request
 // libraryViews 把媒体库映射成 Jellyfin 的 CollectionFolder。
 // Jellyfin 在没有 ParentId 时会把查询落在 UserRootFolder 上，非递归返回的
 // 就是这些视图；不能退回「全库无过滤」，否则 26 万条会一次性返回。
-func (h *Handler) libraryViews() ([]*dto.BaseItemDto, error) {
+func (h *Handler) libraryViews(user *store.User) ([]*dto.BaseItemDto, error) {
 	libs, err := h.db.ListLibraries()
 	if err != nil {
 		return nil, err
 	}
 
-	items := make([]*dto.BaseItemDto, 0, len(libs))
+	items := make([]*dto.BaseItemDto, 0, len(libs)+1)
 	for _, lib := range libs {
 		items = append(items, h.libraryViewDto(lib))
+	}
+	// 有可见合集时追加「合集」视图（CollectionType=boxsets），关闭总开关后不出现。
+	if v := h.collectionsViewDto(user); v != nil {
+		items = append(items, v)
 	}
 	return items, nil
 }
