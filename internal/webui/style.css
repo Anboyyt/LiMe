@@ -46,75 +46,77 @@ a:hover { text-decoration: underline; }
   justify-content: center;
   min-height: 100vh;
   min-height: 100dvh;
+  padding: 24px;
   background: var(--bg);
   position: relative;
   overflow: hidden;
   isolation: isolate;
 }
 
-/* 背景光斑：两团缓慢漂移的青柠色雾，卡片保持玻璃质感。
-   只用 transform 动画，GPU 合成，不触发布局。
-   柔边交给 radial-gradient 自身的透明过渡，不再叠 90px 高斯模糊：
-   62vmax 的模糊层显存占用高，低端机首屏会掉帧。 */
+/* 背景光斑：两团柔和的青柠色雾，卡片保持玻璃质感。
+   原来这里挂着 26s / 34s 的无限漂移动画；全屏层常驻无限动画会一直占着合成器，
+   改为静态柔光（尺寸 62vmax → 56vmax，透明度 .5/.38 → .46/.34）。
+   柔边交给 radial-gradient 自身的透明过渡，不叠高斯模糊：大尺寸模糊层显存占用高，
+   低端机首屏会掉帧。 */
 .login::before,
 .login::after {
   content: '';
   position: absolute;
   z-index: 0;
-  width: 62vmax;
-  height: 62vmax;
+  width: 56vmax;
+  height: 56vmax;
   border-radius: 50%;
   pointer-events: none;
-  opacity: .5;
+  opacity: .46;
   background: radial-gradient(circle at 50% 50%,
       color-mix(in srgb, var(--accent) 26%, transparent) 0%,
       color-mix(in srgb, var(--accent) 10%, transparent) 38%,
       transparent 68%);
-  animation: lime-drift 26s ease-in-out infinite alternate;
 }
-.login::before { top: -34vmax; left: -26vmax; }
+.login::before { top: -31vmax; left: -23vmax; }
 .login::after {
-  right: -30vmax;
-  bottom: -36vmax;
-  opacity: .38;
+  right: -27vmax;
+  bottom: -33vmax;
+  opacity: .34;
   background: radial-gradient(circle at 50% 50%,
       color-mix(in srgb, var(--accent2) 20%, transparent) 0%,
       color-mix(in srgb, var(--accent2) 8%, transparent) 40%,
       transparent 70%);
-  animation-duration: 34s;
-  animation-direction: alternate-reverse;
 }
-@keyframes lime-drift {
-  from { transform: translate3d(-4%, -3%, 0) scale(1); }
-  to   { transform: translate3d(6%, 5%, 0) scale(1.12); }
-}
+/* 亮色下这两团光会把纸面洗成黄绿色（橄榄 13% 覆盖 54vmax 看着是「脏」不是「光」），
+   压到很淡才成立。 */
+[data-theme="light"] .login::before { opacity: .24; }
+[data-theme="light"] .login::after { opacity: .18; }
 
 .login-card {
   position: relative;
   z-index: 1;
-  width: 336px;
-  padding: 34px 30px 30px;
+  width: 372px;
+  max-width: 100%;
+  padding: 42px 34px 36px;
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-xl);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
-  animation: card-in .52s cubic-bezier(.2, .8, .2, 1) both;
+  box-shadow: var(--shadow-float), var(--edge-light);
+  animation: loginIn .55s var(--ease-out) both;
   transition: box-shadow .25s ease;
 }
-/* 只动 transform / opacity，不做全卡模糊（filter 动画在低端机首屏会掉帧）。 */
-@keyframes card-in {
+/* 与媒体界面登录卡同一套入场：两个页面各自独立加载样式，keyframes 不会互相可见，
+   所以这里必须复制一份同名的 loginIn。 */
+@keyframes loginIn {
   from { opacity: 0; transform: translateY(16px) scale(.98); }
-  to   { opacity: 1; transform: none; }
+  to { opacity: 1; transform: none; }
 }
-/* 提交中：卡片外圈轻微呼吸光 */
+/* 提交中：卡片外圈轻微呼吸光（保留 --edge-light，不再用纯黑大阴影） */
 .login-card.authing {
   box-shadow:
-    0 24px 60px rgba(0, 0, 0, .45),
+    var(--shadow-float),
+    var(--edge-light),
     0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
     0 0 46px color-mix(in srgb, var(--accent) 24%, transparent);
 }
@@ -142,7 +144,7 @@ a:hover { text-decoration: underline; }
 }
 /* 横向字标：高度统一，宽度自适应，不再套方形圆角 */
 .logo img.wordmark {
-  height: 48px;
+  height: 44px;
   width: auto;
 }
 
@@ -161,7 +163,7 @@ a:hover { text-decoration: underline; }
 .login-tip {
   margin: -4px 0 2px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.6;
   color: var(--muted);
 }
@@ -171,7 +173,7 @@ a:hover { text-decoration: underline; }
 :root {
   --ctl-h: 32px;
   --ctl-font: 13px;
-  --ctl-radius: 6px;
+  --ctl-radius: 8px;
   --ctl-pad-x: 10px;
   --ctl-btn-pad-x: 12px;
   --ctl-border: 1px solid var(--line);
@@ -305,7 +307,7 @@ a.back-media {
 .brand span {
   display: block;
   margin-top: 1px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 400;
   color: var(--muted);
   letter-spacing: 1.5px;
@@ -323,15 +325,15 @@ nav a.active { background: color-mix(in srgb, var(--accent) 18%, transparent); c
 
 .nav-title {
   margin: 16px 10px 6px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--muted);
-  letter-spacing: 1px;
+  letter-spacing: .14em;
 }
 
 .side-foot {
   margin-top: auto;
   padding-top: 16px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted);
   line-height: 1.7;
 }
@@ -388,7 +390,7 @@ main {
   backdrop-filter: var(--glass-blur);
 }
 .card .k { font-size: 12px; color: var(--muted); }
-.card .v { font-size: 24px; font-weight: 700; margin-top: 4px; }
+.card .v { font-size: 24px; font-weight: 600; margin-top: 4px; }
 .card .v small { font-size: 12px; font-weight: 400; color: var(--muted); }
 
 .bootstrap-banner {
@@ -417,7 +419,6 @@ main {
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius);
-  padding: 16px 18px;
   margin-bottom: 16px;
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
@@ -610,28 +611,32 @@ main {
 .dir-current code { color: var(--text); }
 
 .dot {
+  --dot-c: var(--muted);
   display: inline-block;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--muted);
+  background: var(--dot-c);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dot-c) 20%, transparent);
 }
-.dot.running { background: var(--warn); animation: pulse 1.2s infinite; }
-.dot.done { background: var(--ok); }
-.dot.partial { background: var(--warn); }
-.dot.fail { background: var(--danger); }
+/* 状态只改颜色变量，光环跟随（与 .alert-dot 的 18% 光环同族）。 */
+.dot.running { --dot-c: var(--warn); animation: pulse 1.2s infinite; }
+.dot.done { --dot-c: var(--ok); }
+.dot.partial { --dot-c: var(--warn); }
+.dot.fail { --dot-c: var(--danger); }
 @keyframes pulse { 50% { opacity: .35; } }
 
 /* ---------- 表 ---------- */
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td {
   text-align: left;
-  padding: 9px 10px;
+  padding: 10px 10px;
   border-bottom: 1px solid var(--line);
   /* 上下居中：多行路径/按钮混排时不贴着单元格顶部 */
   vertical-align: middle;
 }
-th { color: var(--muted); font-weight: 500; font-size: 12px; }
+/* 表头只加一条 --line-strong 下边线（不加底色，避免圆角露边、手机上也不出戏）。 */
+th { color: var(--muted); font-weight: 500; font-size: var(--fs-2xs); border-bottom: 1px solid var(--line-strong); }
 tr:last-child td { border-bottom: none; }
 
 /* 操作按钮所在的最后一列靠右，避免宽屏下按钮挤在中间、右侧留一大片空白。 */
@@ -654,7 +659,8 @@ table:has(td:last-child button) th:last-child { text-align: right; }
      滚动必掉帧；这里用不透明面板色，毛玻璃只留给侧栏/顶栏。 */
   background: var(--panel);
   border: 1px solid var(--glass-border);
-  border-radius: 10px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-contact), var(--edge-light);
   padding: 12px;
   cursor: pointer;
   transition: border-color .15s, transform .15s;
@@ -663,14 +669,14 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   content-visibility: auto;
   contain-intrinsic-size: auto 300px;
 }
-.item-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.item-card:hover { border-color: var(--accent); transform: translateY(-4px); }
 .item-card .card-play {
   position: absolute;
   top: 18px;
   right: 18px;
   z-index: 2;
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, .45);
@@ -685,6 +691,9 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   transition: opacity .15s, transform .15s;
 }
 .item-card:hover .card-play { opacity: 1; }
+/* 纯 CSS 兜底：键盘 Tab 到播放键、或卡片内有焦点时必须看得见（不能只靠 :hover）。 */
+.item-card:focus-within .card-play,
+.item-card .card-play:focus-visible { opacity: 1; }
 .item-card .card-play:hover { transform: scale(1.08); }
 @media (hover: none) { .item-card .card-play { opacity: 1; } }
 .item-card .poster {
@@ -740,7 +749,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 .item-card .badges { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
 
 .badge {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--panel2);
@@ -783,23 +792,33 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 .player-wrap { margin-top: 14px; }
 .player-wrap video { width: 100%; max-height: 60vh; background: #000; border-radius: 8px; }
 
+/* 空态：96px 居中细线（与媒体界面同款），「空而不荒」。 */
 .empty { padding: 40px; text-align: center; color: var(--muted); }
+.empty::before {
+  content: "";
+  display: block;
+  width: 96px;
+  height: 1px;
+  margin: 0 auto 18px;
+  background-image: var(--hairline);
+  pointer-events: none;
+}
 
 /* ---------- toast ---------- */
 .toast {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  padding: 10px 16px;
+  padding: 12px 18px;
   background: var(--glass-bg-strong);
   border: 1px solid var(--glass-border);
   border-left: 3px solid var(--accent);
-  border-radius: 8px;
-  font-size: 13px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-float), var(--edge-light);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  z-index: 50;
+  z-index: var(--z-toast);
 }
 .toast.err { border-left-color: var(--danger); }
 
@@ -807,7 +826,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-modal);
   background: rgba(0, 0, 0, .65);
   display: flex;
   align-items: center;
@@ -826,7 +845,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, .5);
+  box-shadow: var(--shadow-float), var(--edge-light);
 }
 .modal-card h3 { margin: 0 0 4px; font-size: 16px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -964,7 +983,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
   .topbar {
     position: sticky;
     top: 0;
-    z-index: 40;
+    z-index: var(--z-topbar);
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto auto auto;
     grid-template-areas:
@@ -1006,7 +1025,7 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 }
 
 /* 表格行悬停 */
-tbody tr { transition: background .15s ease; }
+tbody tr { transition: background var(--dur-fast) ease; }
 tbody tr:hover td { background: var(--panel2); }
 
 /* 媒体库、片源优先、片源名称共用整行拖动排序（见下方 [data-sort-row]）。 */
@@ -1081,7 +1100,7 @@ nav a.active {
 }
 
 /* 顶栏与表单 */
-.topbar { box-shadow: 0 1px 0 var(--line), 0 8px 24px rgba(0, 0, 0, .1); }
+.topbar { box-shadow: 0 1px 0 var(--line), var(--shadow-contact); }
 .crumb { font-family: var(--serif); font-size: 17px; font-weight: 600; letter-spacing: .02em; }
 #search { background: var(--bg-soft); }
 input, select, textarea {
@@ -1133,7 +1152,7 @@ button.danger:hover {
   align-items: center;
   gap: 9px;
   font-family: var(--serif);
-  font-size: 16px;
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: .02em;
 }
@@ -1148,7 +1167,7 @@ button.danger:hover {
   position: relative;
   overflow: hidden;
   border-radius: var(--radius);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, .02) inset, 0 10px 28px rgba(0, 0, 0, .14);
+  box-shadow: var(--shadow-panel), var(--shadow-contact), var(--edge-light);
   transition: transform .15s, border-color .15s;
 }
 .cards .card::after {
@@ -1161,13 +1180,13 @@ button.danger:hover {
   transform: translateY(-2px);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--glass-border));
 }
-.card .v { font-variant-numeric: tabular-nums; letter-spacing: .4px; }
+.card .v { font-variant-numeric: tabular-nums; letter-spacing: 0; }
 
 /* 表格 */
 th {
   text-transform: uppercase;
-  letter-spacing: .5px;
-  font-size: 11px;
+  letter-spacing: .06em;
+  font-size: var(--fs-2xs);
 }
 tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel2)); }
 
@@ -1179,7 +1198,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 .modal-card { box-shadow: var(--shadow-float); animation: modal-in .18s ease; }
 @keyframes modal-in { from { opacity: 0; transform: scale(.97) translateY(6px); } }
-.toast { border-radius: var(--radius-sm); box-shadow: var(--shadow-float); animation: toast-in .18s ease; }
+.toast { border-radius: var(--radius-sm); box-shadow: var(--shadow-float), var(--edge-light); animation: toast-in .18s ease; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } }
 #view > * { animation: rise .22s ease both; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
@@ -1193,6 +1212,10 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  /* 位移与缩放一并归零：瞬时跳 4px 比动画更晃。 */
+  .cards .card:hover,
+  .item-card:hover { transform: none; }
+  .cover-tile:hover img { transform: none; }
 }
 
 /* 库封面预览 */
@@ -1439,7 +1462,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 @media (max-width: 520px) {
   .ac-summary { padding: 12px 14px; }
   .ac-inner { padding: 0 14px 14px; }
-  .ac-state { font-size: 11px; }
+  .ac-state { font-size: var(--fs-xs); }
   .ac-actions button { flex: 1 1 auto; }
 }
 
@@ -1470,6 +1493,13 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   white-space: nowrap;
 }
 
+/* 图标笔画统一 1.75：stroke-width 是 CSS 属性，可覆盖 SVG 上的 presentation attribute。 */
+.side svg,
+.topbar svg,
+button svg,
+.panel svg,
+.modal-card svg { stroke-width: 1.75; }
+
 /* ---------- 概览 ---------- */
 /* 窄屏导航收进按钮：平时只显示当前页，点 ☰ 才展开。 */
 .nav-toggle { display: none; }
@@ -1486,7 +1516,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: var(--ctl-h);
+    width: 40px;
+    height: 40px;
     padding: 0;
   }
   #nav { display: none; }
@@ -1497,7 +1528,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
     position: fixed;
     left: 8px;
     right: 8px;
-    z-index: 70;
+    z-index: var(--z-drawer);
     padding: 8px;
     background: var(--panel);
     border: 1px solid var(--line);
@@ -1519,7 +1550,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .user-table .badge { white-space: nowrap; }
 .user-table td.actions { text-align: right; }
 .link-btn {
-  padding: 0 8px;
+  padding: 4px 8px;
+  min-height: 26px;
   border: 0;
   background: none;
   color: var(--accent);
@@ -1530,7 +1562,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .link-btn.danger { color: var(--danger, #e5484d); }
 .link-btn.danger:hover { background: color-mix(in srgb, var(--danger, #e5484d) 12%, transparent); }
 .warn-text { color: var(--warn, #e0a020); }
-.mini { font-size: 11px; }
+.mini { font-size: var(--fs-xs); }
 
 /* ---------- 顶栏告警 ---------- */
 .alert-btn {
@@ -1549,7 +1581,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 .alert-pop {
   position: fixed;
-  z-index: 80;
+  z-index: var(--z-popover);
   min-width: 200px;
   max-width: 320px;
   padding: 10px 12px;
@@ -1594,7 +1626,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   white-space: nowrap;
   transition: background .15s, border-color .15s;
@@ -1618,7 +1650,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   font-size: 11px;
 }
 
-.card-sub { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.card-sub { margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }
 .card-link { display: block; color: inherit; text-decoration: none; }
 .card-link:hover { border-color: var(--accent); }
 .card .v.warn { color: var(--warn, #e0a020); }
@@ -1682,7 +1714,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, .14);
+  box-shadow: var(--shadow-contact);
 }
 .now-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .now-poster-empty { font-size: 20px; font-weight: 700; color: var(--muted); }
@@ -1787,7 +1819,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 @media (prefers-reduced-motion: reduce) {
   .play-bar.indeterminate i { animation: none; width: 100%; opacity: .45; }
 }
-.play-time { font-size: 11px; margin-top: 4px; }
+.play-time { font-size: var(--fs-xs); margin-top: 4px; }
 
 /* 后台任务 */
 .task-list { display: flex; flex-direction: column; gap: 2px; }
@@ -1803,7 +1835,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .task-main { min-width: 0; flex: 1; }
 .task-title { font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .task-state {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 0 6px;
   border-radius: 8px;
   background: var(--panel2);
@@ -1819,17 +1851,17 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
   white-space: nowrap;
 }
 .task-actions .task-btn.danger { color: var(--danger); }
-.task-meta { font-size: 11px; margin-top: 3px; word-break: break-all; }
+.task-meta { font-size: var(--fs-xs); margin-top: 3px; word-break: break-all; }
 .task-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .task-bar .play-bar { flex: 1; max-width: 320px; }
 /* 扫描失败分类：默认折叠，点开看样例路径 */
-.task-reasons { margin-top: 5px; font-size: 11px; }
+.task-reasons { margin-top: 5px; font-size: var(--fs-xs); }
 .task-reasons > summary {
   cursor: pointer;
   color: var(--danger);
@@ -1855,7 +1887,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 .task-running-tag {
   margin-left: 8px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 400;
   color: var(--warn);
   padding: 1px 8px;
@@ -1892,7 +1924,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 .fold-panel > table { margin: 0 12px 12px; width: calc(100% - 24px); }
 
 @media (max-width: 520px) {
-  .health-line { font-size: 11px; gap: 4px 12px; }
+  .health-line { font-size: var(--fs-xs); gap: 4px 12px; }
 }
 
 /* ---------- 用户权限预设 / 播放时段 / 登录记录 ---------- */
@@ -2079,7 +2111,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel
 }
 
 /* 启动占位：两套界面都用，避免 JS 加载前一片空白。 */
-.boot{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--bg,#0b0a08);color:var(--text,#ece6d9);font:600 13px/1 var(--sans,system-ui,sans-serif);letter-spacing:.12em}
+.boot{position:fixed;inset:0;z-index:var(--z-boot);display:flex;align-items:center;justify-content:center;gap:10px;background:var(--bg,#0b0a08);color:var(--text,#ece6d9);font:600 13px/1 var(--sans,system-ui,sans-serif);letter-spacing:.12em}
 .boot-spinner{width:18px;height:18px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:boot-spin .8s linear infinite}
 @keyframes boot-spin{to{transform:rotate(360deg)}}
 
@@ -2134,7 +2166,7 @@ body.sorting { user-select: none; -webkit-user-select: none; }
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-xl);
   background: var(--glass-bg-strong);
-  box-shadow: var(--shadow-panel), var(--glass-highlight);
+  box-shadow: var(--shadow-panel), var(--edge-light);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
 }
@@ -2150,7 +2182,7 @@ nav a.active {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .nav-title { margin: 16px 12px 6px; }
 
@@ -2222,7 +2254,7 @@ button.primary:hover {
   .topbar {
     position: sticky;
     top: 0;
-    z-index: 40;
+    z-index: var(--z-topbar);
     margin: 0;
     padding: 10px 12px;
     border-width: 0 0 1px;
@@ -2234,7 +2266,8 @@ button.primary:hover {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: var(--ctl-h);
+    width: 40px;
+    height: 40px;
     padding: 0;
   }
   #nav { display: none; }
@@ -2245,7 +2278,7 @@ button.primary:hover {
     position: fixed;
     left: 8px;
     right: 8px;
-    z-index: 70;
+    z-index: var(--z-drawer);
     padding: 8px;
     background: var(--panel);
     border: 1px solid var(--line);
@@ -2284,12 +2317,15 @@ button.primary:hover {
   transition: transform .28s var(--ease-out), border-color .2s var(--ease-out), box-shadow .28s var(--ease-out);
 }
 .cards .card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, .18);
+  transform: translateY(-4px);
+  /* 概览页 5 张统计卡并排，一起带强调色辉光会「每张都在发光」，偏脏。
+     这里保持与静置态同一套受光/接触影，hover 反馈只靠位移 + 边框变色。 */
+  box-shadow: var(--shadow-panel), var(--shadow-contact), var(--edge-light);
 }
 .cover-tile img { transition: transform .55s var(--ease-out); }
 .cover-tile:hover img { transform: scale(1.04); }
 @media (hover: none) {
-  .cards .card:hover { transform: none; }
+  .cards .card:hover,
+  .item-card:hover { transform: none; }
   .cover-tile:hover img { transform: none; }
 }
