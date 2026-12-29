@@ -94,6 +94,11 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 
+  // 平滑滚动统一入口：系统开启「减少动态」时降级为瞬时跳转。
+  const reduceMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const motionReduced = () => !!(reduceMotionQuery && reduceMotionQuery.matches);
+  const scrollBehavior = () => (motionReduced() ? 'auto' : 'smooth');
+
   function fmtTicks(t) {
     if (!t) return '';
     const s = Math.floor(t / 10000000);
@@ -215,7 +220,6 @@
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     hideBoot();
-    syncTopbarHeight();
     state.user = await api('/Users/Me');
     store.set('lime.app.user', JSON.stringify(state.user));
     $('#userName').textContent = state.user.Name;
@@ -499,6 +503,69 @@
     </div>`;
   }
 
+  // ---------- 滚动视差控制器 ----------
+  // 首页 hero 与常驻磨砂层都要按滚动进度写 CSS 变量。以前各自绑一份 scroll/resize，
+  // 两个 rAF 回调里交替「写样式 → 读 offsetHeight」会触发强制同步布局。
+  // 这里合并成唯一入口：高度只在 resize 时测量缓存，回调内只写变量不读布局；
+  // 没有订阅者时自动摘掉监听；用户开启「减少动态」时不写视差变量（顶栏显隐仍保留）。
+  const scrollMotion = (() => {
+    const reduceQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const reduced = () => !!(reduceQuery && reduceQuery.matches);
+    const drivers = new Set(); // { el, measure, factor, varName, range }
+    let heroTop = null;        // { app, enabled }
+    let listening = false;
+    let raf = 0;
+
+    const measure = () => {
+      drivers.forEach((d) => {
+        const target = d.measure();
+        d.range = Math.max(1, (target ? target.offsetHeight : 0) * d.factor);
+      });
+    };
+    const apply = () => {
+      raf = 0;
+      const y = Math.max(0, window.scrollY);
+      if (heroTop && heroTop.enabled) {
+        heroTop.app.classList.toggle('hero-top', y < 40);
+      }
+      if (reduced()) return;
+      drivers.forEach((d) => {
+        if (!d.el.isConnected) return;
+        d.el.style.setProperty(d.varName, Math.min(1, y / d.range).toFixed(3));
+      });
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
+    const onResize = () => { measure(); schedule(); };
+    const sync = () => {
+      const need = drivers.size > 0 || !!(heroTop && heroTop.enabled);
+      if (need && !listening) {
+        window.addEventListener('scroll', schedule, { passive: true });
+        window.addEventListener('resize', onResize);
+        listening = true;
+      } else if (!need && listening) {
+        window.removeEventListener('scroll', schedule);
+        window.removeEventListener('resize', onResize);
+        listening = false;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      }
+    };
+
+    return {
+      add(driver) {
+        drivers.add(driver);
+        measure();
+        sync();
+        schedule();
+        return () => { drivers.delete(driver); sync(); };
+      },
+      setHeroTop(target, enabled) {
+        heroTop = enabled ? { app: target, enabled: true } : null;
+        sync();
+        schedule();
+      },
+    };
+  })();
+
   let heroMotionCleanup = null;
 
   function teardownHeroMotion() {
@@ -520,24 +587,13 @@
   }
 
   // 滚动视差：背景按滚动进度轻微放大下沉，和正文形成一点纵深；
-  // 顶栏在首屏透明、滚过 40px 变回毛玻璃。
+  // 顶栏在首屏透明、滚过 40px 变回毛玻璃。实际计算统一交给 scrollMotion。
   function setupHeroMotion(h, pool) {
     const stage = view.querySelector('.hero-stage');
     const hero = stage && stage.querySelector('.hero');
     if (!hero) return;
     const img = hero.querySelector('.hero-bg');
     const canOverlay = window.matchMedia('(min-width: 721px)').matches;
-    let raf = 0;
-
-    const apply = () => {
-      raf = 0;
-      if (!hero.isConnected) return;
-      const y = Math.max(0, window.scrollY);
-      const p = Math.min(1, y / Math.max(1, hero.offsetHeight * .8));
-      hero.style.setProperty('--hero-p', p.toFixed(3));
-      app.classList.toggle('hero-top', canOverlay && y < 40);
-    };
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(apply); };
     // 背景图 404 时换候选池里的下一条；全部失败就把整块收掉，
     // 不要留一块空图压着首页。
     const onError = () => {
@@ -558,30 +614,22 @@
     app.classList.add('home-hero');
 
     // 手机顶栏不悬浮，不做滚动联动，保持整块大图。
-    if (!canOverlay) {
-      heroMotionCleanup = () => {
-        if (img) img.removeEventListener('error', onError);
-      };
-      return;
+    let stopDriver = null;
+    if (canOverlay) {
+      stopDriver = scrollMotion.add({
+        el: hero,
+        measure: () => hero,
+        factor: .8,
+        varName: '--hero-p',
+      });
+      scrollMotion.setHeroTop(app, true);
     }
 
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
-    apply();
-
     heroMotionCleanup = () => {
-      window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
-      if (raf) cancelAnimationFrame(raf);
       if (img) img.removeEventListener('error', onError);
+      if (stopDriver) stopDriver();
+      scrollMotion.setHeroTop(null);
     };
-  }
-
-  // 顶栏高度供 #view 负边距使用；移动端两行布局也要跟着变。
-  function syncTopbarHeight() {
-    const tb = $('.topbar');
-    if (!tb) return;
-    document.documentElement.style.setProperty('--topbar-h', tb.offsetHeight + 'px');
   }
 
   // ---------- 路由 ----------
@@ -848,8 +896,8 @@
       prev.disabled = scroller.scrollLeft <= 2;
       next.disabled = scroller.scrollLeft >= max;
     };
-    prev.onclick = () => scroller.scrollBy({ left: -scroller.clientWidth * 0.8, behavior: 'smooth' });
-    next.onclick = () => scroller.scrollBy({ left: scroller.clientWidth * 0.8, behavior: 'smooth' });
+    prev.onclick = () => scroller.scrollBy({ left: -scroller.clientWidth * 0.8, behavior: scrollBehavior() });
+    next.onclick = () => scroller.scrollBy({ left: scroller.clientWidth * 0.8, behavior: scrollBehavior() });
     scroller.addEventListener('scroll', update, { passive: true });
     window.addEventListener('resize', update, { passive: true });
     update();
@@ -922,7 +970,7 @@
   }
 
   // 首页 / 详情 / 媒体库共用：滚动时更新背景进度 --amb-p，
-  // 驱动顶部大图和常驻磨砂层的缓慢放大、提亮。
+  // 驱动顶部大图和常驻磨砂层的缓慢放大、提亮（统一走 scrollMotion）。
   let ambientMotionCleanup = null;
   function setupAmbientMotion() {
     if (ambientMotionCleanup) {
@@ -932,24 +980,12 @@
     const wrap = view.querySelector('.ambient-view');
     const hero = wrap && wrap.querySelector('.library-hero, .detail-hero, .hero-stage');
     if (!wrap || !hero) return;
-    let raf = 0;
-    const apply = () => {
-      raf = 0;
-      if (!wrap.isConnected) return;
-      const y = Math.max(0, window.scrollY);
-      const h = hero.offsetHeight || 1;
-      const p = Math.min(1, y / Math.max(1, h * .85));
-      wrap.style.setProperty('--amb-p', p.toFixed(3));
-    };
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(apply); };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
-    apply();
-    ambientMotionCleanup = () => {
-      window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
+    ambientMotionCleanup = scrollMotion.add({
+      el: wrap,
+      measure: () => hero,
+      factor: .85,
+      varName: '--amb-p',
+    });
   }
 
   async function renderLibrary(id, sort = 'SortName', seq) {
@@ -1490,8 +1526,8 @@
         track.scrollLeft >= track.scrollWidth - track.clientWidth - 2);
     };
     const step = () => Math.max(260, Math.floor(track.clientWidth * .8));
-    prev.onclick = () => track.scrollBy({ left: -step(), behavior: 'smooth' });
-    next.onclick = () => track.scrollBy({ left: step(), behavior: 'smooth' });
+    prev.onclick = () => track.scrollBy({ left: -step(), behavior: scrollBehavior() });
+    next.onclick = () => track.scrollBy({ left: step(), behavior: scrollBehavior() });
     track.onscroll = update;
     requestAnimationFrame(update);
     return update;
@@ -2358,11 +2394,6 @@
   }
 
   // ---------- 事件 ----------
-  window.addEventListener('resize', syncTopbarHeight);
-  if ('ResizeObserver' in window) {
-    const tb = $('.topbar');
-    if (tb) new ResizeObserver(syncTopbarHeight).observe(tb);
-  }
   window.addEventListener('hashchange', () => {
     // hash 已经变了，先记下「离开的页面」当时的滚动位置。
     if (lastHash !== (location.hash || '#/')) {
@@ -2424,7 +2455,7 @@
   });
   // 手机底部导航的「搜索」：回到顶部并聚焦搜索框，键盘可以直接打字。
   $('#mobileSearchBtn').addEventListener('click', () => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
     const input = $('#search');
     input.focus();
     input.select();

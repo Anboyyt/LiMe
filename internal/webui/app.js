@@ -1871,7 +1871,8 @@
         播不出来就点「复制直链」，交给 VLC / PotPlayer。</p>`}
       <video controls autoplay src="${esc(url)}"></video>
     </div>`;
-    slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    slot.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
   }
 
   async function copyText(text, message = '已复制') {
