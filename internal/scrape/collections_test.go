@@ -32,6 +32,8 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "第一部", TmdbID: "55"},
 		{ID: "m2", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "独立电影", TmdbID: "56"},
 		{ID: "m3", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "另一部", TmdbID: "57"},
+		{ID: "m4", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "TMDB 上的死 ID", TmdbID: "58"},
+		{ID: "m5", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "合集已从 TMDB 删除", TmdbID: "59"},
 	}
 	for _, m := range movies {
 		if err := db.UpsertItem(m); err != nil {
@@ -53,6 +55,10 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":56,"belongs_to_collection":null}`))
 		case "/movie/57":
 			_, _ = w.Write([]byte(`{"id":57,"belongs_to_collection":{"id":20,"name":"系列二","poster_path":"/p20.jpg","backdrop_path":null}}`))
+		case "/movie/59":
+			_, _ = w.Write([]byte(`{"id":59,"belongs_to_collection":{"id":30,"name":"已删除的合集"}}`))
+		case "/movie/58":
+			http.NotFound(w, r) // TMDB 上已不存在的电影 ID
 		case "/collection/10":
 			_, _ = w.Write([]byte(`{"id":10,"name":"系列一","overview":"系列一简介","poster_path":"/cp10.jpg","backdrop_path":"/cb10.jpg","parts":[]}`))
 		case "/collection/20":
@@ -99,8 +105,9 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	if st.LastError != "" {
 		t.Fatalf("backfill error: %s", st.LastError)
 	}
-	if st.Processed != 5 || st.Total != 5 {
-		t.Fatalf("progress = %d/%d, want 5/5 (3 movies + 2 collections)", st.Processed, st.Total)
+	if st.Processed != 8 || st.Total != 8 {
+		// 5 部电影（含 1 个 TMDB 404、1 个合集 404）+ 3 个合集详情
+		t.Fatalf("progress = %d/%d, want 8/8 (5 movies + 3 collections)", st.Processed, st.Total)
 	}
 
 	// m1 → 系列一，m2 独立影片无映射，m3 → 系列二；都标记为已检查。
@@ -119,6 +126,25 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	}
 	if n, err := db.CountMoviesMissingCollectionCheck(); err != nil || n != 0 {
 		t.Fatalf("missing checks = %d, err = %v", n, err)
+	}
+
+	// TMDB 404 的电影要标记已检查且不挂合集；合集详情 404 的合集也要标记已同步。
+	by404, err := db.CollectionsForItems([]string{"m4", "m5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(by404["m4"]) != 0 {
+		t.Fatalf("404 movie should have no collection, got %+v", by404["m4"])
+	}
+	if len(by404["m5"]) != 1 || by404["m5"][0].TmdbID != "30" || !by404["m5"][0].MetadataChecked {
+		t.Fatalf("m5 collection = %+v", by404["m5"])
+	}
+	c30, err := db.GetCollection(store.CollectionIDForTMDB("30"))
+	if err != nil || c30 == nil || !c30.MetadataChecked {
+		t.Fatalf("404 collection should be marked checked: %+v err=%v", c30, err)
+	}
+	if n, err := db.CountCollectionsNeedingDetails(); err != nil || n != 0 {
+		t.Fatalf("collections needing details = %d, err = %v", n, err)
 	}
 
 	// 合集详情：系列一有简介、海报、背景图；系列二没有简介/背景图也标记为已同步。

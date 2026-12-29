@@ -70,6 +70,7 @@ var defaultCoverTitles = map[string]coverTitle{
 	"纪录片":  {"", "DOCUMENTARY", "#3A3F44"},
 	"儿童节目": {"", "KIDS", "#4A3E2E"},
 	"演唱会":  {"", "CONCERTS", "#2E4A46"},
+	"合集":   {"", "BOX SETS", "#2E3A4E"},
 }
 
 // coverTitles 返回默认配置叠加 settings.library_cover_titles 后的结果。
@@ -816,6 +817,8 @@ func coverSubtitle(kind string) string {
 		return "TV SHOWS"
 	case "mixed":
 		return "MEDIA"
+	case "boxsets":
+		return "BOX SETS"
 	default:
 		return "LIBRARY"
 	}

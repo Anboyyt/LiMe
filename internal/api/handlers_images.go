@@ -36,6 +36,11 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 			h.serveCollectionImage(w, r, c)
 			return
 		}
+		// 「合集」视图（CollectionFolder，id=collections）也像媒体库一样有生成封面。
+		if r.PathValue("itemId") == collectionsViewID {
+			h.serveCollectionsViewImage(w, r)
+			return
+		}
 		// 演员不是 media item，用独立的 person_images 表兜底。
 		if strings.EqualFold(r.PathValue("imageType"), "primary") {
 			if p, perr := h.db.PersonImageByID(r.PathValue("itemId")); perr == nil {

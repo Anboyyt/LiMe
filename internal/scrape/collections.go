@@ -150,10 +150,12 @@ func (s *Scraper) runCollectionBackfill(ctx context.Context) {
 
 // backfillMovieCollections 逐部电影查 belongs_to_collection 并写入映射。
 // 返回已处理数量和分页查询错误（单部电影失败只记日志并计入 failed，不中断整轮）。
+// 并发与其他批量任务一致用 workers*2（上限 8）：单请求约 350ms，只开 3 个
+// worker 跑不满 s.pace() 的 20 次/秒限速，1.5 万部要 30 多分钟。
 func (s *Scraper) backfillMovieCollections(ctx context.Context, failed *atomic.Int64) (int, error) {
-	workers := s.workers
-	if workers <= 0 {
-		workers = 3
+	workers := s.workers * 2
+	if workers < 2 {
+		workers = 2
 	}
 	if workers > 8 {
 		workers = 8
@@ -173,9 +175,23 @@ func (s *Scraper) backfillMovieCollections(ctx context.Context, failed *atomic.I
 				s.pace()
 				if err != nil {
 					if ctx.Err() == nil {
-						failed.Add(1)
-						s.log.Warn("collection backfill movie failed",
-							"item", c.ID, "tmdb", c.TmdbID, "err", err)
+						var nf *tmdb.NotFoundError
+						if errors.As(err, &nf) {
+							// TMDB 上这个 ID 已经不存在：标记已检查并清掉旧映射，
+							// 否则每次回填都会重查同一个死 ID、进度永远清不零。
+							if lerr := s.applyMovieCollection(c.ID, nil); lerr != nil {
+								failed.Add(1)
+								s.log.Warn("collection link failed", "item", c.ID, "err", lerr)
+							} else {
+								s.recordAPIError(c.ID, c.TmdbID, err)
+								s.log.Debug("collection backfill movie skipped (tmdb 404)",
+									"event", "collection.movie_404", "item", c.ID, "tmdb", c.TmdbID)
+							}
+						} else {
+							failed.Add(1)
+							s.log.Warn("collection backfill movie failed",
+								"item", c.ID, "tmdb", c.TmdbID, "err", err)
+						}
 					}
 				} else if err := s.applyMovieCollection(c.ID, ref); err != nil {
 					failed.Add(1)
@@ -252,8 +268,20 @@ func (s *Scraper) backfillCollectionDetails(ctx context.Context, base int, faile
 				break
 			}
 			if err := s.refreshCollectionDetails(ctx, col); err != nil {
-				failed.Add(1)
-				s.log.Warn("collection details failed", "collection", col.ID, "tmdb", col.TmdbID, "err", err)
+				var nf *tmdb.NotFoundError
+				if errors.As(err, &nf) {
+					// TMDB 已删除这个合集：标记已同步，避免每次重跑都再拉一次 404。
+					if merr := s.db.MarkCollectionDetailsChecked(col.ID); merr != nil {
+						failed.Add(1)
+						s.log.Warn("mark collection checked failed", "collection", col.ID, "err", merr)
+					} else {
+						s.log.Debug("collection details skipped (tmdb 404)",
+							"event", "collection.details_404", "collection", col.ID, "tmdb", col.TmdbID)
+					}
+				} else {
+					failed.Add(1)
+					s.log.Warn("collection details failed", "collection", col.ID, "tmdb", col.TmdbID, "err", err)
+				}
 			}
 			processed++
 			s.bumpCollectionProcessed(base + processed)

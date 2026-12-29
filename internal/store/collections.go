@@ -215,6 +215,14 @@ func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string
 	return err
 }
 
+// MarkCollectionDetailsChecked 把合集标记为详情已处理（如 TMDB 已删除该合集的 404），
+// 避免每次回填都重复请求同一个不存在的合集。
+func (d *DB) MarkCollectionDetailsChecked(id string) error {
+	_, err := d.Exec(`UPDATE collections SET metadata_checked = 1, updated_at = ? WHERE id = ?`,
+		time.Now().Unix(), id)
+	return err
+}
+
 // LinkItemCollection 建立成员映射；已存在时保留原 source（手动加进自动合集不降级）。
 func (d *DB) LinkItemCollection(itemID, collectionID, source string) error {
 	if source == "" {

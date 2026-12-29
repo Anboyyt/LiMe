@@ -31,7 +31,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "list libraries failed")
 			return
 		}
-		out := make([]libraryCoverStatus, 0, len(libs))
+		out := make([]libraryCoverStatus, 0, len(libs)+1)
 		custom := 0
 		for _, lib := range libs {
 			has := false
@@ -41,6 +41,12 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, libraryCoverStatus{
 				ID: lib.ID, Name: lib.Name, Custom: has, Tag: h.coverPreviewTag(lib.ID),
+			})
+		}
+		// 合集视图（/Views 的 CollectionFolder）与媒体库同款生成封面，一起放进预览。
+		if h.collectionsEnabled() {
+			out = append(out, libraryCoverStatus{
+				ID: collectionsViewID, Name: "合集", Tag: h.collectionsCoverPreviewTag(),
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -127,6 +133,34 @@ func (h *Handler) coverPreviewTag(libID string) string {
 		patterns = append(patterns, libID+"-[0-9a-f]*.jpg")
 	}
 	patterns = append(patterns, libID+"-default.jpg")
+	for _, pattern := range patterns {
+		matches, _ := filepath.Glob(filepath.Join(absData, "library-images", pattern))
+		if len(matches) == 0 {
+			continue
+		}
+		if st, err := os.Stat(matches[0]); err == nil {
+			return "auto-" + strconv.FormatInt(st.ModTime().UnixNano(), 36)
+		}
+	}
+	return ""
+}
+
+// collectionsCoverPreviewTag 给「合集」视图预览用的缓存标记：只查当前样式已有的文件，
+// 不触发封面生成；latest 样式直接引用合集背景图，由图片接口返回。
+func (h *Handler) collectionsCoverPreviewTag() string {
+	style := h.libraryCoverStyle()
+	if style == "latest" {
+		return ""
+	}
+	absData, err := filepath.Abs(h.cfg.DataDir)
+	if err != nil {
+		return ""
+	}
+	patterns := []string{collectionsViewID + "-" + style + "-*.jpg"}
+	if style == "collage" {
+		patterns = append(patterns, collectionsViewID+"-[0-9a-f]*.jpg")
+	}
+	patterns = append(patterns, collectionsViewID+"-default.jpg")
 	for _, pattern := range patterns {
 		matches, _ := filepath.Glob(filepath.Join(absData, "library-images", pattern))
 		if len(matches) == 0 {

@@ -328,24 +328,36 @@ func (h *Handler) collectionsViewDto(user *store.User) *dto.BaseItemDto {
 	if err != nil || total == 0 {
 		return nil
 	}
+	// 封面与媒体库一致：按当前样式生成海报墙/简约封面，受限账号使用各自可见范围的缓存。
+	_, primaryTag, _, backdropTag := h.collectionsViewArtwork(collectionsCoverScopeFor(libIDs, maxRating))
+	imageTags := map[string]string{}
+	if primaryTag != "" {
+		imageTags["Primary"] = primaryTag
+	}
+	backdrops := []string{}
+	if backdropTag != "" {
+		backdrops = append(backdrops, backdropTag)
+	}
 	return &dto.BaseItemDto{
-		Name:              "合集",
-		ServerId:          h.serverID,
-		Id:                collectionsViewID,
-		SortName:          "合集",
-		DateCreated:       collectionsViewCreatedAt,
-		DateModified:      collectionsViewCreatedAt,
-		DateLastSaved:     collectionsViewCreatedAt,
-		ImageTags:         map[string]string{},
-		BackdropImageTags: []string{},
-		ImageBlurHashes:   map[string]any{},
-		Genres:            []string{},
-		People:            []dto.PersonDto{},
-		LocationType:      "Remote",
-		Type:              "CollectionFolder",
-		IsFolder:          true,
-		CollectionType:    boxSetsCollectionType,
-		UserData:          &dto.UserItemDataDto{Key: collectionsViewID, ItemId: collectionsViewID},
+		Name:               "合集",
+		ServerId:           h.serverID,
+		Id:                 collectionsViewID,
+		SortName:           "合集",
+		DateCreated:        collectionsViewCreatedAt,
+		DateModified:       collectionsViewCreatedAt,
+		DateLastSaved:      collectionsViewCreatedAt,
+		ImageTags:          imageTags,
+		PrimaryImageTag:    primaryTag,
+		PrimaryImageItemId: collectionsViewID,
+		BackdropImageTags:  backdrops,
+		ImageBlurHashes:    map[string]any{},
+		Genres:             []string{},
+		People:             []dto.PersonDto{},
+		LocationType:       "Remote",
+		Type:               "CollectionFolder",
+		IsFolder:           true,
+		CollectionType:     boxSetsCollectionType,
+		UserData:           &dto.UserItemDataDto{Key: collectionsViewID, ItemId: collectionsViewID},
 	}
 }
 
