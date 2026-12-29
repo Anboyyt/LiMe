@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -2125,12 +2124,9 @@ func (s *Scanner) dirIsSingleTitle(absDir string) bool {
 	return single
 }
 
-// reTmdbTag 用于比较前去掉目录名里的 {tmdb-xxx}。
-var reTmdbTag = regexp.MustCompile(`\{tmdb(?:id)?-\d+\}`)
-
 // plainName 只保留字母（含中日文），用于比较目录名和文件名。
 func plainName(s string) string {
-	s = strings.ToLower(reTmdbTag.ReplaceAllString(s, ""))
+	s = strings.ToLower(strm.StripTmdbTag(s))
 	var b strings.Builder
 	for _, r := range s {
 		if unicode.IsLetter(r) {

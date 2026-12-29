@@ -6,10 +6,15 @@ import (
 	"strings"
 )
 
+// tmdbTagPattern 匹配目录名里的 TMDB 标记，兼容不同刮削工具和资源站的写法：
+// {tmdb-123}、{tmdbid-123}、[tmdb=123]、【TMDBID-123】 等。
+// 只认括号包裹的纯数字 ID，没有标记的目录不做猜测。
+const tmdbTagPattern = `(?i)[{\[【]tmdb(?:id)?[=-](\d+)[}\]】]`
+
 var (
-	// 兼容 {tmdb-123} 和 {tmdbid-123} 两种目录标记（不同刮削工具写法不同）。
-	reTmdbInPath   = regexp.MustCompile(`\{tmdb(?:id)?-(\d+)\}`)
-	reFolderParent = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*(?:\{tmdb(?:id)?-\d+\})?\s*$`)
+	reTmdbInPath = regexp.MustCompile(tmdbTagPattern)
+	// 标题目录的 TMDB 标记会先被 StripTmdbTag 剥掉，这里只匹配「标题 (年份)」。
+	reFolderParent = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*$`)
 	reSeasonFolder = regexp.MustCompile(`(?i)^season\s*(\d+)`)
 	// 资源站常见的整季目录名：Show.S02.2021.Complete.1080p...
 	// 只认被分隔符包住的独立 Sxx，不能匹配 S02E01 里的 S02。
@@ -45,16 +50,12 @@ func ParsePath(relPath string) (Metadata, bool) {
 			if loc := reTmdbInPath.FindStringSubmatch(part); loc != nil {
 				m.TmdbID = loc[1]
 			}
-			if loc := reFolderParent.FindStringSubmatch(part); loc != nil {
+			// 先剥掉 TMDB 标记再匹配「标题 (年份)」，标记在标题前后或中间都不影响。
+			if loc := reFolderParent.FindStringSubmatch(StripTmdbTag(part)); loc != nil {
 				// 目录名里的 _83b8d1ba 是网盘侧的唯一后缀，不是标题的一部分。
 				if title := reUniqSuffix.ReplaceAllString(strings.TrimSpace(loc[1]), ""); title != "" {
 					m.Title = title
 					m.Year = atoiSafe(loc[2])
-					if m.TmdbID == "" {
-						if g := reTmdbInPath.FindStringSubmatch(part); g != nil {
-							m.TmdbID = g[1]
-						}
-					}
 					found = true
 					titlePart = true
 				}
@@ -95,7 +96,12 @@ func ParsePath(relPath string) (Metadata, bool) {
 	return m, found || m.SeasonExplicit || m.Season > 0 || m.Year > 0
 }
 
-// TmdbID 从任意字符串中提取 {tmdb-xxx} / {tmdbid-xxx}。
+// StripTmdbTag 去掉字符串里的 TMDB 标记，用于标题解析和目录名比较。
+func StripTmdbTag(s string) string {
+	return reTmdbInPath.ReplaceAllString(s, "")
+}
+
+// TmdbID 从任意字符串中提取 TMDB 标记里的数字 ID。
 func TmdbID(s string) string {
 	if loc := reTmdbInPath.FindStringSubmatch(s); loc != nil {
 		return loc[1]

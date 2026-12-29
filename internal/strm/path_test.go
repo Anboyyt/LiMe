@@ -160,3 +160,55 @@ func TestParsePathSpecials(t *testing.T) {
 		t.Fatalf("Season 1: ok=%v season=%d explicit=%v", ok, m.Season, m.SeasonExplicit)
 	}
 }
+
+// TMDB 标记兼容多种外框/大小写/连接符；只有带标记的目录才识别。
+func TestParsePathTmdbTagFormats(t *testing.T) {
+	cases := []struct {
+		name      string
+		rel       string
+		wantTmdb  string
+		wantTitle string
+		wantYear  int
+	}{
+		{"花括号", "某剧 (2020) {tmdb-123}/x.strm", "123", "某剧", 2020},
+		{"花括号 tmdbid", "某剧 (2020) {tmdbid=456}/x.strm", "456", "某剧", 2020},
+		{"方括号", "某剧 (2020) [tmdb-789]/x.strm", "789", "某剧", 2020},
+		{"方括号大写", "某剧 (2020) [TMDBID=42]/x.strm", "42", "某剧", 2020},
+		{"中文方括号", "某剧 (2020) 【TMDB=7】/x.strm", "7", "某剧", 2020},
+		{"标记在标题前", "[tmdb-123] 某剧 (2020)/x.strm", "123", "某剧", 2020},
+		{"标记在标题中间", "某剧 [tmdb-123] (2020)/x.strm", "123", "某剧", 2020},
+		{"仅标记目录", "[tmdb-123]/Season 1/x.strm", "123", "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, ok := ParsePath(tc.rel)
+			if !ok {
+				t.Fatalf("ok = false, want true (%+v)", m)
+			}
+			checkStr(t, "TmdbID", m.TmdbID, tc.wantTmdb)
+			checkStr(t, "Title", m.Title, tc.wantTitle)
+			checkInt(t, "Year", m.Year, tc.wantYear)
+		})
+	}
+
+	// 没有标记就不识别：文件名里的标记不采用，目录没标记则 TmdbID 为空。
+	m, ok := ParsePath("某剧 (2020)/某剧 [tmdb-999].strm")
+	if !ok {
+		t.Fatalf("ok = false, want true")
+	}
+	checkStr(t, "TmdbID", m.TmdbID, "")
+	checkStr(t, "Title", m.Title, "某剧")
+	checkInt(t, "Year", m.Year, 2020)
+
+	// 不完整的写法不识别。
+	for _, rel := range []string{
+		"某剧 (2020) tmdb-123/x.strm",
+		"某剧 (2020) {tmdbid-abc}/x.strm",
+		"某剧 (2020) {tmdb123}/x.strm",
+	} {
+		m, _ := ParsePath(rel)
+		if m.TmdbID != "" {
+			t.Errorf("%s: TmdbID = %q, want empty", rel, m.TmdbID)
+		}
+	}
+}
