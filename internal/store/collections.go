@@ -503,6 +503,43 @@ ORDER BY c.sort_name, c.name`, ids...)
 	return out, rows.Err()
 }
 
+// CollectionItemLinks 返回合集成员关系：item_id -> 合集 ID 列表。
+// 只查传入的合集（通常是当前用户可见合集），供电影库列表把成员影片折叠成
+// 合集条目。按入参顺序分批查询，同一影片属于多个合集时列表大致按入参顺序排列。
+func (d *DB) CollectionItemLinks(collectionIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string)
+	if len(collectionIDs) == 0 {
+		return out, nil
+	}
+	const chunk = 400
+	for start := 0; start < len(collectionIDs); start += chunk {
+		end := start + chunk
+		if end > len(collectionIDs) {
+			end = len(collectionIDs)
+		}
+		part := collectionIDs[start:end]
+		rows, err := d.Query(`SELECT item_id, collection_id FROM item_collections
+WHERE collection_id IN (`+placeholders(len(part))+`) ORDER BY collection_id, item_id`, toAnyArgs(part)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var itemID, colID string
+			if err := rows.Scan(&itemID, &colID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[itemID] = append(out[itemID], colID)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // CollectionFilter 是合集列表查询条件。
 type CollectionFilter struct {
 	// LibraryIDs 限定「可见成员」所在媒体库；空表示不限库（管理员/未配权限）。

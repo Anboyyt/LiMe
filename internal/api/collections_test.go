@@ -654,8 +654,8 @@ func TestCollectionLibraryScopedQuery(t *testing.T) {
 	if got := idsOf("/Items?ParentId=no-such-library&IncludeItemTypes=BoxSet", atok); len(got) != 0 {
 		t.Fatalf("unknown library collections = %v", got)
 	}
-	// 普通库内影片查询不受影响。
-	moviesA := colDecode(t, colDo(t, env, http.MethodGet, "/Items?ParentId="+libA.ID+"&Recursive=true&IncludeItemTypes=Movie", atok, ""))
+	// 普通库内影片查询（显式关闭分组）不受影响。
+	moviesA := colDecode(t, colDo(t, env, http.MethodGet, "/Items?ParentId="+libA.ID+"&Recursive=true&IncludeItemTypes=Movie&collapseBoxSetItems=false", atok, ""))
 	if len(colItems(t, moviesA)) != 2 {
 		t.Fatalf("library A movies = %v", moviesA)
 	}

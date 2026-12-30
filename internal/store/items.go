@@ -1563,6 +1563,26 @@ func (d *DB) queryItemIDs(query string, args ...any) ([]string, error) {
 	return ids, rows.Err()
 }
 
+// QueryItemIDs 按查询条件与排序返回全部匹配条目的 ID（不分页）。
+// 供 /Items 的「分组显示合集」（GroupItemsIntoCollections / collapseBoxSetItems）
+// 先拿到完整顺序，再把合集成员折叠为合集条目后重新分页；复用同一套 WHERE
+// 与 ORDER BY，不重复实现筛选规则。
+func (d *DB) QueryItemIDs(q ItemQuery) ([]string, error) {
+	where, args, rank := d.buildItemWhere(q)
+	order, orderArgs := buildOrderBy(q)
+	if rank != nil {
+		order = rank.expr + ", " + order
+		orderArgs = append(append([]any{}, rank.args...), orderArgs...)
+	}
+	sqlText := `SELECT id FROM items`
+	if len(where) > 0 {
+		sqlText += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	// 追加 id 作为相同排序键下的稳定次序，折叠后翻页才不会重复或漏条目。
+	sqlText += ` ORDER BY ` + order + `, id`
+	return d.queryItemIDs(sqlText, append(args, orderArgs...)...)
+}
+
 func (d *DB) itemsByIDsOrdered(ids []string) ([]*Item, error) {
 	if len(ids) == 0 {
 		return []*Item{}, nil

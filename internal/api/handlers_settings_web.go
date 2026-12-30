@@ -364,9 +364,11 @@ type webSettingsPayload struct {
 	// 剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
 	SeriesView *string `json:"SeriesView"`
 
-	// 合集开关：总开关（collections_enabled）与 TMDB 自动合集开关（collections_auto_enabled）。
-	CollectionsEnabled     *bool `json:"CollectionsEnabled"`
-	CollectionsAutoEnabled *bool `json:"CollectionsAutoEnabled"`
+	// 合集开关：总开关（collections_enabled）、TMDB 自动合集开关（collections_auto_enabled）
+	// 与电影库内分组显示合集（collections_group_in_library）。
+	CollectionsEnabled        *bool `json:"CollectionsEnabled"`
+	CollectionsAutoEnabled    *bool `json:"CollectionsAutoEnabled"`
+	CollectionsGroupInLibrary *bool `json:"CollectionsGroupInLibrary"`
 }
 
 // settingsError 携带 HTTP 状态码的设置校验/保存错误，由 writeSettingsError 统一输出。

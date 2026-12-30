@@ -28,6 +28,10 @@ const (
 	boxSetsCollectionType  = "boxsets"
 	settingCollectionsOn   = "collections_enabled"
 	settingCollectionsAuto = "collections_auto_enabled"
+	// settingCollectionsGroup 控制浏览电影媒体库时是否把合集成员折叠成合集条目
+	// （Jellyfin 的 Group movies into collections / Emby 的 Group items into
+	// collections），默认开启；客户端显式传参时以客户端为准。
+	settingCollectionsGroup = "collections_group_in_library"
 )
 
 // collectionsViewCreatedAt 让「合集」视图的 DateCreated 在进程内保持稳定：

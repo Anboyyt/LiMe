@@ -190,13 +190,14 @@ func (h *Handler) webCollectionsList(w http.ResponseWriter, r *http.Request, adm
 		auto, manual, hidden = a, m, hd
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"Items":                  h.webCollectionViews(cols),
-		"TotalRecordCount":       total,
-		"CollectionsEnabled":     h.collectionsEnabled(),
-		"CollectionsAutoEnabled": h.collectionsAutoEnabled(),
-		"AutoCount":              auto,
-		"ManualCount":            manual,
-		"HiddenCount":            hidden,
+		"Items":                     h.webCollectionViews(cols),
+		"TotalRecordCount":          total,
+		"CollectionsEnabled":        h.collectionsEnabled(),
+		"CollectionsAutoEnabled":    h.collectionsAutoEnabled(),
+		"CollectionsGroupInLibrary": h.collectionsGroupInLibrary(),
+		"AutoCount":                 auto,
+		"ManualCount":               manual,
+		"HiddenCount":               hidden,
 	})
 }
 
@@ -320,6 +321,7 @@ func (h *Handler) webCollectionUpdate(w http.ResponseWriter, r *http.Request, ad
 func (h *Handler) fillCollectionSettingsView(out map[string]any) {
 	out["CollectionsEnabled"] = h.collectionsEnabled()
 	out["CollectionsAutoEnabled"] = h.collectionsAutoEnabled()
+	out["CollectionsGroupInLibrary"] = h.collectionsGroupInLibrary()
 	auto, manual, hidden := 0, 0, 0
 	if a, m, hd, err := h.db.CollectionStats(); err == nil {
 		auto, manual, hidden = a, m, hd
@@ -338,6 +340,11 @@ func (h *Handler) applyCollectionSettings(p *webSettingsPayload) error {
 	}
 	if p.CollectionsAutoEnabled != nil {
 		if err := h.saveSetting(settingCollectionsAuto, strconv.FormatBool(*p.CollectionsAutoEnabled)); err != nil {
+			return err
+		}
+	}
+	if p.CollectionsGroupInLibrary != nil {
+		if err := h.saveSetting(settingCollectionsGroup, strconv.FormatBool(*p.CollectionsGroupInLibrary)); err != nil {
 			return err
 		}
 	}

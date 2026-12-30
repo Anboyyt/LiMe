@@ -1116,6 +1116,10 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	if h.tryQueryCollections(w, r, user, q, allowed, all) {
 		return
 	}
+	// 电影库列表按 Emby/Jellyfin 的「分组显示合集」把合集成员折叠成合集条目。
+	if h.groupLibraryCollections(r, q) && h.writeGroupedLibraryCollections(w, r, user, q, allowed, all) {
+		return
+	}
 
 	// SenPlayer 搜演员时把人物和媒体混在同一个 IncludeItemTypes 里
 	// （Movie,Series,Video,Person）。演员不在 items 表，单独查一批和媒体

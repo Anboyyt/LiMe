@@ -3009,6 +3009,7 @@
     }
     const enabled = data.CollectionsEnabled !== false;
     const autoEnabled = data.CollectionsAutoEnabled !== false;
+    const groupEnabled = data.CollectionsGroupInLibrary !== false;
     const backfill = ((taskAct && taskAct.Tasks) || []).find((t) => t.Key === 'collection');
     const filtered = !!(kw || state.colSource || state.colLibrary);
     const movieLibs = (libs || []).filter((l) => l && l.Kind !== 'tvshows');
@@ -3071,9 +3072,10 @@
         <div class="row">
           <label class="check-field"><input type="checkbox" id="colEnabled" ${enabled ? 'checked' : ''}><span>启用合集功能（总开关）</span></label>
           <label class="check-field"><input type="checkbox" id="colAuto" ${autoEnabled ? 'checked' : ''}><span>自动生成 TMDB 合集</span></label>
+          <label class="check-field"><input type="checkbox" id="colGroup" ${groupEnabled ? 'checked' : ''}><span>电影库内分组显示合集</span></label>
           <button class="primary" data-action="collection-save-settings">保存开关</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">总开关关闭后，所有客户端（Jellyfin / Emby 客户端和 LiMe WebUI）都不再显示合集入口，已有合集数据保留，重新开启即恢复。关闭自动合集只隐藏 TMDB 合集，手动合集不受影响。</p>
+        <p class="muted" style="margin:8px 0 0">总开关关闭后，所有客户端（Jellyfin / Emby 客户端和 LiMe WebUI）都不再显示合集入口，已有合集数据保留，重新开启即恢复。关闭自动合集只隐藏 TMDB 合集，手动合集不受影响。「电影库内分组显示合集」开启时，浏览电影媒体库会把合集内影片折叠成合集封面（与 Jellyfin「Group movies into collections」/ Emby「Group items into collections」一致，未显式传参的客户端默认按此生效）；关闭后电影库始终列出全部单部影片。客户端显式传 <code>collapseBoxSetItems=false</code> / <code>GroupItemsIntoCollections=false</code> 时以客户端为准。</p>
         <div class="kv" style="margin-top:12px">
           <div><b>自动合集</b><span>${data.AutoCount || 0} 个</span></div>
           <div><b>手动合集</b><span>${data.ManualCount || 0} 个</span></div>
@@ -3453,15 +3455,17 @@
         <div class="kv">
           <div><b>合集功能</b><span>${settings.CollectionsEnabled === false ? '已关闭' : '已启用'}</span></div>
           <div><b>TMDB 自动合集</b><span>${settings.CollectionsAutoEnabled === false ? '已关闭' : '已启用'}</span></div>
+          <div><b>电影库内分组显示合集</b><span>${settings.CollectionsGroupInLibrary === false ? '已关闭' : '已启用'}</span></div>
           <div><b>合集数量</b><span>自动 ${settings.CollectionAutoCount || 0} 个 · 手动 ${settings.CollectionManualCount || 0} 个 · 隐藏 ${settings.CollectionHiddenCount || 0} 个</span></div>
         </div>
         <div class="row" style="margin-top:12px">
           <label class="check-field"><input type="checkbox" id="collectionsEnabled" ${settings.CollectionsEnabled === false ? '' : 'checked'}><span>启用合集功能（总开关）</span></label>
           <label class="check-field"><input type="checkbox" id="collectionsAutoEnabled" ${settings.CollectionsAutoEnabled === false ? '' : 'checked'}><span>自动生成 TMDB 合集</span></label>
+          <label class="check-field"><input type="checkbox" id="collectionsGroupInLibrary" ${settings.CollectionsGroupInLibrary === false ? '' : 'checked'}><span>电影库内分组显示合集</span></label>
           <button class="primary" data-action="save-settings" data-save-group="collection">保存合集设置</button>
           <a href="#/collections">合集管理 →</a>
         </div>
-        <p class="muted" style="margin:8px 0 0">总开关关闭后，客户端不再显示合集入口，已有数据保留；重新开启即恢复。自动合集依赖 TMDB：存量电影不用重新刮削，在「合集管理」运行一次合集回填即可补齐，之后新刮削的电影会自动归入合集。手动合集也在「合集管理」里创建和编辑。</p>
+        <p class="muted" style="margin:8px 0 0">总开关关闭后，客户端不再显示合集入口，已有数据保留；重新开启即恢复。「电影库内分组显示合集」开启后，Jellyfin / Emby 客户端浏览电影媒体库时会把合集内影片折叠成合集封面（相当于 Jellyfin 的「Group movies into collections」/ Emby 的「Group items into collections」，客户端显式传 false 时以客户端为准）；关闭后电影库始终显示全部单部影片。自动合集依赖 TMDB：存量电影不用重新刮削，在「合集管理」运行一次合集回填即可补齐，之后新刮削的电影会自动归入合集。手动合集也在「合集管理」里创建和编辑。</p>
       </div>
       <div class="panel" data-sys="basic"><h3>定时任务</h3>
         <div class="kv">
@@ -4192,9 +4196,11 @@
       case 'collection-save-settings': {
         const enEl = $('#colEnabled');
         const autoEl = $('#colAuto');
+        const groupEl = $('#colGroup');
         const body = {};
         if (enEl) body.CollectionsEnabled = enEl.checked;
         if (autoEl) body.CollectionsAutoEnabled = autoEl.checked;
+        if (groupEl) body.CollectionsGroupInLibrary = groupEl.checked;
         await api('/web/api/settings', { method: 'PUT', body: JSON.stringify(body) });
         toast('合集开关已保存');
         await renderCollections();
@@ -4365,6 +4371,8 @@
           body.CollectionsEnabled = colEnabledEl.checked;
           const colAutoEl = $('#collectionsAutoEnabled');
           if (colAutoEl) body.CollectionsAutoEnabled = colAutoEl.checked;
+          const colGroupEl = $('#collectionsGroupInLibrary');
+          if (colGroupEl) body.CollectionsGroupInLibrary = colGroupEl.checked;
         }
         const resolveModeEl = $('#resolveMode');
         if (want('playback') && resolveModeEl) {

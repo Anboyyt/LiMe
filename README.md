@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.4** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.5** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -95,7 +95,7 @@
 | 多用户 | 独立进度、收藏、已看状态；按库授权、并发上限、播放/下载开关、设备管理与一键下线 |
 | 访问控制 | 按国家/省份白名单或黑名单放行，支持 IP/CIDR 清单、内网与管理员放行 |
 | 相似推荐 | 按类型 / 演员 / 评分 / 年份打分，电影只推电影、剧集只推剧集 |
-| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤；合集海报/背景图按中文优先选择（TMDB 只标 zh，不区分简繁），默认每天 05:00 自动增量回填（设置页可改时间/关闭）；支持按媒体库查询合集与 Web UI 合集页按库筛选、媒体库页「本库合集」入口 |
+| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤；合集海报/背景图按中文优先选择（TMDB 只标 zh，不区分简繁），默认每天 05:00 自动增量回填（设置页可改时间/关闭）；支持按媒体库查询合集与 Web UI 合集页按库筛选、媒体库页「本库合集」入口；电影库列表按 Emby/Jellyfin「分组显示合集」把合集成员折叠成合集条目（服务端开关 `collections_group_in_library` 默认开启，设置页或合集管理可关闭，客户端显式传 `collapseBoxSetItems=false`/`GroupItemsIntoCollections=false` 时以客户端为准） |
 | 本地播放器 | 唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u |
 | 自带 Web UI | `/` 原生媒体界面，`/web/` 运维面板，均无前端框架 |
 | 单二进制 | Go 静态编译 + SQLite，镜像约 150MB（含 ffmpeg） |
@@ -994,10 +994,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.4**。
+当前版本 **v1.24.5**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.5 | 修复电影媒体库里看不到合集：`/Items` 电影库列表支持 Emby/Jellyfin 的「电影库内分组显示合集」——Query 参数 `GroupItemsIntoCollections`（Emby，优先于旧参数）或 `CollapseBoxSetItems`（Emby 旧参数）/ `collapseBoxSetItems`（Jellyfin，参数名不区分大小写），未传参时跟随服务端开关 `collections_group_in_library`（默认开启，与 Jellyfin 12 的 `EnableGroupingMoviesIntoCollections` 默认值一致；运维面板设置页「合集」面板与合集管理「合集开关」可关闭）；开启时属于可见合集的影片在按原排序首次出现的位置折叠成 `BoxSet` 条目（同一合集只出现一次、其成员影片不再单独出现；单成员/隐藏/来源关闭/无权合集不参与；跨合集按合集排序名输出），独立影片照常显示，`TotalRecordCount` 与翻页按折叠后的列表计算，年份/演员等过滤条件命中任一成员即输出合集条目；显式 `collapseBoxSetItems=false` / `GroupItemsIntoCollections=false` / `ExcludeItemTypes=BoxSet` 时保持原始影片列表，搜索、按 ID 批取、`IncludeItemTypes=BoxSet` 合集列表与剧集库不受影响；运维面板合集开关新增「电影库内分组显示合集」，静态资源 `app.js?v=155`；新增 `TestCollectionGroupedLibraryListing` |
 | v1.24.4 | 修复新条目没封面/没 TMDB 资料、每日缺图回填静默跳过：① 刮削 TMDB 详情成功但海报和简介都为空（新条目资料还没补全）时不再盖章 `scraped_at`，写库推进 `metadata_pending_since`、留到次日每日刮削自动重试（电影/剧集/季同规则，宽限期 14 天，过期按现状收下；迁移 `0079_item_metadata_pending.sql`，手动重识别会清空待定状态）；② 每日刮削结束后的缺图回填改为排队等全局锁再启动（`StartArtworkBackfillQueued`），不再因每日封面任务先排队抢锁而 `TryLock` 失败静默跳过，抢不到或停止都会打日志，缺图回填开始/结束也记录处理数量；③ 手动/面板触发整库刮削后的缺图回填同样改为排队启动并记录结果；新增 `TestStartArtworkBackfillQueuedWaitsForGate`、`TestScrapeDefersIncompleteTmdbEntry` |
 | v1.24.3 | 合集优化：合集详情改用 `/collection/{id}/images` 按中文优先选海报/背景图（中文 → 无字 → 英文 → 详情默认，TMDB 图片只标 zh 不区分简繁），且先落名称/简介再下载图片、图片失败不拖住整条同步；迁移 0078 新增 `collections.details_version`（当前版本 1，存量合集自动重刷一次中文图，手动改过的名称/自定义封面锁仍保护）；新增每日自动增量回填任务 `collections`（`collection_daily_at`，默认每天 05:00，设置页可改时间或填 off 关闭，任务行显示定时与下次运行时间并可一键启停，合集总开关/自动合集开关关闭或未配 TMDB Key 时跳过）；修复按媒体库查询合集（`ParentId=<库ID>&IncludeItemTypes=BoxSet` 只返回该库内可见成员 ≥2 的合集并校验库权限，不再退化成全局合集），运维面板合集管理新增按媒体库筛选，自带 Web UI 合集页新增媒体库筛选与媒体库页「本库合集」入口；静态资源版本 `style.css?v=154`、`app.js?v=154`、`app.css?v=44`、`app.js?v=37` |
 | v1.24.2 | 列表接口补外挂字幕与默认字幕索引：媒体库、最近添加、继续观看、搜索、合集及 `/Shows/{id}/Episodes` 的 `MediaSources` 现在与详情一致，返回外挂字幕轨（`IsExternal`、`DeliveryUrl`、`Index=10000+i`）和 `DefaultSubtitleStreamIndex`，修复 SenPlayer 等直接用列表条目渲染的「媒体信息」不显示外挂字幕；外挂字幕目录扫描改为按目录去重并加 60 秒 TTL 缓存（同目录多片源只读一次），列表一页片源去重后超过 32 个目录时整页跳过（电影库网格等，详情页仍完整返回），单个片源最多返回 16 条；新增 `TestShowEpisodesCarriesExternalSubtitles` / `TestListAllowsExternalSubtitlesDirBudget` / `TestFindSubtitlesCachesDirScan` |
