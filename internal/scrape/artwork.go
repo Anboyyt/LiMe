@@ -26,23 +26,52 @@ func (s *Scraper) ArtworkStatus() BackfillStatus {
 }
 
 // StartArtworkBackfill 启动缺图回填；和其它图片回填任务互斥。
+// 已有回填在跑、或全局锁正被其它独占任务占用时立即返回 false。
 func (s *Scraper) StartArtworkBackfill() bool {
+	return s.startArtworkBackfill(false)
+}
+
+// StartArtworkBackfillQueued 在后台排队等全局锁，拿到锁后再跑缺图回填。
+// 每日刮削结束时用：此时每日封面任务可能已经排上队，立即 TryLock 会失败；
+// 排队启动保证封面跑完后缺图回填一定会执行，不会被静默跳过。
+func (s *Scraper) StartArtworkBackfillQueued() bool {
+	return s.startArtworkBackfill(true)
+}
+
+func (s *Scraper) startArtworkBackfill(queued bool) bool {
 	s.backdropMu.Lock()
 	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running || s.collection.Running {
 		s.backdropMu.Unlock()
 		return false
 	}
-	if !nightly.TryLock("artwork") {
+	if !queued && !nightly.TryLock("artwork") {
 		s.backdropMu.Unlock()
 		return false
 	}
-	ctx, cancel := s.newBackfillContext()
+	// 先建可取消的 ctx，排队等锁期间也能被 StopArtworkBackfill 停掉；
+	// 单次运行时长上限拿到锁之后才开始算，排队时间不计入。
+	ctx, cancel := context.WithCancel(context.Background())
 	s.art = BackfillStatus{Running: true}
 	s.artCancel = cancel
 	s.backdropMu.Unlock()
 	go func() {
 		defer cancel()
-		s.runArtworkBackfill(ctx)
+		if queued {
+			if !nightly.Lock(ctx, "artwork") {
+				if s.log != nil {
+					s.log.Info("artwork backfill stopped while waiting")
+				}
+				s.finishArtwork(nil)
+				return
+			}
+		}
+		runCtx := ctx
+		if timeout := s.Timeout(); timeout > 0 {
+			var timeoutCancel context.CancelFunc
+			runCtx, timeoutCancel = context.WithTimeout(ctx, timeout)
+			defer timeoutCancel()
+		}
+		s.runArtworkBackfill(runCtx)
 	}()
 	return true
 }
@@ -75,6 +104,9 @@ func (s *Scraper) runArtworkBackfill(ctx context.Context) {
 	s.backdropMu.Lock()
 	s.art.Total = total
 	s.backdropMu.Unlock()
+	if s.log != nil {
+		s.log.Info("artwork backfill started", "event", "artwork.backfill.start", "total", total)
+	}
 	if total == 0 {
 		s.finishArtwork(nil)
 		return
@@ -168,8 +200,19 @@ func (s *Scraper) finishArtwork(err error) {
 		s.art.LastError = ""
 	}
 	s.artCancel = nil
+	processed, total := s.art.Processed, s.art.Total
 	s.backdropMu.Unlock()
 	nightly.Unlock("artwork")
+	if s.log == nil {
+		return
+	}
+	if err != nil {
+		s.log.Warn("artwork backfill finished with error", "event", "artwork.backfill.done",
+			"processed", processed, "total", total, "err", err)
+		return
+	}
+	s.log.Info("artwork backfill done", "event", "artwork.backfill.done",
+		"processed", processed, "total", total)
 }
 
 // refreshMissingArtwork 只补当前缺失的海报/背景图。

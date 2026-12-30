@@ -803,8 +803,10 @@ func (h *Handler) taskActionScrape(w http.ResponseWriter, _, action string) bool
 				h.log.Error("scrape failed", "err", err)
 				return
 			}
-			if h.scraper.StartArtworkBackfill() {
-				h.log.Info("artwork backfill started after scrape")
+			if h.scraper.StartArtworkBackfillQueued() {
+				h.log.Info("artwork backfill queued after scrape")
+			} else {
+				h.log.Warn("artwork backfill not started after scrape", "reason", "another image backfill is running")
 			}
 		}()
 	case "stop":

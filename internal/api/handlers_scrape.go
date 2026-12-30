@@ -77,8 +77,12 @@ func (h *Handler) webScrape(w http.ResponseWriter, r *http.Request) {
 				h.log.Error("scrape failed", "mode", mode, "err", err)
 				return
 			}
-			if mode != "avatars" && h.scraper.StartArtworkBackfill() {
-				h.log.Info("artwork backfill started after scrape")
+			if mode != "avatars" {
+				if h.scraper.StartArtworkBackfillQueued() {
+					h.log.Info("artwork backfill queued after scrape")
+				} else {
+					h.log.Warn("artwork backfill not started after scrape", "reason", "another image backfill is running")
+				}
 			}
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]any{"Started": true})

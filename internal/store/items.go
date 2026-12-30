@@ -224,13 +224,30 @@ type MetadataUpdate struct {
 	OfficialRating  string
 	// SeriesStatus 是 TMDB 的剧集状态原文，只对 Series 有意义。
 	SeriesStatus string
+	// Incomplete 表示 TMDB 详情本身还没补全（简介和海报都为空，通常是刚建
+	// 的条目没人填资料）：本次不推进 scraped_at，留给次日每日刮削自动重试；
+	// 超过 MetadataIncompleteWindow 宽限期仍未补全才按现状收下。
+	Incomplete bool
 }
+
+// MetadataIncompleteWindow 是资料不全条目暂缓盖章 scraped_at 的宽限期。
+// 新剧资料一般几天内会补全；TMDB 本身永远空白的条目最多多试这些天，
+// 不会无限期每天重刮。
+const MetadataIncompleteWindow = 14 * 24 * time.Hour
 
 // UpdateItemMetadata 写回电影/剧集/季的刮削结果，并打上 scraped_at。
 // 注意不要动 updated_at：扫描器靠它判断条目是否还存在。
 func (d *DB) UpdateItemMetadata(id string, m MetadataUpdate) error {
 	score := RatingScore(m.OfficialRating)
 	now := time.Now().Unix()
+	// 资料不全时连 genres/rating/runtime 的检查时间也不推进，
+	// 等真正补全后按完整结果记一轮。
+	checked := m.MetadataChecked && !m.Incomplete
+	incomplete := 0
+	if m.Incomplete {
+		incomplete = 1
+	}
+	windowStart := now - int64(MetadataIncompleteWindow/time.Second)
 	_, err := d.Exec(`
 UPDATE items SET
   overview         = CASE WHEN ? <> '' THEN ? ELSE overview END,
@@ -251,7 +268,13 @@ UPDATE items SET
   official_rating  = CASE WHEN ? <> '' THEN ? ELSE official_rating END,
   series_status    = CASE WHEN ? <> '' THEN ? ELSE series_status END,
   rating_score     = CASE WHEN ? > 0 THEN ? ELSE rating_score END,
-  scraped_at       = ?
+  metadata_pending_since = CASE
+    WHEN ? = 1 THEN CASE WHEN metadata_pending_since = 0 THEN ? ELSE metadata_pending_since END
+    ELSE 0 END,
+  scraped_at       = CASE
+    WHEN ? = 0 THEN ?
+    WHEN metadata_pending_since > 0 AND metadata_pending_since <= ? THEN ?
+    ELSE scraped_at END
 WHERE id = ?`,
 		m.Overview, m.Overview,
 		m.OriginalTitle, m.OriginalTitle,
@@ -263,15 +286,17 @@ WHERE id = ?`,
 		m.BackdropPath, m.BackdropPath,
 		m.LogoPath, m.LogoPath,
 		m.LogoChecked,
-		m.MetadataChecked, now,
-		m.MetadataChecked, now,
-		m.MetadataChecked, now,
+		checked, now,
+		checked, now,
+		checked, now,
 		m.Genres, m.Genres,
 		m.People, m.People,
 		m.OfficialRating, m.OfficialRating,
 		m.SeriesStatus, m.SeriesStatus,
 		score, score,
-		now, id,
+		incomplete, now,
+		incomplete, now, windowStart, now,
+		id,
 	)
 	return err
 }
@@ -740,7 +765,7 @@ WHERE id = ?
 
 // ResetItemScrape 把单个条目标记为未刮削，让下一次刮削重新拉元数据。
 func (d *DB) ResetItemScrape(id string) error {
-	_, err := d.Exec(`UPDATE items SET scraped_at = 0 WHERE id = ?`, id)
+	_, err := d.Exec(`UPDATE items SET scraped_at = 0, metadata_pending_since = 0 WHERE id = ?`, id)
 	if err == nil {
 		_ = d.ClearItemCollectionCheck(id)
 	}
@@ -750,7 +775,7 @@ func (d *DB) ResetItemScrape(id string) error {
 // ResetSeriesScrape 把剧集及其所有季、单集标记为未刮削。
 func (d *DB) ResetSeriesScrape(seriesID string) error {
 	_, err := d.Exec(`
-UPDATE items SET scraped_at = 0
+UPDATE items SET scraped_at = 0, metadata_pending_since = 0
 WHERE id = ? OR (type = 'Season' AND parent_id = ?) OR (type = 'Episode' AND series_id = ?)`,
 		seriesID, seriesID, seriesID)
 	return err

@@ -1,0 +1,1 @@
+ALTER TABLE items ADD COLUMN metadata_pending_since INTEGER NOT NULL DEFAULT 0;

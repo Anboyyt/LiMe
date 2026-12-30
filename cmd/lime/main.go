@@ -669,8 +669,12 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 					return fmt.Errorf("daily scrape failed: %w", err)
 				}
 				scrapeLog.Info("daily scrape done", "items", n)
-				if scraper.StartArtworkBackfill() {
-					scrapeLog.Info("daily artwork backfill started")
+				// 每日封面任务 02:30 可能已排队等锁，这里必须排队启动缺图回填，
+				// 不能用 TryLock 抢锁（抢不到会静默跳过）。
+				if scraper.StartArtworkBackfillQueued() {
+					scrapeLog.Info("daily artwork backfill queued")
+				} else {
+					scrapeLog.Warn("daily artwork backfill not started", "reason", "another image backfill is running")
 				}
 				return nil
 			},

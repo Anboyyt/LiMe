@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.3** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.4** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -994,10 +994,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.3**。
+当前版本 **v1.24.4**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.4 | 修复新条目没封面/没 TMDB 资料、每日缺图回填静默跳过：① 刮削 TMDB 详情成功但海报和简介都为空（新条目资料还没补全）时不再盖章 `scraped_at`，写库推进 `metadata_pending_since`、留到次日每日刮削自动重试（电影/剧集/季同规则，宽限期 14 天，过期按现状收下；迁移 `0079_item_metadata_pending.sql`，手动重识别会清空待定状态）；② 每日刮削结束后的缺图回填改为排队等全局锁再启动（`StartArtworkBackfillQueued`），不再因每日封面任务先排队抢锁而 `TryLock` 失败静默跳过，抢不到或停止都会打日志，缺图回填开始/结束也记录处理数量；③ 手动/面板触发整库刮削后的缺图回填同样改为排队启动并记录结果；新增 `TestStartArtworkBackfillQueuedWaitsForGate`、`TestScrapeDefersIncompleteTmdbEntry` |
 | v1.24.3 | 合集优化：合集详情改用 `/collection/{id}/images` 按中文优先选海报/背景图（中文 → 无字 → 英文 → 详情默认，TMDB 图片只标 zh 不区分简繁），且先落名称/简介再下载图片、图片失败不拖住整条同步；迁移 0078 新增 `collections.details_version`（当前版本 1，存量合集自动重刷一次中文图，手动改过的名称/自定义封面锁仍保护）；新增每日自动增量回填任务 `collections`（`collection_daily_at`，默认每天 05:00，设置页可改时间或填 off 关闭，任务行显示定时与下次运行时间并可一键启停，合集总开关/自动合集开关关闭或未配 TMDB Key 时跳过）；修复按媒体库查询合集（`ParentId=<库ID>&IncludeItemTypes=BoxSet` 只返回该库内可见成员 ≥2 的合集并校验库权限，不再退化成全局合集），运维面板合集管理新增按媒体库筛选，自带 Web UI 合集页新增媒体库筛选与媒体库页「本库合集」入口；静态资源版本 `style.css?v=154`、`app.js?v=154`、`app.css?v=44`、`app.js?v=37` |
 | v1.24.2 | 列表接口补外挂字幕与默认字幕索引：媒体库、最近添加、继续观看、搜索、合集及 `/Shows/{id}/Episodes` 的 `MediaSources` 现在与详情一致，返回外挂字幕轨（`IsExternal`、`DeliveryUrl`、`Index=10000+i`）和 `DefaultSubtitleStreamIndex`，修复 SenPlayer 等直接用列表条目渲染的「媒体信息」不显示外挂字幕；外挂字幕目录扫描改为按目录去重并加 60 秒 TTL 缓存（同目录多片源只读一次），列表一页片源去重后超过 32 个目录时整页跳过（电影库网格等，详情页仍完整返回），单个片源最多返回 16 条；新增 `TestShowEpisodesCarriesExternalSubtitles` / `TestListAllowsExternalSubtitlesDirBudget` / `TestFindSubtitlesCachesDirScan` |
 | v1.24.1 | 卡片底部年份/集数行被裁切修复（纯 CSS/HTML 资源改动）：`.pgrid`/`.grid` 里的卡片原先用 `content-visibility: auto`，它会附带 paint containment 并把卡片内容按圆角边框裁剪，卡片尺寸取缓存时会把底部年份行（卡片左下圆角处）裁掉；containment 改挂到 `.poster`（本身已有圆角与 `overflow: hidden`），卡片本体不再裁剪标题/年份；`.card-meta` 行高与最小高度 15px→17px，仅横向裁剪（`overflow-x: clip; overflow-y: visible`，老浏览器回退 `hidden`），12px 中文字上下伸笔画不再被切；影响首页「最近添加」、详情页「相似推荐」、媒体库/合集/收藏/搜索卡片网格；静态资源版本 `app.css?v=43` |

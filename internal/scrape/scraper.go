@@ -1574,6 +1574,8 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
 
+	incomplete := m.Overview == "" && m.PosterPath == ""
+
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
 
@@ -1591,8 +1593,16 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		Genres:          genresJSON(m.Genres),
 		People:          peopleJSON(m.Credits.Cast),
 		OfficialRating:  m.Certification(),
+		Incomplete:      incomplete,
 	}); err != nil {
 		return err
+	}
+	if incomplete {
+		// 新条目 TMDB 资料还没补全（海报和简介都为空）：这次不盖章 scraped_at，
+		// 次日每日刮削会自动重试；背景图/logo 也等资料完整后再一起补。
+		s.log.Info("scrape deferred: tmdb metadata incomplete", "event", "scrape.deferred",
+			"item", it.ID, "tmdb", it.TmdbID, "name", it.Name)
+		return nil
 	}
 
 	backdrop, err := s.tmdb().DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
@@ -1646,6 +1656,8 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
 
+	incomplete := tv.Overview == "" && tv.PosterPath == ""
+
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
 
@@ -1662,8 +1674,15 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		People:          peopleJSON(tv.Credits.Cast),
 		OfficialRating:  tv.ContentRating(),
 		SeriesStatus:    tv.Status,
+		Incomplete:      incomplete,
 	}); err != nil {
 		return err
+	}
+	if incomplete {
+		// 同电影：TMDB 新条目资料未补全时留到次日自动重刮。
+		s.log.Info("scrape deferred: tmdb metadata incomplete", "event", "scrape.deferred",
+			"item", it.ID, "tmdb", it.TmdbID, "name", it.Name)
+		return nil
 	}
 
 	backdrop, err := s.tmdb().DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
@@ -1712,6 +1731,9 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		rating = parent.OfficialRating
 	}
 
+	// 季本身没简介、没海报、一集都没有：通常是 TMDB 刚建条目还没人补全，
+	// 和电影/剧集一样暂缓盖章 scraped_at，留给次日重试。
+	incomplete := sd.Overview == "" && sd.PosterPath == "" && len(sd.Episodes) == 0
 	if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
 		Overview:       sd.Overview,
 		PremiereDate:   sd.AirDate,
@@ -1720,8 +1742,14 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		LogoPath:       logo,
 		LogoChecked:    true,
 		OfficialRating: rating,
+		Incomplete:     incomplete,
 	}); err != nil {
 		return err
+	}
+	if incomplete {
+		s.log.Info("scrape deferred: tmdb season metadata incomplete", "event", "scrape.deferred",
+			"item", it.ID, "tmdb", it.TmdbID, "season", seasonNo)
+		return nil
 	}
 
 	updates := make([]store.EpisodeMetadataUpdate, 0, len(sd.Episodes))
