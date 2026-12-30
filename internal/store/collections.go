@@ -518,21 +518,22 @@ func (d *DB) CollectionItemLinks(collectionIDs []string) (map[string][]string, e
 			end = len(collectionIDs)
 		}
 		part := collectionIDs[start:end]
-		rows, err := d.Query(`SELECT item_id, collection_id FROM item_collections
+		err := func() error {
+			rows, err := d.Query(`SELECT item_id, collection_id FROM item_collections
 WHERE collection_id IN (`+placeholders(len(part))+`) ORDER BY collection_id, item_id`, toAnyArgs(part)...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var itemID, colID string
-			if err := rows.Scan(&itemID, &colID); err != nil {
-				rows.Close()
-				return nil, err
+			if err != nil {
+				return err
 			}
-			out[itemID] = append(out[itemID], colID)
-		}
-		err = rows.Err()
-		rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var itemID, colID string
+				if err := rows.Scan(&itemID, &colID); err != nil {
+					return err
+				}
+				out[itemID] = append(out[itemID], colID)
+			}
+			return rows.Err()
+		}()
 		if err != nil {
 			return nil, err
 		}
