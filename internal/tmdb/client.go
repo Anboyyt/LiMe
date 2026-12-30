@@ -266,6 +266,7 @@ type Image struct {
 }
 
 type ImageSet struct {
+	Posters   []Image `json:"posters"`
 	Logos     []Image `json:"logos"`
 	Backdrops []Image `json:"backdrops"`
 }
@@ -315,6 +316,48 @@ func PickLogo(logos []Image, language string) string {
 		}
 	}
 	for _, img := range logos {
+		if img.FilePath != "" {
+			return img.FilePath
+		}
+	}
+	return ""
+}
+
+// PickLanguageImage 按语言优先级从 TMDB 图片列表里挑一张：当前语言（中文）
+// → 无字图（iso_639_1 为空）→ 英文 → 任意可用。同一优先级内按评分高者优先，
+// 评分相同取分辨率更宽的。TMDB 的图片语言只标 zh / en / null，不区分简繁。
+func PickLanguageImage(images []Image, language string) string {
+	if len(images) == 0 {
+		return ""
+	}
+	primary := strings.ToLower(strings.TrimSpace(language))
+	if i := strings.IndexByte(primary, '-'); i > 0 {
+		primary = primary[:i]
+	}
+	wants := make([]string, 0, 3)
+	if primary != "" {
+		wants = append(wants, primary)
+	}
+	wants = append(wants, "", "en")
+
+	for _, want := range wants {
+		best := ""
+		bestVote, bestWidth := -1.0, -1
+		for _, img := range images {
+			if img.FilePath == "" || strings.ToLower(img.ISO6391) != want {
+				continue
+			}
+			if img.VoteAverage > bestVote || (img.VoteAverage == bestVote && img.Width > bestWidth) {
+				best = img.FilePath
+				bestVote = img.VoteAverage
+				bestWidth = img.Width
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	for _, img := range images {
 		if img.FilePath != "" {
 			return img.FilePath
 		}
@@ -549,6 +592,17 @@ func (c *Client) MovieImageSet(ctx context.Context, id string) (*ImageSet, error
 func (c *Client) TVImageSet(ctx context.Context, id string) (*ImageSet, error) {
 	var out ImageSet
 	if err := c.get(ctx, "/tv/"+url.PathEscape(id)+"/images", imageParams, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CollectionImageSet 拉取合集图片列表（海报与背景图都带语言标记），
+// 给合集详情刷新按中文优先选图用。合集详情里的 poster_path/backdrop_path
+// 是 TMDB 默认图，与 language 参数无关。
+func (c *Client) CollectionImageSet(ctx context.Context, id string) (*ImageSet, error) {
+	var out ImageSet
+	if err := c.get(ctx, "/collection/"+url.PathEscape(id)+"/images", imageParams, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -100,11 +100,14 @@ func failureKinds(reasons []library.FailureReason) string {
 
 // 关闭定时任务时记住原来的时间，重新开启时恢复，避免覆盖用户自定义的档期。
 const (
-	backupAtPrevKey = "backup_daily_at_prev"
-	coverAtPrevKey  = "cover_daily_at_prev"
+	backupAtPrevKey     = "backup_daily_at_prev"
+	coverAtPrevKey      = "cover_daily_at_prev"
+	collectionAtPrevKey = "collection_daily_at_prev"
 
 	// DefaultCoverDailyAt 是封面预生成的默认时间，调度器和面板共用。
 	DefaultCoverDailyAt = "02:30"
+	// DefaultCollectionDailyAt 是合集自动回填的默认时间，调度器和面板共用。
+	DefaultCollectionDailyAt = "05:00"
 )
 
 // webTasksActive 汇总当前后台在跑什么、定时任务下次什么时候跑。
@@ -120,7 +123,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	tasks = h.appendScrapeTasks(tasks, now)
 	tasks = h.appendProbeTask(tasks, now)
 	tasks = h.appendSegmentTask(tasks)
-	tasks = h.appendBackfillTasks(tasks)
+	tasks = h.appendBackfillTasks(tasks, now)
 	tasks = h.appendBackupTask(tasks, now, lastByKind)
 	tasks = h.appendCoverTask(tasks, now, lastByKind)
 	tasks = h.appendRealtimeTask(tasks)
@@ -536,8 +539,9 @@ func fingerprintRunningLabel(h *Handler, fp probe.FingerprintStatus) string {
 	return "指纹分析中"
 }
 
-// appendBackfillTasks 追加背景图 / 海报 / 剧照 / 缺图回填行。
-func (h *Handler) appendBackfillTasks(tasks []taskActivity) []taskActivity {
+// appendBackfillTasks 追加背景图 / 海报 / 剧照 / 缺图回填行。合集回填行还带
+// 每日定时回填的下次时间与开关。
+func (h *Handler) appendBackfillTasks(tasks []taskActivity, now time.Time) []taskActivity {
 	if h.scraper == nil {
 		return tasks
 	}
@@ -584,10 +588,24 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity) []taskActivity {
 		} else {
 			actions = append(actions, taskAction{Key: "start", Label: "开始回填"})
 		}
+		schedule, nextRun := "", int64(0)
+		if bf.key == "collection" {
+			colAt := DefaultCollectionDailyAt
+			if v, err := h.db.GetSetting("collection_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+				colAt = v
+			}
+			action := taskAction{Key: "disable", Label: "关闭定时"}
+			if strings.EqualFold(strings.TrimSpace(colAt), "off") {
+				colAt, action = "", taskAction{Key: "enable", Label: "开启定时"}
+			}
+			schedule, nextRun = dailySchedule(colAt), nextDailyUnix(colAt, now)
+			actions = append(actions, action)
+		}
 		tasks = append(tasks, taskActivity{
 			Key: bf.key, Title: bf.title, Category: "task",
 			State: state, Processed: st.Processed, Total: st.Total,
 			Detail: detail, LastFinished: st.LastFinished,
+			Schedule: schedule, NextRunAt: nextRun,
 			Actions: actions,
 		})
 	}
@@ -854,6 +872,11 @@ func (h *Handler) taskActionCollection(w http.ResponseWriter, _, action string) 
 	if h.scraper == nil {
 		return failTask(w, http.StatusBadRequest, "刮削未初始化")
 	}
+	switch action {
+	case "enable", "disable":
+		// 定时开关不依赖 TMDB Key，允许随时启停。
+		return h.toggleCollectionDaily(w, action == "enable")
+	}
 	if !h.scraper.Enabled() {
 		return failTask(w, http.StatusBadRequest, "未配置 TMDB Key")
 	}
@@ -871,6 +894,34 @@ func (h *Handler) taskActionCollection(w http.ResponseWriter, _, action string) 
 		}
 	default:
 		return failTask(w, http.StatusBadRequest, "unsupported action")
+	}
+	return true
+}
+
+// toggleCollectionDaily 开启/关闭合集每日定时回填；关闭时记住原时间，
+// 重新开启时恢复自定义档期（和备份、封面定时同一套逻辑）。
+func (h *Handler) toggleCollectionDaily(w http.ResponseWriter, enable bool) bool {
+	if !enable {
+		cur := DefaultCollectionDailyAt
+		if v, err := h.db.GetSetting("collection_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+			cur = strings.TrimSpace(v)
+		}
+		if cur != "" && !strings.EqualFold(cur, "off") {
+			_ = h.db.SetSetting(collectionAtPrevKey, cur)
+		}
+		if err := h.db.SetSetting("collection_daily_at", "off"); err != nil {
+			return failTask(w, http.StatusInternalServerError, err.Error())
+		}
+		return true
+	}
+	at := DefaultCollectionDailyAt
+	if v, err := h.db.GetSetting(collectionAtPrevKey); err == nil {
+		if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
+			at = v
+		}
+	}
+	if err := h.db.SetSetting("collection_daily_at", at); err != nil {
+		return failTask(w, http.StatusInternalServerError, err.Error())
 	}
 	return true
 }

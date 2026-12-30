@@ -162,10 +162,16 @@ func (h *Handler) webCollectionsList(w http.ResponseWriter, r *http.Request, adm
 	if start < 0 {
 		start = 0
 	}
+	// library 限定只看某个媒体库里有成员（≥1 部在该库）的合集。
+	var libIDs []string
+	if lib := strings.TrimSpace(v.Get("library")); lib != "" {
+		libIDs = []string{lib}
+	}
 	cols, total, err := h.db.ListCollections(store.CollectionFilter{
 		UserID: admin.ID,
 		// 管理端要能看到空合集和单成员合集（新建后还没补成员），否则列表里会凭空消失。
 		MinMembers:    -1,
+		LibraryIDs:    libIDs,
 		IncludeAuto:   source == "" || source == store.CollectionSourceTMDB,
 		IncludeManual: source == "" || source == store.CollectionSourceManual,
 		IncludeHidden: includeHidden,

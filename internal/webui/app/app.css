@@ -1098,6 +1098,19 @@ input:focus {
   line-height: 1.2;
 }
 .page-head .btn { height: 36px; padding: 0 16px; font-size: 12px; }
+.page-head select {
+  width: auto;
+  padding: 8px 14px;
+  background: var(--chip-bg);
+  border: 1px solid var(--chip-border);
+  border-radius: var(--pill);
+  color: var(--text);
+  font-size: 12.5px;
+  letter-spacing: .04em;
+  outline: none;
+}
+.page-head select:focus { border-color: var(--accent); box-shadow: var(--ring); }
+.page-head select option { background: var(--surface); color: var(--text); }
 
 /* ---------- 媒体库：大海报 + 持续磨砂背景 ---------- */
 .library-view { position: relative; isolation: isolate; }

@@ -1,0 +1,1 @@
+ALTER TABLE collections ADD COLUMN details_version INTEGER NOT NULL DEFAULT 0;

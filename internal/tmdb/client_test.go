@@ -221,3 +221,59 @@ func TestRedactAPIKey(t *testing.T) {
 		t.Fatal("nil should stay nil")
 	}
 }
+
+func TestPickLanguageImage(t *testing.T) {
+	images := []Image{
+		{FilePath: "/en.jpg", ISO6391: "en", VoteAverage: 5.5, Width: 1000},
+		{FilePath: "/none.jpg", ISO6391: "", VoteAverage: 5.9, Width: 1920},
+		{FilePath: "/zh-low.jpg", ISO6391: "zh", VoteAverage: 5.0, Width: 1000},
+		{FilePath: "/zh-high.jpg", ISO6391: "zh", VoteAverage: 5.6, Width: 2000},
+	}
+	if got := PickLanguageImage(images, "zh-CN"); got != "/zh-high.jpg" {
+		t.Fatalf("zh image = %q, want /zh-high.jpg", got)
+	}
+	// 没有中文时优先无字图，而不是英文。
+	if got := PickLanguageImage(images[:2], "zh-CN"); got != "/none.jpg" {
+		t.Fatalf("no zh fallback = %q, want /none.jpg", got)
+	}
+	if got := PickLanguageImage(images[:1], "zh-CN"); got != "/en.jpg" {
+		t.Fatalf("en fallback = %q, want /en.jpg", got)
+	}
+	// 同一语言内评分相同取分辨率更宽的。
+	tie := []Image{
+		{FilePath: "/a.jpg", ISO6391: "zh", VoteAverage: 5, Width: 1000},
+		{FilePath: "/b.jpg", ISO6391: "zh", VoteAverage: 5, Width: 2000},
+	}
+	if got := PickLanguageImage(tie, "zh-CN"); got != "/b.jpg" {
+		t.Fatalf("tie image = %q, want /b.jpg", got)
+	}
+	if got := PickLanguageImage(nil, "zh-CN"); got != "" {
+		t.Fatalf("empty images = %q", got)
+	}
+}
+
+func TestCollectionImageSet(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/collection/10/images" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		if !strings.Contains(r.URL.Query().Get("include_image_language"), "zh") {
+			t.Errorf("include_image_language = %q", r.URL.Query().Get("include_image_language"))
+		}
+		_, _ = w.Write([]byte(`{"id":10,
+			"posters":[{"file_path":"/zh1.jpg","iso_639_1":"zh","vote_average":5.5,"width":2000}],
+			"backdrops":[{"file_path":"/bd.jpg","iso_639_1":null,"vote_average":5.0,"width":1920}]}`))
+	}))
+	defer srv.Close()
+	c := New([]string{"k"}, "zh-CN", srv.URL, srv.URL, "", nil)
+	set, err := c.CollectionImageSet(context.Background(), "10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := PickLanguageImage(set.Posters, "zh-CN"); got != "/zh1.jpg" {
+		t.Fatalf("poster = %q", got)
+	}
+	if got := PickLanguageImage(set.Backdrops, "zh-CN"); got != "/bd.jpg" {
+		t.Fatalf("backdrop = %q", got)
+	}
+}

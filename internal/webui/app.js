@@ -47,6 +47,7 @@
     // 合集管理页的筛选、分页条件与编辑草稿。
     colSearch: '',
     colSource: '',
+    colLibrary: '',
     colStart: 0,
     colLimit: 50,
     colEdit: null,
@@ -2993,9 +2994,11 @@
     const qs = ['limit=' + encodeURIComponent(limit), 'start=' + encodeURIComponent(start)];
     if (kw) qs.push('search=' + encodeURIComponent(kw));
     if (state.colSource) qs.push('source=' + encodeURIComponent(state.colSource));
-    const [data, taskAct] = await Promise.all([
+    if (state.colLibrary) qs.push('library=' + encodeURIComponent(state.colLibrary));
+    const [data, taskAct, libs] = await Promise.all([
       api('/web/api/collections?' + qs.join('&')),
       api('/web/api/tasks/active').catch(() => null),
+      api('/web/api/libraries').catch(() => []),
     ]);
     const items = data.Items || [];
     const total = data.TotalRecordCount != null ? data.TotalRecordCount : items.length;
@@ -3007,7 +3010,8 @@
     const enabled = data.CollectionsEnabled !== false;
     const autoEnabled = data.CollectionsAutoEnabled !== false;
     const backfill = ((taskAct && taskAct.Tasks) || []).find((t) => t.Key === 'collection');
-    const filtered = !!(kw || state.colSource);
+    const filtered = !!(kw || state.colSource || state.colLibrary);
+    const movieLibs = (libs || []).filter((l) => l && l.Kind !== 'tvshows');
     const sizes = [50, 100, 200];
     if (sizes.indexOf(limit) < 0) sizes.push(limit);
 
@@ -3079,7 +3083,7 @@
       <div class="panel">
         <h3>合集回填</h3>
         <div class="task-list">${renderTaskRows({ Tasks: backfill ? [backfill] : [] })}</div>
-        <p class="muted" style="margin:8px 0 0">存量电影不需要重新刮削：回填会逐部查询 TMDB 所属合集并补齐合集简介与海报/背景图，可随时停止、下次继续（约每万部 8–10 分钟）。之后新刮削的电影会自动归入合集。</p>
+        <p class="muted" style="margin:8px 0 0">存量电影不需要重新刮削：回填会逐部查询 TMDB 所属合集并补齐合集简介与海报/背景图（图片中文优先），可随时停止、下次继续（约每万部 8–10 分钟）。默认每天 05:00 自动增量回填，可在「系统 → 定时任务」修改时间或关闭；新刮削的电影会自动归入合集。</p>
       </div>
       <div class="panel" id="colListPanel">
         <h3>合集列表 <span class="muted mini">共 ${total} 个${filtered ? '（已筛选）' : ''}</span></h3>
@@ -3089,6 +3093,10 @@
             <option value="" ${state.colSource ? '' : 'selected'}>全部来源</option>
             <option value="tmdb" ${state.colSource === 'tmdb' ? 'selected' : ''}>TMDB 自动</option>
             <option value="manual" ${state.colSource === 'manual' ? 'selected' : ''}>手动</option>
+          </select>
+          <select id="colLibrary" style="max-width:180px">
+            <option value="" ${state.colLibrary ? '' : 'selected'}>全部媒体库</option>
+            ${movieLibs.map((l) => `<option value="${esc(l.ID)}" ${state.colLibrary === l.ID ? 'selected' : ''}>${esc(l.Name)}</option>`).join('')}
           </select>
           <button data-action="collection-filter">筛选</button>
           <button class="primary" data-action="collection-new">新建合集</button>
@@ -3272,6 +3280,7 @@
       state.colStart = 0;
       state.colSearch = '';
       state.colSource = '';
+      state.colLibrary = '';
     }
     closeCollectionEditor();
     await renderCollections();
@@ -3458,6 +3467,7 @@
         <div class="kv">
           <div><b>每日增量扫描</b><span>${settings.ScanDailyAt ? esc(settings.ScanDailyAt) : '未启用'}</span></div>
           <div><b>每日刮削</b><span>${settings.ScrapeDailyAt ? esc(settings.ScrapeDailyAt) : '未启用'}</span></div>
+          <div><b>合集自动回填</b><span>${settings.CollectionDailyAt && settings.CollectionDailyAt !== 'off' ? `每天 ${esc(settings.CollectionDailyAt)}` : '已关闭'}</span></div>
           <div><b>数据库备份</b><span>${settings.BackupDailyAt ? `每天 ${esc(settings.BackupDailyAt)}，保留 ${settings.BackupKeep} 份，存放于 ${esc(settings.BackupDirEffective || '')}` : '未启用'}</span></div>
         </div>
         <div class="row" style="margin-top:12px">
@@ -3465,6 +3475,8 @@
             value="${esc(settings.ScanDailyAt || '')}">
           <input id="scrapeDailyAt" placeholder="刮削 HH:MM，留空关闭" style="max-width:200px"
             value="${esc(settings.ScrapeDailyAt || '')}">
+          <input id="colDailyAt" placeholder="合集回填 HH:MM，off=关闭" style="max-width:220px"
+            value="${esc(settings.CollectionDailyAt || 'off')}">
           <input id="backupDailyAt" placeholder="备份 HH:MM，off=关闭" style="max-width:200px"
             value="${esc(settings.BackupDailyAt || 'off')}">
           <input id="backupKeep" type="number" min="1" max="30" placeholder="保留份数" style="max-width:120px"
@@ -4191,6 +4203,7 @@
       case 'collection-filter':
         state.colSearch = (($('#colSearch') && $('#colSearch').value) || '').trim();
         state.colSource = ($('#colSource') && $('#colSource').value) || '';
+        state.colLibrary = ($('#colLibrary') && $('#colLibrary').value) || '';
         state.colStart = 0;
         await renderCollections();
         scrollToCollectionsList();
@@ -4315,6 +4328,8 @@
         if (scanDailyAt !== undefined) body.ScanDailyAt = scanDailyAt;
         const scrapeDailyAt = val('#scrapeDailyAt');
         if (scrapeDailyAt !== undefined) body.ScrapeDailyAt = scrapeDailyAt;
+        const colDailyAt = val('#colDailyAt');
+        if (colDailyAt !== undefined) body.CollectionDailyAt = colDailyAt;
         const scrapeTimeoutEl = $('#scrapeTimeout');
         if (scrapeTimeoutEl) body.ScrapeTimeoutSeconds = parseInt(scrapeTimeoutEl.value || '21600', 10);
         const posterSizeEl = $('#posterSize');
@@ -5790,6 +5805,12 @@
     }
     if (e.target.id === 'colSource') {
       state.colSource = e.target.value || '';
+      state.colStart = 0;
+      reloadCollections();
+      return;
+    }
+    if (e.target.id === 'colLibrary') {
+      state.colLibrary = e.target.value || '';
       state.colStart = 0;
       reloadCollections();
       return;

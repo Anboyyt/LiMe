@@ -60,6 +60,24 @@ func (s *Scraper) StopCollectionBackfill() bool {
 	return true
 }
 
+// RunCollectionBackfill 同步跑一次合集回填（每日定时任务用），阻塞到回填结束
+// 并返回失败原因；已有回填或其他独占任务在跑时返回 busy 错误交给调度器重试。
+func (s *Scraper) RunCollectionBackfill() error {
+	if !s.StartCollectionBackfill() {
+		return errors.New("collection backfill busy")
+	}
+	for {
+		time.Sleep(500 * time.Millisecond)
+		st := s.CollectionStatus()
+		if !st.Running {
+			if st.LastError != "" {
+				return errors.New(st.LastError)
+			}
+			return nil
+		}
+	}
+}
+
 func (s *Scraper) finishCollection(err error) {
 	s.backdropMu.Lock()
 	s.collection.Running = false
@@ -294,17 +312,13 @@ func (s *Scraper) backfillCollectionDetails(ctx context.Context, base int, faile
 }
 
 // refreshCollectionDetails 拉取一个自动合集的详情并下载海报/背景图。
+// 先落文字元数据（名称、简介并标记已同步），再选图/下载图片：图片下载失败只记
+// 日志，不会因为个别图挂掉让整个合集反复卡在未同步。海报和背景图按中文优先选：
+// /collection/{id}/images 的图片带语言标记，中文 → 无字 → 英文 → 详情默认图
+// （TMDB 图片只标 zh / en / null，不区分简繁）。
 func (s *Scraper) refreshCollectionDetails(ctx context.Context, col *store.Collection) error {
 	detail, err := s.tmdb().Collection(ctx, col.TmdbID)
 	s.pace()
-	if err != nil {
-		return err
-	}
-	poster, err := s.tmdb().DownloadImage(ctx, detail.PosterPath, s.PosterSize(), s.cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	backdrop, err := s.tmdb().DownloadImage(ctx, detail.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
 		return err
 	}
@@ -312,5 +326,44 @@ func (s *Scraper) refreshCollectionDetails(ctx context.Context, col *store.Colle
 	if name == "" {
 		name = col.Name
 	}
-	return s.db.UpdateCollectionDetails(col.ID, name, detail.Overview, poster, backdrop)
+	if err := s.db.UpdateCollectionDetails(col.ID, name, detail.Overview, "", ""); err != nil {
+		return err
+	}
+	posterPath, backdropPath := detail.PosterPath, detail.BackdropPath
+	if set, ierr := s.tmdb().CollectionImageSet(ctx, col.TmdbID); ierr == nil {
+		lang := s.cfg.TMDBLanguage
+		if p := tmdb.PickLanguageImage(set.Posters, lang); p != "" {
+			posterPath = p
+		}
+		if b := tmdb.PickLanguageImage(set.Backdrops, lang); b != "" {
+			backdropPath = b
+		}
+	} else if ctx.Err() == nil {
+		s.log.Debug("collection images fallback to detail defaults", "collection", col.ID, "err", ierr)
+	}
+	poster, backdrop := "", ""
+	if !col.PosterLocked {
+		if rel, derr := s.tmdb().DownloadImage(ctx, posterPath, s.PosterSize(), s.cfg.DataDir); derr != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("collection poster download failed", "collection", col.ID, "err", derr)
+			}
+		} else {
+			poster = rel
+		}
+	}
+	if !col.BackdropLocked {
+		if rel, derr := s.tmdb().DownloadImage(ctx, backdropPath, s.BackdropSize(), s.cfg.DataDir); derr != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("collection backdrop download failed", "collection", col.ID, "err", derr)
+			}
+		} else {
+			backdrop = rel
+		}
+	}
+	if poster != "" || backdrop != "" {
+		if uerr := s.db.UpdateCollectionArtwork(col.ID, poster, backdrop); uerr != nil {
+			s.log.Warn("collection artwork save failed", "collection", col.ID, "err", uerr)
+		}
+	}
+	return nil
 }

@@ -623,7 +623,23 @@ func nextDailyDue(now time.Time, at, lastKey string) (due bool, key string, next
 	return false, key, scheduled.Add(24 * time.Hour)
 }
 
-// runDailyScheduler 统一调度每日扫描、刮削、封面和备份。
+// dailyCollectionAllowed 判断每日合集回填是否该执行：合集总开关与自动合集开关
+// 都开启才跑（与 API 层口径一致，未配置视为开启）。
+func dailyCollectionAllowed(db *store.DB) bool {
+	for _, key := range []string{"collections_enabled", "collections_auto_enabled"} {
+		v, err := db.GetSetting(key)
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "false", "0", "off", "no":
+			return false
+		}
+	}
+	return true
+}
+
+// runDailyScheduler 统一调度每日扫描、刮削、封面、合集回填和备份。
 // 用 timer 等到精确的下次时间，不靠每分钟字符串比较；任务在 goroutine 里执行，
 // 不会阻塞调度循环；任务成功后才写入 daily_last_*，失败（含撞上其他运行中任务）
 // 按间隔补跑，最多尝试 dailyRetryMax 次；重启后仍可补跑/防重。
@@ -631,6 +647,7 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 	scanLog := baseLogger.With("component", "scan")
 	scrapeLog := baseLogger.With("component", "scrape")
 	backupLog := baseLogger.With("component", "backup")
+	collectionLog := baseLogger.With("component", "collection")
 	logger := baseLogger.With("component", "daily")
 
 	tasks := []dailyTask{
@@ -661,6 +678,27 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 		{
 			key: "covers", defaultAt: api.DefaultCoverDailyAt, settingKey: "cover_daily_at", offAllowed: true,
 			run: func() error { coverGen.RunPreGenerateCovers("每日"); return nil },
+		},
+		{
+			// 合集每日增量回填：只处理还没查过合集归属的电影和待同步详情/旧版本
+			// 合集，新刮削的电影已顺带写入映射，日常一般很快结束；新库首次会跑久一点。
+			key: "collections", defaultAt: api.DefaultCollectionDailyAt, settingKey: "collection_daily_at", offAllowed: true,
+			run: func() error {
+				if !scraper.Enabled() {
+					collectionLog.Warn("daily collections skipped: TMDB key not configured")
+					return nil
+				}
+				if !dailyCollectionAllowed(db) {
+					collectionLog.Info("daily collections skipped: collections disabled")
+					return nil
+				}
+				if err := scraper.RunCollectionBackfill(); err != nil {
+					return fmt.Errorf("daily collections failed: %w", err)
+				}
+				st := scraper.CollectionStatus()
+				collectionLog.Info("daily collections done", "processed", st.Processed, "total", st.Total)
+				return nil
+			},
 		},
 		{
 			key: "backup", defaultAt: cfg.BackupDailyAt, settingKey: "backup_daily_at", offAllowed: true,

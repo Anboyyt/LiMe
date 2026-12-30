@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lime/internal/scrape"
 	"lime/internal/store"
@@ -413,7 +414,7 @@ func TestCollectionBackfillTaskAlwaysVisible(t *testing.T) {
 		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		scraper: scrape.New(env.cfg, env.db, slog.New(slog.NewTextHandler(io.Discard, nil))),
 	}
-	tasks := h.appendBackfillTasks(nil)
+	tasks := h.appendBackfillTasks(nil, time.Now())
 	var col *taskActivity
 	for i := range tasks {
 		if tasks[i].Key == "collection" {
@@ -426,13 +427,126 @@ func TestCollectionBackfillTaskAlwaysVisible(t *testing.T) {
 	if col.State != "idle" || !strings.Contains(col.Detail, "尚未运行") {
 		t.Fatalf("collection task = %+v", col)
 	}
-	startFound := false
+	if col.Schedule != "每天 05:00" || col.NextRunAt == 0 {
+		t.Fatalf("collection schedule = %q next=%d", col.Schedule, col.NextRunAt)
+	}
+	startFound, disableFound := false, false
 	for _, a := range col.Actions {
-		if a.Key == "start" {
+		switch a.Key {
+		case "start":
 			startFound = true
+		case "disable":
+			disableFound = true
 		}
 	}
-	if !startFound {
-		t.Fatalf("collection task missing start action: %+v", col.Actions)
+	if !startFound || !disableFound {
+		t.Fatalf("collection task actions = %+v", col.Actions)
+	}
+}
+
+func TestCollectionDailyScheduleSettings(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("coladmin", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{
+		cfg:     env.cfg,
+		db:      env.db,
+		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		scraper: scrape.New(env.cfg, env.db, slog.New(slog.NewTextHandler(io.Discard, nil))),
+	}
+	put := func(body string) int {
+		req := httptest.NewRequest(http.MethodPut, "/web/api/settings", bytes.NewBufferString(body))
+		req.Header.Set("X-Emby-Token", tok)
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	getSetting := func() map[string]any {
+		req := httptest.NewRequest(http.MethodGet, "/web/api/settings", nil)
+		req.Header.Set("X-Emby-Token", tok)
+		rr := httptest.NewRecorder()
+		env.handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET settings = %d: %s", rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	collectionTask := func() taskActivity {
+		tasks := h.appendBackfillTasks(nil, time.Now())
+		for _, tk := range tasks {
+			if tk.Key == "collection" {
+				return tk
+			}
+		}
+		t.Fatalf("collection task missing: %+v", tasks)
+		return taskActivity{}
+	}
+	action := func(act string) bool {
+		rr := httptest.NewRecorder()
+		return h.taskActionCollection(rr, "", act)
+	}
+
+	// 默认每天 05:00 自动回填。
+	if got := getSetting()["CollectionDailyAt"]; got != DefaultCollectionDailyAt {
+		t.Fatalf("default CollectionDailyAt = %v", got)
+	}
+	task := collectionTask()
+	if task.Schedule != "每天 05:00" || task.NextRunAt == 0 {
+		t.Fatalf("default collection schedule = %+v", task)
+	}
+	// 设置页改成自定义时间后，任务行跟着变。
+	if code := put(`{"CollectionDailyAt":"04:15"}`); code != http.StatusNoContent {
+		t.Fatalf("PUT collection time = %d", code)
+	}
+	if task = collectionTask(); task.Schedule != "每天 04:15" {
+		t.Fatalf("custom collection schedule = %+v", task)
+	}
+	// 面板关闭定时：记住原时间，动作变成「开启定时」。
+	if !action("disable") {
+		t.Fatal("disable returned false")
+	}
+	if v, _ := env.db.GetSetting("collection_daily_at"); v != "off" {
+		t.Fatalf("collection_daily_at = %q, want off", v)
+	}
+	task = collectionTask()
+	if task.Schedule != "" || task.NextRunAt != 0 {
+		t.Fatalf("disabled schedule = %+v", task)
+	}
+	enableFound := false
+	for _, a := range task.Actions {
+		if a.Key == "enable" {
+			enableFound = true
+		}
+	}
+	if !enableFound {
+		t.Fatalf("disabled actions = %+v", task.Actions)
+	}
+	// 重新开启恢复之前的 04:15。
+	if !action("enable") {
+		t.Fatal("enable returned false")
+	}
+	if v, _ := env.db.GetSetting("collection_daily_at"); v != "04:15" {
+		t.Fatalf("re-enabled collection_daily_at = %q, want 04:15", v)
+	}
+	// 设置页填 off 也能关闭，非法时间拒绝。
+	if code := put(`{"CollectionDailyAt":"off"}`); code != http.StatusNoContent {
+		t.Fatalf("PUT off = %d", code)
+	}
+	if got := getSetting()["CollectionDailyAt"]; got != "off" {
+		t.Fatalf("CollectionDailyAt after off = %v", got)
+	}
+	if code := put(`{"CollectionDailyAt":"25:99"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid time status = %d", code)
 	}
 }

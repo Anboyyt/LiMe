@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.2** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.3** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -95,7 +95,7 @@
 | 多用户 | 独立进度、收藏、已看状态；按库授权、并发上限、播放/下载开关、设备管理与一键下线 |
 | 访问控制 | 按国家/省份白名单或黑名单放行，支持 IP/CIDR 清单、内网与管理员放行 |
 | 相似推荐 | 按类型 / 演员 / 评分 / 年份打分，电影只推电影、剧集只推剧集 |
-| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤 |
+| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤；合集海报/背景图按中文优先选择（TMDB 只标 zh，不区分简繁），默认每天 05:00 自动增量回填（设置页可改时间/关闭）；支持按媒体库查询合集与 Web UI 合集页按库筛选、媒体库页「本库合集」入口 |
 | 本地播放器 | 唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u |
 | 自带 Web UI | `/` 原生媒体界面，`/web/` 运维面板，均无前端框架 |
 | 单二进制 | Go 静态编译 + SQLite，镜像约 150MB（含 ffmpeg） |
@@ -994,10 +994,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.2**。
+当前版本 **v1.24.3**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.3 | 合集优化：合集详情改用 `/collection/{id}/images` 按中文优先选海报/背景图（中文 → 无字 → 英文 → 详情默认，TMDB 图片只标 zh 不区分简繁），且先落名称/简介再下载图片、图片失败不拖住整条同步；迁移 0078 新增 `collections.details_version`（当前版本 1，存量合集自动重刷一次中文图，手动改过的名称/自定义封面锁仍保护）；新增每日自动增量回填任务 `collections`（`collection_daily_at`，默认每天 05:00，设置页可改时间或填 off 关闭，任务行显示定时与下次运行时间并可一键启停，合集总开关/自动合集开关关闭或未配 TMDB Key 时跳过）；修复按媒体库查询合集（`ParentId=<库ID>&IncludeItemTypes=BoxSet` 只返回该库内可见成员 ≥2 的合集并校验库权限，不再退化成全局合集），运维面板合集管理新增按媒体库筛选，自带 Web UI 合集页新增媒体库筛选与媒体库页「本库合集」入口；静态资源版本 `style.css?v=154`、`app.js?v=154`、`app.css?v=44`、`app.js?v=37` |
 | v1.24.2 | 列表接口补外挂字幕与默认字幕索引：媒体库、最近添加、继续观看、搜索、合集及 `/Shows/{id}/Episodes` 的 `MediaSources` 现在与详情一致，返回外挂字幕轨（`IsExternal`、`DeliveryUrl`、`Index=10000+i`）和 `DefaultSubtitleStreamIndex`，修复 SenPlayer 等直接用列表条目渲染的「媒体信息」不显示外挂字幕；外挂字幕目录扫描改为按目录去重并加 60 秒 TTL 缓存（同目录多片源只读一次），列表一页片源去重后超过 32 个目录时整页跳过（电影库网格等，详情页仍完整返回），单个片源最多返回 16 条；新增 `TestShowEpisodesCarriesExternalSubtitles` / `TestListAllowsExternalSubtitlesDirBudget` / `TestFindSubtitlesCachesDirScan` |
 | v1.24.1 | 卡片底部年份/集数行被裁切修复（纯 CSS/HTML 资源改动）：`.pgrid`/`.grid` 里的卡片原先用 `content-visibility: auto`，它会附带 paint containment 并把卡片内容按圆角边框裁剪，卡片尺寸取缓存时会把底部年份行（卡片左下圆角处）裁掉；containment 改挂到 `.poster`（本身已有圆角与 `overflow: hidden`），卡片本体不再裁剪标题/年份；`.card-meta` 行高与最小高度 15px→17px，仅横向裁剪（`overflow-x: clip; overflow-y: visible`，老浏览器回退 `hidden`），12px 中文字上下伸笔画不再被切；影响首页「最近添加」、详情页「相似推荐」、媒体库/合集/收藏/搜索卡片网格；静态资源版本 `app.css?v=43` |
 | v1.24.0 | 合集管理单部合集死链修复：`/web/api/collections` 每行新增 `ClientVisible`（总开关/自动合集开关开启、未隐藏且成员数 ≥ 2，与客户端详情 `MinCollectionMembers=2` 口径一致）；运维面板「合集管理」中单部/空合集、已隐藏、来源开关关闭的合集名称不再链接到会 404 的客户端详情页，改为纯文本并显示「客户端不显示」徽标与原因提示，表格下方说明客户端只展示至少 2 部的合集；自带 Web UI 路由对 404 `item not found` 改为可读提示「内容不存在或未对外展示」；静态资源版本 `app.js?v=154`、`/app/app.js?v=36`；扩展合集可见性断言（`TestCollectionFeatureEndToEnd` / `TestCollectionScopeFixes`） |

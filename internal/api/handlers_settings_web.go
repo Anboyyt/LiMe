@@ -130,8 +130,15 @@ func (h *Handler) fillScheduleSettingsView(out map[string]any) {
 	if scrapeDaily == "" {
 		scrapeDaily = h.cfg.ScrapeDailyAt
 	}
+	colDaily, _ := h.db.GetSetting("collection_daily_at")
+	if strings.TrimSpace(colDaily) == "" {
+		colDaily = DefaultCollectionDailyAt
+	} else if strings.EqualFold(strings.TrimSpace(colDaily), "off") {
+		colDaily = "off"
+	}
 	out["ScanDailyAt"] = scanDaily
 	out["ScrapeDailyAt"] = scrapeDaily
+	out["CollectionDailyAt"] = colDaily
 	out["RealtimeMonitor"] = h.realtime != nil && h.realtime.Enabled()
 }
 
@@ -267,11 +274,12 @@ func (h *Handler) settingDurationLabel(key string, def time.Duration) string {
 
 // webSettingsPayload 是 PUT /web/api/settings 的请求体，指针字段为 nil 表示不改。
 type webSettingsPayload struct {
-	ApiKey        *string `json:"ApiKey"`
-	ClearKeys     *bool   `json:"ClearKeys"`
-	Proxy         *string `json:"Proxy"`
-	ScanDailyAt   *string `json:"ScanDailyAt"`
-	ScrapeDailyAt *string `json:"ScrapeDailyAt"`
+	ApiKey            *string `json:"ApiKey"`
+	ClearKeys         *bool   `json:"ClearKeys"`
+	Proxy             *string `json:"Proxy"`
+	ScanDailyAt       *string `json:"ScanDailyAt"`
+	ScrapeDailyAt     *string `json:"ScrapeDailyAt"`
+	CollectionDailyAt *string `json:"CollectionDailyAt"`
 	// 单次刮削时长上限（秒），0 表示不限。
 	ScrapeTimeoutSeconds *int `json:"ScrapeTimeoutSeconds"`
 	// 海报下载尺寸：w342 / w500 / w780 / original。
@@ -486,6 +494,19 @@ func (h *Handler) applyDailyTimes(p *webSettingsPayload) error {
 			return badSetting("每日刮削时间格式应为 HH:MM")
 		}
 		if err := h.saveSetting("scrape_daily_at", at); err != nil {
+			return err
+		}
+	}
+	if p.CollectionDailyAt != nil {
+		v := strings.TrimSpace(*p.CollectionDailyAt)
+		if v == "" || strings.EqualFold(v, "off") {
+			v = "off"
+		} else if at, ok := normalizeDailyTime(v); ok {
+			v = at
+		} else {
+			return badSetting("合集回填时间格式应为 HH:MM，或 off 表示关闭")
+		}
+		if err := h.saveSetting("collection_daily_at", v); err != nil {
 			return err
 		}
 	}

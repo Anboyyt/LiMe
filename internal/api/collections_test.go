@@ -561,3 +561,125 @@ func TestWebCollectionsPagingAndSearch(t *testing.T) {
 		t.Fatalf("manual filter = %v", manual)
 	}
 }
+
+func TestCollectionLibraryScopedQuery(t *testing.T) {
+	env, viewer, vtok := newAuthedEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("libcoladmin", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atok, err := env.db.CreateToken(admin.ID, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libTV, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*store.Item{
+		{ID: "a1", LibraryID: libA.ID, ParentID: libA.ID, Type: store.TypeMovie, Name: "A1", PremiereDate: "2001-01-01"},
+		{ID: "a2", LibraryID: libA.ID, ParentID: libA.ID, Type: store.TypeMovie, Name: "A2", PremiereDate: "2002-01-01"},
+		{ID: "b1", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "B1", PremiereDate: "2003-01-01"},
+		{ID: "b2", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "B2", PremiereDate: "2004-01-01"},
+		{ID: "t1", LibraryID: libTV.ID, ParentID: libTV.ID, Type: store.TypeSeries, Name: "T1"},
+	} {
+		if err := env.db.UpsertItem(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(name, items string) string {
+		t.Helper()
+		res := colDecode(t, colDo(t, env, http.MethodPost, "/web/api/collections", atok,
+			`{"Name":"`+name+`","ItemIds":[`+items+`]}`))
+		item, _ := res["Item"].(map[string]any)
+		id, _ := item["Id"].(string)
+		if id == "" {
+			t.Fatalf("create %s failed: %v", name, res)
+		}
+		return id
+	}
+	colA := create("A合集", `"a1","a2"`)
+	colB := create("B合集", `"b1","b2"`)
+	colCross := create("跨库合集", `"a1","b1"`)
+	colSingle := create("A单成员", `"a1"`)
+	// 自动合集也遵守同样的库范围过滤。
+	autoCol, err := env.db.UpsertTMDBCollection("700", "A自动系列", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a1", "a2"} {
+		if err := env.db.LinkItemCollection(id, autoCol.ID, store.CollectionSourceTMDB); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	idsOf := func(query string, token string) map[string]bool {
+		t.Helper()
+		got := colDecode(t, colDo(t, env, http.MethodGet, query, token, ""))
+		out := map[string]bool{}
+		for _, it := range colItems(t, got) {
+			out[it["Id"].(string)] = true
+		}
+		return out
+	}
+
+	// 按媒体库查合集：只返回该库内可见成员 ≥2 的合集（单成员、别库合集、
+	// 跨库但本库只有 1 部成员的合集都不算）。
+	gotA := idsOf("/Items?ParentId="+libA.ID+"&IncludeItemTypes=BoxSet", atok)
+	if len(gotA) != 2 || !gotA[colA] || !gotA[autoCol.ID] {
+		t.Fatalf("library A collections = %v, want A合集/A自动系列", gotA)
+	}
+	if gotA[colB] || gotA[colCross] || gotA[colSingle] {
+		t.Fatalf("library A collections leaked: %v", gotA)
+	}
+	gotB := idsOf("/Items?ParentId="+libB.ID+"&IncludeItemTypes=BoxSet", atok)
+	if len(gotB) != 1 || !gotB[colB] {
+		t.Fatalf("library B collections = %v, want B合集 only", gotB)
+	}
+	// 全局合集视图仍返回所有可见合集（跨库合集全局有 2 部成员，仍可见）。
+	gotAll := idsOf("/Items?IncludeItemTypes=BoxSet", atok)
+	if len(gotAll) != 4 || !gotAll[colA] || !gotAll[colB] || !gotAll[colCross] || !gotAll[autoCol.ID] {
+		t.Fatalf("global collections = %v", gotAll)
+	}
+	// 不存在的 ParentId 返回空，不能退化成全局列表。
+	if got := idsOf("/Items?ParentId=no-such-library&IncludeItemTypes=BoxSet", atok); len(got) != 0 {
+		t.Fatalf("unknown library collections = %v", got)
+	}
+	// 普通库内影片查询不受影响。
+	moviesA := colDecode(t, colDo(t, env, http.MethodGet, "/Items?ParentId="+libA.ID+"&Recursive=true&IncludeItemTypes=Movie", atok, ""))
+	if len(colItems(t, moviesA)) != 2 {
+		t.Fatalf("library A movies = %v", moviesA)
+	}
+
+	// 受限账号：只能按有权库查合集；查无权库返回空。
+	if err := env.db.SetLibraryAccess(viewer.ID, []string{libB.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := idsOf("/Items?ParentId="+libA.ID+"&IncludeItemTypes=BoxSet", vtok); len(got) != 0 {
+		t.Fatalf("restricted user library A collections = %v", got)
+	}
+	gotViewerB := idsOf("/Items?ParentId="+libB.ID+"&IncludeItemTypes=BoxSet", vtok)
+	if len(gotViewerB) != 1 || !gotViewerB[colB] {
+		t.Fatalf("restricted user library B collections = %v, want B合集 only", gotViewerB)
+	}
+
+	// 运维面板合集管理同样支持按库筛选（包含单成员，便于管理）。
+	adminA := colItems(t, colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?library="+libA.ID+"&limit=50", atok, "")))
+	if len(adminA) != 4 {
+		t.Fatalf("admin library A collections = %v", adminA)
+	}
+	for _, it := range adminA {
+		if it["Id"] == colB {
+			t.Fatalf("admin library A list leaked B collection: %v", adminA)
+		}
+	}
+}

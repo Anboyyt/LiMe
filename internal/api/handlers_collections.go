@@ -113,6 +113,20 @@ func (h *Handler) tryQueryCollections(w http.ResponseWriter, r *http.Request, us
 		return false
 	}
 	if wantsCollections {
+		// ParentId 不是合集视图时必须是真实媒体库：客户端按媒体库查合集
+		// （ParentId=<库ID>&IncludeItemTypes=BoxSet）只返回该库内可见成员 ≥2 的
+		// 合集；不存在的 ID 返回空，不能退化成全局合集列表。
+		if q.ParentID != "" && q.ParentID != collectionsViewID {
+			lib, err := h.db.GetLibrary(q.ParentID)
+			if err != nil || lib == nil {
+				writeJSON(w, http.StatusOK, dto.QueryResult{
+					Items:            []*dto.BaseItemDto{},
+					TotalRecordCount: 0,
+					StartIndex:       q.StartIndex,
+				})
+				return true
+			}
+		}
 		h.writeCollectionList(w, r, user, q, allowed, all)
 		return true
 	}
@@ -128,8 +142,21 @@ func (h *Handler) tryQueryCollections(w http.ResponseWriter, r *http.Request, us
 }
 
 // writeCollectionList 输出当前用户可见的合集列表。
+// ParentId 为某个媒体库 ID 时，结果限定为该库内可见成员 ≥2 的合集，
+// 并检查用户是否有权访问该库（受限账号不能借按库查询看到无权库的合集）。
 func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, user *store.User, q store.ItemQuery, allowed []string, all bool) {
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
+	if q.ParentID != "" && q.ParentID != collectionsViewID {
+		if !h.canAccessLibrary(user, q.ParentID) {
+			writeJSON(w, http.StatusOK, dto.QueryResult{
+				Items:            []*dto.BaseItemDto{},
+				TotalRecordCount: 0,
+				StartIndex:       q.StartIndex,
+			})
+			return
+		}
+		libIDs = []string{q.ParentID}
+	}
 	sortBy := ""
 	if len(q.SortBy) > 0 {
 		sortBy = q.SortBy[0]

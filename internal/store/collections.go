@@ -24,6 +24,9 @@ const (
 	// MinCollectionMembers 是合集对外展示的最少成员数：只有 1 部影片的
 	// 合集没有意义，列表和详情都自动隐藏。
 	MinCollectionMembers = 2
+	// CollectionDetailsVersion 是合集详情/图片的当前结构版本。版本低于它的
+	// 合集会被回填任务重新拉一次详情（例如 v2 起海报/背景图改为中文优先）。
+	CollectionDetailsVersion = 1
 )
 
 type Collection struct {
@@ -42,6 +45,8 @@ type Collection struct {
 	Source          string
 	Hidden          bool
 	MetadataChecked bool
+	// DetailsVersion 是详情结构版本，低于 CollectionDetailsVersion 时回填会重拉。
+	DetailsVersion int
 	// NameLocked 为 true 表示管理员在面板改过名称，TMDB 回填/重刮不再覆盖。
 	NameLocked bool
 	CreatedAt  time.Time
@@ -53,16 +58,16 @@ type Collection struct {
 }
 
 const collectionColumns = `id, tmdb_id, name, sort_name, sort_key, overview, poster_path, backdrop_path,
-  source, hidden, metadata_checked, name_locked, poster_locked, backdrop_locked, created_at, updated_at`
+  source, hidden, metadata_checked, name_locked, poster_locked, backdrop_locked, created_at, updated_at, details_version`
 
 // collectionColumnsC 是带 c. 前缀的列清单，用于和 item_collections/items 联表时避免 id 歧义。
 const collectionColumnsC = `c.id, c.tmdb_id, c.name, c.sort_name, c.sort_key, c.overview, c.poster_path, c.backdrop_path,
-  c.source, c.hidden, c.metadata_checked, c.name_locked, c.poster_locked, c.backdrop_locked, c.created_at, c.updated_at`
+  c.source, c.hidden, c.metadata_checked, c.name_locked, c.poster_locked, c.backdrop_locked, c.created_at, c.updated_at, c.details_version`
 
 // collectionScanState 收集合集行里的布尔/时间列，避免扫描辅助的参数越拉越长。
 type collectionScanState struct {
 	hidden, checked, nameLocked, posterLocked, backdropLocked int
-	createdAt, updated                                        int64
+	createdAt, updated, detailsVersion                        int64
 }
 
 // collectionScanDest 返回按 collectionColumns 顺序的 Scan 目标；extra 追加在末尾。
@@ -70,13 +75,14 @@ func collectionScanDest(c *Collection, st *collectionScanState, extra ...any) []
 	dest := []any{&c.ID, &c.TmdbID, &c.Name, &c.SortName, &c.SortKey, &c.Overview,
 		&c.PosterPath, &c.BackdropPath, &c.Source,
 		&st.hidden, &st.checked, &st.nameLocked, &st.posterLocked, &st.backdropLocked,
-		&st.createdAt, &st.updated}
+		&st.createdAt, &st.updated, &st.detailsVersion}
 	return append(dest, extra...)
 }
 
 func finishCollectionScan(c *Collection, st collectionScanState) {
 	c.Hidden = st.hidden != 0
 	c.MetadataChecked = st.checked != 0
+	c.DetailsVersion = int(st.detailsVersion)
 	c.NameLocked = st.nameLocked != 0
 	c.PosterLocked = st.posterLocked != 0
 	c.BackdropLocked = st.backdropLocked != 0
@@ -195,9 +201,9 @@ ON CONFLICT(id) DO UPDATE SET
 	return d.GetCollection(id)
 }
 
-// UpdateCollectionDetails 写入合集详情（简介、海报、背景图），并标记已拉取。
-// 名称被管理员锁定（name_locked）时保留管理员的名称；封面被自定义上传锁定
-// （poster_locked / backdrop_locked）时保留上传的图，避免回填覆盖。
+// UpdateCollectionDetails 写入合集详情文字（名称、简介）并标记已拉取当前版本。
+// 传入空字符串表示保留旧值（先落文字、图片下载失败也不影响名称/简介保存）；
+// 名称被管理员锁定（name_locked）时保留管理员的名称。
 func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string) error {
 	now := time.Now().Unix()
 	cur, err := d.GetCollection(id)
@@ -224,8 +230,31 @@ func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string
 	if newName != cur.Name {
 		newSortKey = collectionSortKey(newName)
 	}
-	_, err = d.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, poster_path = ?, backdrop_path = ?, metadata_checked = 1, updated_at = ? WHERE id = ?`,
-		newName, newName, newSortKey, newOverview, newPoster, newBackdrop, now, id)
+	_, err = d.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, poster_path = ?, backdrop_path = ?, metadata_checked = 1, details_version = ?, updated_at = ? WHERE id = ?`,
+		newName, newName, newSortKey, newOverview, newPoster, newBackdrop, CollectionDetailsVersion, now, id)
+	return err
+}
+
+// UpdateCollectionArtwork 只更新合集海报/背景图路径（尊重自定义图锁定），
+// 不改变同步状态。详情刷新时先保存文字元数据，再单独补图，图片失败不拖住文字。
+func (d *DB) UpdateCollectionArtwork(id, poster, backdrop string) error {
+	cur, err := d.GetCollection(id)
+	if err != nil {
+		return err
+	}
+	newPoster := cur.PosterPath
+	if strings.TrimSpace(poster) != "" && !cur.PosterLocked {
+		newPoster = poster
+	}
+	newBackdrop := cur.BackdropPath
+	if strings.TrimSpace(backdrop) != "" && !cur.BackdropLocked {
+		newBackdrop = backdrop
+	}
+	if newPoster == cur.PosterPath && newBackdrop == cur.BackdropPath {
+		return nil
+	}
+	_, err = d.Exec(`UPDATE collections SET poster_path = ?, backdrop_path = ?, updated_at = ? WHERE id = ?`,
+		newPoster, newBackdrop, time.Now().Unix(), id)
 	return err
 }
 
@@ -259,8 +288,8 @@ func (d *DB) SetCollectionImage(id, imageType, rel string) error {
 // MarkCollectionDetailsChecked 把合集标记为详情已处理（如 TMDB 已删除该合集的 404），
 // 避免每次回填都重复请求同一个不存在的合集。
 func (d *DB) MarkCollectionDetailsChecked(id string) error {
-	_, err := d.Exec(`UPDATE collections SET metadata_checked = 1, updated_at = ? WHERE id = ?`,
-		time.Now().Unix(), id)
+	_, err := d.Exec(`UPDATE collections SET metadata_checked = 1, details_version = ?, updated_at = ? WHERE id = ?`,
+		CollectionDetailsVersion, time.Now().Unix(), id)
 	return err
 }
 
@@ -413,9 +442,9 @@ func (d *DB) CollectionsNeedingDetails(afterCreated int64, afterID string, limit
 		limit = 100
 	}
 	rows, err := d.Query(`SELECT `+collectionColumns+` FROM collections
-WHERE source = ? AND tmdb_id <> '' AND metadata_checked = 0
+WHERE source = ? AND tmdb_id <> '' AND (metadata_checked = 0 OR details_version < ?)
   AND (created_at > ? OR (created_at = ? AND id > ?))
-ORDER BY created_at, id LIMIT ?`, CollectionSourceTMDB, afterCreated, afterCreated, afterID, limit)
+ORDER BY created_at, id LIMIT ?`, CollectionSourceTMDB, CollectionDetailsVersion, afterCreated, afterCreated, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -431,11 +460,11 @@ ORDER BY created_at, id LIMIT ?`, CollectionSourceTMDB, afterCreated, afterCreat
 	return out, rows.Err()
 }
 
-// CountCollectionsNeedingDetails 返回待拉取详情/图片的自动合集数。
+// CountCollectionsNeedingDetails 返回待拉取详情/图片的自动合集数（含低版本待重刷）。
 func (d *DB) CountCollectionsNeedingDetails() (int, error) {
 	var n int
-	err := d.QueryRow(`SELECT COUNT(*) FROM collections WHERE source = ? AND tmdb_id <> '' AND metadata_checked = 0`,
-		CollectionSourceTMDB).Scan(&n)
+	err := d.QueryRow(`SELECT COUNT(*) FROM collections WHERE source = ? AND tmdb_id <> '' AND (metadata_checked = 0 OR details_version < ?)`,
+		CollectionSourceTMDB, CollectionDetailsVersion).Scan(&n)
 	return n, err
 }
 

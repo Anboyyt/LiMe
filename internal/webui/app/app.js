@@ -260,8 +260,10 @@
     const hash = location.hash || '#/';
     // 媒体库不再挤在顶栏，统一放到首页的封面卡片区。
     const links = [`<a href="#/" class="${hash === '#/' ? 'active' : ''}">首页</a>`];
+    // #/collections/<库ID> 是按媒体库筛选后的合集页，导航仍高亮「合集」。
+    const onCollections = hash === '#/collections' || hash.startsWith('#/collections/');
     if (state.ui.collectionsEnabled) {
-      links.push(`<a href="#/collections" class="${hash === '#/collections' ? 'active' : ''}">合集</a>`);
+      links.push(`<a href="#/collections" class="${onCollections ? 'active' : ''}">合集</a>`);
     }
     links.push(`<a href="#/favorites" class="${hash === '#/favorites' ? 'active' : ''}">收藏</a>`);
     $('#nav').innerHTML = links.join('');
@@ -272,7 +274,7 @@
     document.querySelectorAll('[data-mnav]').forEach((el) => {
       const key = el.dataset.mnav;
       const active = key === 'home' ? hash === '#/' || hash === '#'
-        : key === 'collections' ? hash === '#/collections'
+        : key === 'collections' ? onCollections
         : key === 'favorites' ? hash === '#/favorites'
         : key === 'search' ? hash.startsWith('#/search') : false;
       el.classList.toggle('active', active);
@@ -708,7 +710,7 @@
         case 'genre': await renderBrowse('genre', decodeURIComponent(arg), seq); break;
         case 'person': await renderBrowse('person', decodeURIComponent(arg), seq); break;
         case 'favorites': await renderFavorites(seq); break;
-        case 'collections': await renderCollections(seq); break;
+        case 'collections': await renderCollections(seq, decodeURIComponent(arg)); break;
         default: await renderHome(seq);
       }
     } catch (e) {
@@ -978,27 +980,49 @@
   }
 
   // ---------- 合集 ----------
-  async function renderCollections(seq) {
+  // libId 可选：从媒体库页点「本库合集」进来时按该库过滤，只显示库里可见成员
+  // ≥2 的合集（服务端按 ParentId=库ID 过滤）；也可以用页头下拉切换媒体库。
+  async function renderCollections(seq, libId) {
     if (!state.ui.collectionsEnabled) {
       view.innerHTML = '<div class="empty">合集功能已在运维面板关闭</div>';
       return;
     }
-    const data = await api('/Items?' + new URLSearchParams({
+    if (!state.views.length) await loadViews();
+    if (seq !== undefined && seq !== routeSeq) return;
+    const movieLibs = state.views.filter((v) => v.CollectionType !== 'tvshows');
+    const activeLib = libId && movieLibs.some((v) => v.Id === libId) ? libId : '';
+    const params = new URLSearchParams({
       Recursive: 'true',
       IncludeItemTypes: 'BoxSet',
       SortBy: 'SortName',
       SortOrder: 'Ascending',
       Limit: '300',
-    }));
+    });
+    if (activeLib) params.set('ParentId', activeLib);
+    const data = await api('/Items?' + params);
     if (seq !== undefined && seq !== routeSeq) return;
     const items = data.Items || [];
     const total = data.TotalRecordCount || items.length;
+    const libSelect = movieLibs.length > 1
+      ? `<select id="colLibFilter" aria-label="按媒体库筛选">
+          <option value="">全部媒体库</option>
+          ${movieLibs.map((v) => `<option value="${esc(v.Id)}" ${v.Id === activeLib ? 'selected' : ''}>${esc(v.Name)}</option>`).join('')}
+        </select>`
+      : '';
+    const emptyHTML = activeLib
+      ? '<div class="empty">这个媒体库里还没有合集<br><span class="muted">合集至少需要 2 部同系列电影，且未被隐藏</span></div>'
+      : '<div class="empty">还没有合集<br><span class="muted">在运维面板「合集」里可以手动创建；也可以在设置里开启 TMDB 自动合集后运行合集回填</span></div>';
     view.innerHTML = `<div class="page">
-      <div class="page-head"><h1>合集</h1><span class="muted">共 ${total} 个</span></div>
-      ${items.length
-        ? `<div class="grid">${items.map(card).join('')}</div>`
-        : `<div class="empty">还没有合集<br><span class="muted">在运维面板「合集」里可以手动创建；也可以在设置里开启 TMDB 自动合集后运行合集回填</span></div>`}
+      <div class="page-head"><h1>合集</h1><span class="muted">共 ${total} 个</span>${libSelect}</div>
+      ${items.length ? `<div class="grid">${items.map(card).join('')}</div>` : emptyHTML}
     </div>`;
+    const sel = $('#colLibFilter');
+    if (sel) {
+      sel.onchange = () => {
+        const v = sel.value;
+        location.hash = v ? `#/collections/${encodeURIComponent(v)}` : '#/collections';
+      };
+    }
     window.scrollTo({ top: restoreScrollY || 0 });
   }
 
@@ -1095,6 +1119,8 @@
       <div class="page library-page">
         <div class="page-head library-toolbar">
           ${sortButtons}
+          ${type === 'Movie' && state.ui.collectionsEnabled
+            ? `<a class="btn" href="#/collections/${encodeURIComponent(id)}">本库合集</a>` : ''}
           <span class="muted" id="listMeta"></span>
         </div>
         <div class="grid" id="grid"></div>

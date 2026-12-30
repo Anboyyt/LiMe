@@ -61,12 +61,25 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 			http.NotFound(w, r) // TMDB 上已不存在的电影 ID
 		case "/collection/10":
 			_, _ = w.Write([]byte(`{"id":10,"name":"系列一","overview":"系列一简介","poster_path":"/cp10.jpg","backdrop_path":"/cb10.jpg","parts":[]}`))
+		case "/collection/10/images":
+			// 中文图优先于英文图和无字图。
+			_, _ = w.Write([]byte(`{"id":10,
+				"posters":[{"file_path":"/en10.jpg","iso_639_1":"en","vote_average":5.9,"width":2000},
+				           {"file_path":"/zh10.jpg","iso_639_1":"zh","vote_average":5.2,"width":1000}],
+				"backdrops":[{"file_path":"/none10.jpg","iso_639_1":null,"vote_average":5.9,"width":1920},
+				             {"file_path":"/zh10b.jpg","iso_639_1":"zh","vote_average":5.0,"width":1920}]}`))
 		case "/collection/20":
 			_, _ = w.Write([]byte(`{"id":20,"name":"系列二","overview":"","poster_path":"/cp20.jpg","backdrop_path":"","parts":[]}`))
-		case "/w780/cp10.jpg", "/w780/cp20.jpg":
+		case "/w780/cp10.jpg", "/w780/cp20.jpg", "/w780/en10.jpg":
 			_, _ = w.Write([]byte("POSTER"))
+		case "/w780/zh10.jpg":
+			_, _ = w.Write([]byte("ZH-POSTER"))
 		case "/original/cb10.jpg":
 			_, _ = w.Write([]byte("BACKDROP"))
+		case "/original/none10.jpg":
+			_, _ = w.Write([]byte("NONE-BACKDROP"))
+		case "/original/zh10b.jpg":
+			_, _ = w.Write([]byte("ZH-BACKDROP"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -160,6 +173,16 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(c10.BackdropPath))); err != nil {
 		t.Fatalf("backdrop file missing: %v", err)
+	}
+	// 有中文图时必须优先中文图，而不是 TMDB 详情默认图和英文图。
+	if b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(c10.PosterPath))); err != nil || string(b) != "ZH-POSTER" {
+		t.Fatalf("collection 10 poster = %q, err=%v, want ZH-POSTER", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(c10.BackdropPath))); err != nil || string(b) != "ZH-BACKDROP" {
+		t.Fatalf("collection 10 backdrop = %q, err=%v, want ZH-BACKDROP", b, err)
+	}
+	if c10.DetailsVersion != store.CollectionDetailsVersion {
+		t.Fatalf("collection 10 details_version = %d, want %d", c10.DetailsVersion, store.CollectionDetailsVersion)
 	}
 	c20 := byItem["m3"][0]
 	if !c20.MetadataChecked || c20.PosterPath == "" || c20.BackdropPath != "" {

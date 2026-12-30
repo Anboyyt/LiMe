@@ -523,3 +523,63 @@ func TestUpdateManualCollectionAtomic(t *testing.T) {
 		t.Fatalf("missing collection err = %v", err)
 	}
 }
+
+func TestCollectionDetailsVersionAndArtwork(t *testing.T) {
+	db := newTestDB(t)
+	c, err := db.UpsertTMDBCollection("500", "系列", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateCollectionDetails(c.ID, "系列", "简介", "images/p1.jpg", "images/b1.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetCollection(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.MetadataChecked || got.DetailsVersion != CollectionDetailsVersion {
+		t.Fatalf("details flags = %+v", got)
+	}
+	if got.PosterPath != "images/p1.jpg" || got.BackdropPath != "images/b1.jpg" || got.Overview != "简介" {
+		t.Fatalf("details = %+v", got)
+	}
+	if n, err := db.CountCollectionsNeedingDetails(); err != nil || n != 0 {
+		t.Fatalf("needing details = %d, err = %v", n, err)
+	}
+	// 旧版本合集即使已标记同步，也要重新拉详情（中文图重刷）。
+	if _, err := db.Exec(`UPDATE collections SET details_version = 0 WHERE id = ?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.CountCollectionsNeedingDetails(); err != nil || n != 1 {
+		t.Fatalf("old version needing details = %d, err = %v", n, err)
+	}
+	pending, err := db.CollectionsNeedingDetails(0, "", 10)
+	if err != nil || len(pending) != 1 || pending[0].ID != c.ID || pending[0].DetailsVersion != 0 {
+		t.Fatalf("pending = %+v, err = %v", pending, err)
+	}
+	// 404 标记同样推进版本，不会反复重拉。
+	if err := db.MarkCollectionDetailsChecked(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.CountCollectionsNeedingDetails(); err != nil || n != 0 {
+		t.Fatalf("after 404 mark needing details = %d, err = %v", n, err)
+	}
+	// 图片单独更新：尊重自定义图锁定，空参数不覆盖已有图。
+	if err := db.SetCollectionImage(c.ID, "primary", "custom/p.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateCollectionArtwork(c.ID, "images/new.jpg", "images/newb.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetCollection(c.ID)
+	if got.PosterPath != "custom/p.jpg" || got.BackdropPath != "images/newb.jpg" {
+		t.Fatalf("after artwork update = %+v", got)
+	}
+	if err := db.UpdateCollectionArtwork(c.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetCollection(c.ID)
+	if got.PosterPath != "custom/p.jpg" || got.BackdropPath != "images/newb.jpg" {
+		t.Fatalf("empty artwork should keep old = %+v", got)
+	}
+}
