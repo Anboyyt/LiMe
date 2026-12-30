@@ -20,12 +20,16 @@ import (
 //	DELETE /web/api/collections/{id}     删除手动合集
 
 type webCollectionItem struct {
-	Id              string `json:"Id"`
-	Name            string `json:"Name"`
-	Overview        string `json:"Overview"`
-	Source          string `json:"Source"`
-	TmdbId          string `json:"TmdbId"`
-	Hidden          bool   `json:"Hidden"`
+	Id       string `json:"Id"`
+	Name     string `json:"Name"`
+	Overview string `json:"Overview"`
+	Source   string `json:"Source"`
+	TmdbId   string `json:"TmdbId"`
+	Hidden   bool   `json:"Hidden"`
+	// ClientVisible 表示该合集在客户端（WebUI / Jellyfin / Emby）是否可见：
+	// 总开关/来源开关开启、未隐藏且成员数 ≥ MinCollectionMembers。管理端列表
+	// 仍展示单部/空合集，但名称不再链接到会 404 的客户端详情页。
+	ClientVisible   bool   `json:"ClientVisible"`
 	MemberCount     int    `json:"MemberCount"`
 	PlayedCount     int    `json:"PlayedCount"`
 	PosterTag       string `json:"PosterTag"`
@@ -66,6 +70,7 @@ func (h *Handler) webCollectionView(c *store.Collection, art store.CollectionArt
 		Source:          c.Source,
 		TmdbId:          c.TmdbID,
 		Hidden:          c.Hidden,
+		ClientVisible:   h.webCollectionClientVisible(c),
 		MemberCount:     c.MemberCount,
 		PlayedCount:     c.PlayedCount,
 		PosterTag:       posterTag,
@@ -74,6 +79,15 @@ func (h *Handler) webCollectionView(c *store.Collection, art store.CollectionArt
 		CreatedAt:       created.UTC().Format(time.RFC3339),
 		UpdatedAt:       updated.UTC().Format(time.RFC3339),
 	}
+}
+
+// webCollectionClientVisible 判断合集会不会出现在客户端（与 collectionDetailDto、
+// ListCollections 的默认过滤口径一致；管理端按全量成员数判断）。
+func (h *Handler) webCollectionClientVisible(c *store.Collection) bool {
+	if c == nil || !h.collectionsEnabled() || c.Hidden || !h.collectionSourceAllowed(c) {
+		return false
+	}
+	return c.MemberCount >= store.MinCollectionMembers
 }
 
 func (h *Handler) webCollectionViews(cols []*store.Collection) []webCollectionItem {

@@ -122,7 +122,7 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 	created := colDecode(t, rr)
 	item, _ := created["Item"].(map[string]any)
 	cid, _ := item["Id"].(string)
-	if cid == "" || item["Source"] != "manual" || item["MemberCount"].(float64) != 2 {
+	if cid == "" || item["Source"] != "manual" || item["MemberCount"].(float64) != 2 || item["ClientVisible"] != true {
 		t.Fatalf("created collection = %v", created)
 	}
 
@@ -250,6 +250,9 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 
 	// 11. 单个合集隐藏 / 恢复。
 	colDecode(t, colDo(t, env, http.MethodPut, "/web/api/collections/"+cid, atok, `{"Hidden":true}`))
+	if adminList := colItems(t, colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?search=我的合集", atok, ""))); len(adminList) != 1 || adminList[0]["ClientVisible"] != false {
+		t.Fatalf("hidden collection should not be client visible: %v", adminList)
+	}
 	if got := colDecode(t, colDo(t, env, http.MethodGet, "/Items?IncludeItemTypes=BoxSet", vtok, "")); len(colItems(t, got)) != 0 {
 		t.Fatalf("hidden list should be empty: %v", got)
 	}
@@ -409,11 +412,18 @@ func TestCollectionScopeFixes(t *testing.T) {
 		t.Fatalf("admin list should include small collections: %v", list)
 	}
 	counts := map[string]float64{}
+	visible := map[string]bool{}
 	for _, it := range items {
 		counts[it["Name"].(string)] = it["MemberCount"].(float64)
+		cv, _ := it["ClientVisible"].(bool)
+		visible[it["Name"].(string)] = cv
 	}
 	if counts["空合集"] != 0 || counts["单成员"] != 1 {
 		t.Fatalf("small collection counts = %v", counts)
+	}
+	// 单成员/空合集在客户端详情会 404，管理端必须标记为不可点，避免死链。
+	if visible["空合集"] || visible["单成员"] {
+		t.Fatalf("small collections should not be client visible: %v", visible)
 	}
 	if got := colDecode(t, colDo(t, env, http.MethodGet, "/Items?IncludeItemTypes=BoxSet", vtok, "")); len(colItems(t, got)) != 0 {
 		t.Fatalf("client list should hide small collections: %v", got)
@@ -421,6 +431,10 @@ func TestCollectionScopeFixes(t *testing.T) {
 
 	// 2. 图片兜底按用户库权限过滤：跨库合集 a1(A)+b1(B)，A 有图 B 没图。
 	crossID := webCreate(`{"Name":"跨库","ItemIds":["a1","b1"]}`)
+	crossList := colItems(t, colDecode(t, colDo(t, env, http.MethodGet, "/web/api/collections?search=跨库", atok, "")))
+	if len(crossList) != 1 || crossList[0]["ClientVisible"] != true {
+		t.Fatalf("multi-member collection should be client visible: %v", crossList)
+	}
 	imgDir := filepath.Join(env.cfg.DataDir, "images")
 	if err := os.MkdirAll(imgDir, 0o755); err != nil {
 		t.Fatal(err)

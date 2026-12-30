@@ -3018,11 +3018,22 @@
       const thumb = poster
         ? `<img class="col-thumb" loading="lazy" decoding="async" src="${esc(poster)}" alt="">`
         : `<span class="col-thumb col-thumb-ph">${esc((c.Name || '?').slice(0, 1))}</span>`;
+      const count = c.MemberCount || 0;
+      const clientVisible = c.ClientVisible === true;
+      const why = c.Hidden
+        ? '已隐藏，客户端不显示'
+        : count < 2
+          ? '少于 2 部的合集只在后台展示，客户端列表和详情都会隐藏'
+          : '合集总开关或自动合集开关已关闭，客户端不显示';
+      const name = clientVisible
+        ? `<a href="/#/item/${encodeURIComponent(c.Id)}" target="_blank" rel="noopener">${esc(c.Name)}</a>`
+        : `<span title="${esc(why)}">${esc(c.Name)}</span>`;
       return `<tr>
         <td>${thumb}</td>
         <td>
-          <a href="/#/item/${encodeURIComponent(c.Id)}" target="_blank" rel="noopener">${esc(c.Name)}</a>
+          ${name}
           ${c.Hidden ? '<span class="badge">已隐藏</span>' : ''}
+          ${!clientVisible && !c.Hidden ? `<span class="badge warn" title="${esc(why)}">客户端不显示</span>` : ''}
           ${c.Overview ? `<div class="muted mini col-ov" title="${esc(c.Overview)}">${esc(c.Overview)}</div>` : ''}
         </td>
         <td><span class="badge">${c.Source === 'tmdb' ? 'TMDB 自动' : '手动'}</span></td>
@@ -3086,6 +3097,7 @@
           <thead><tr><th>封面</th><th>名称</th><th>来源</th><th>成员</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
+        <p class="muted mini" style="margin:8px 0 0">客户端（WebUI / Jellyfin / Emby）只展示至少 2 部且未隐藏的合集；少于 2 部的单部/空合集只在后台管理，名称不可点击预览。</p>
         ${pager}
       </div>`;
   }

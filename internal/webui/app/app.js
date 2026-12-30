@@ -713,7 +713,10 @@
       }
     } catch (e) {
       if (seq !== routeSeq) return;
-      view.innerHTML = `<div class="empty">加载失败：${esc(e.message)}<br><br>
+      const raw = String((e && e.message) || '');
+      // 单部合集、已隐藏合集或已删除条目直接访问会 404，给用户可读提示。
+      const message = /^item not found$/i.test(raw.trim()) ? '内容不存在或未对外展示' : raw;
+      view.innerHTML = `<div class="empty">加载失败：${esc(message)}<br><br>
         <button class="btn" id="retryBtn">重试</button></div>`;
       const btn = $('#retryBtn');
       if (btn) btn.onclick = () => route();
