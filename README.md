@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -990,10 +990,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.0**。
+当前版本 **v1.24.1**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.1 | 卡片底部年份/集数行被裁切修复（纯 CSS/HTML 资源改动）：`.pgrid`/`.grid` 里的卡片原先用 `content-visibility: auto`，它会附带 paint containment 并把卡片内容按圆角边框裁剪，卡片尺寸取缓存时会把底部年份行（卡片左下圆角处）裁掉；containment 改挂到 `.poster`（本身已有圆角与 `overflow: hidden`），卡片本体不再裁剪标题/年份；`.card-meta` 行高与最小高度 15px→17px，仅横向裁剪（`overflow-x: clip; overflow-y: visible`，老浏览器回退 `hidden`），12px 中文字上下伸笔画不再被切；影响首页「最近添加」、详情页「相似推荐」、媒体库/合集/收藏/搜索卡片网格；静态资源版本 `app.css?v=43` |
 | v1.24.0 | 合集管理单部合集死链修复：`/web/api/collections` 每行新增 `ClientVisible`（总开关/自动合集开关开启、未隐藏且成员数 ≥ 2，与客户端详情 `MinCollectionMembers=2` 口径一致）；运维面板「合集管理」中单部/空合集、已隐藏、来源开关关闭的合集名称不再链接到会 404 的客户端详情页，改为纯文本并显示「客户端不显示」徽标与原因提示，表格下方说明客户端只展示至少 2 部的合集；自带 Web UI 路由对 404 `item not found` 改为可读提示「内容不存在或未对外展示」；静态资源版本 `app.js?v=154`、`/app/app.js?v=36`；扩展合集可见性断言（`TestCollectionFeatureEndToEnd` / `TestCollectionScopeFixes`） |
 | v1.23.53 | 合集封面写回（修复 LimeCine 等封面生成器给「合集」上传封面返回 404 `item not found`）：`POST\|PUT /Items/{id}/Images/{Primary\|Backdrop\|Thumb}` 与 `DELETE /Items/{id}/Images/{type}` 新增两类合集目标——「合集」视图（`/Views` 里 id=`collections` 的 CollectionFolder，图存 `data/library-images/collections-custom*`，优先于自动生成的合集视图封面，所有可见用户共用，`/Views` 与详情封面 tag 随上传变化，Thumb 与 Primary 同图）；单个合集（Jellyfin `BoxSet`，图存 `data/collection-images/`，写 `collections.poster_path` / `backdrop_path`，Thumb 走背景图字段；重新上传删旧文件，删除后清空并回落到成员图兜底）；迁移 `0077_collection_artwork_lock.sql` 给 `collections` 增加 `poster_locked` / `backdrop_locked`，客户端上传的合集封面加锁后 TMDB 回填/重刮不再覆盖（未锁定的另一字段照常补全，删除自定义图即解锁）；APNG 动态合集封面沿用先 204 再后台转 GIF 并更新路径、删除中间 PNG；新增 `TestUploadCollectionsViewImage` / `TestUploadBoxSetCollectionImage` / `TestUploadBoxSetCollectionAPNG` |
 | v1.23.52 | 运维面板「合集管理」列表折叠与搜索优化：合集列表改为服务端分页（默认每页 50 个，可选 50/100/200，上一页/下一页与「第 x–y 个，共 N 个」计数），不再一次拉取并渲染全部合集；名称/拼音/TMDB ID 搜索与来源筛选改走服务端查询（搜索框回车或点「筛选」即生效，下拉来源/每页条数自动刷新，筛选与翻页后回到列表顶部；当前页被删空自动退回最后一页，新建合集后重置分页与筛选）；`/web/api/collections` 默认 `limit` 从 500 降为 50、上限 200，且只对当前页合集查询封面兜底，接口与页面响应更快；静态资源版本 `style.css?v=153`、`app.js?v=153` |

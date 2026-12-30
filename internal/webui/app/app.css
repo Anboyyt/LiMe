@@ -900,11 +900,14 @@ input:focus {
   gap: 34px 22px;
 }
 .pgrid .card { flex: none; }
-/* 视口外的卡片跳过样式/布局计算；图片卸载由 JS 的 IntersectionObserver 处理。
-   contain-intrinsic-size 用 auto none：尺寸取上次记住的真实高度，
-   不用固定估值（卡片高度随列宽变化，估值偏差会让滚动条在滚动时跳动）。 */
-.pgrid .card,
-.grid .card { content-visibility: auto; contain-intrinsic-size: auto none; }
+/* 视口外的海报跳过样式/布局计算；图片卸载由 JS 的 IntersectionObserver 处理。
+   containment 必须挂在 .poster 而不是 .card：content-visibility 自带 paint containment，
+   会按元素边框（含圆角）裁剪内容；.card 底边紧贴年份行，卡片尺寸取缓存时会把
+   年份下半截裁掉（圆角正好压到行首）。.poster 本身已有 overflow:hidden 与圆角。
+   contain-intrinsic-size 用 auto none：尺寸取上次记住的真实尺寸，
+   不用固定估值（海报高度随列宽变化，估值偏差会让滚动条在滚动时跳动）。 */
+.pgrid .poster,
+.grid .poster { content-visibility: auto; contain-intrinsic-size: auto none; }
 .card {
   flex: 0 0 var(--card-w);
   min-width: 0;
@@ -1005,17 +1008,21 @@ input:focus {
 .card:hover .card-title { color: var(--accent-2); }
 .card-meta {
   margin-top: 2px;
-  /* 用 min-height 而不是 height：空 meta 仍占 15px（卡片等高），
+  /* 用 min-height 而不是 height：空 meta 仍占 17px（卡片等高），
      有内容时由 line-height 决定高度，12px 中文字的 ascender/descender 不会被裁掉。 */
-  min-height: 15px;
+  min-height: 17px;
   white-space: nowrap;
+  /* 只裁横向溢出：纵向必须 visible，否则 12px 中文字的下伸笔画会被截掉；
+     overflow: clip 是新语法，老浏览器退回上一行 hidden。 */
   overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   display: flex;
   align-items: center;
   gap: 6px;
-  /* 中文信息文本下限 12px；行高压到容器高度，避免 12px 字被 15px 盒子裁到。 */
+  /* 中文信息文本下限 12px；行高 17px 给足 12px 字的上下伸笔画空间。 */
   font-size: var(--fs-xs);
-  line-height: 15px;
+  line-height: 17px;
   letter-spacing: .06em;
   color: var(--muted);
 }
