@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -426,21 +427,54 @@ const (
 	maxListStreamSourcesLarge = 100
 )
 
-// listMediaSources 给列表响应生成片源信息。字段与详情保持一致（含轨道），
-// 但不扫外挂字幕：列表一次几十上百条，没必要挨个 stat 同目录。
+// maxExternalSubtitlesPerSource 单个片源最多返回多少条外挂字幕：同目录字幕
+// 文件异常多时（多语言/多版本堆叠）截断，避免详情与列表响应被撑大。
+const maxExternalSubtitlesPerSource = 16
+
+// maxListSubtitleDirs 列表响应最多为多少个不同目录扫描外挂字幕。
+// 剧集通常集中在少数几个季目录；电影库网格每部一个目录，超过预算就整页
+// 不扫，交给详情 /Items/{id} 补齐，避免一页触发上百次目录读取。
+const maxListSubtitleDirs = 32
+
+// listAllowsExternalSubtitles 判断这批列表片源是否值得扫外挂字幕。
+// 片源分布在超过 maxListSubtitleDirs 个目录时整页跳过，保证列表响应时间可控。
+func listAllowsExternalSubtitles(sourcesByItem map[string][]*store.MediaSource) bool {
+	if len(sourcesByItem) == 0 {
+		return false
+	}
+	dirs := make(map[string]struct{}, 8)
+	for _, srcs := range sourcesByItem {
+		for _, s := range srcs {
+			p := strings.TrimSpace(s.StrmPath)
+			if p == "" {
+				continue
+			}
+			dirs[filepath.Dir(p)] = struct{}{}
+			if len(dirs) > maxListSubtitleDirs {
+				return false
+			}
+		}
+	}
+	return len(dirs) > 0
+}
+
+// listMediaSources 给列表响应生成片源信息。字段与详情保持一致（含轨道、
+// 外挂字幕、默认字幕索引）。
 //
 // 客户端（SenPlayer 等）打开集详情时直接拿 Episodes 列表里这条渲染「媒体信息」，
-// 只给空 MediaStreams 会让剧集页永远没有视频/音频参数。
+// 只给空 MediaStreams 或漏掉外挂字幕，剧集页的媒体信息就缺视频/音频/字幕参数。
+// 外挂字幕按目录扫描（同目录只读一次 + 60 秒 TTL 缓存），目录过多时由
+// externalSubs 关闭，避免拖慢列表。
 //
 // Path/DirectStreamUrl 必须是客户端能直接请求的 URL。VidHub 会优先读
 // DirectStreamUrl（拿不到就自己拼地址，起播前多探测几轮），这里以前回的是
 // 服务器本地 .strm 路径，播放器拿到没法用。
-func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference, it *store.Item, srcs []*store.MediaSource, streamsBy map[string][]*store.MediaStream) []dto.MediaSourceDto {
+func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference, it *store.Item, srcs []*store.MediaSource, streamsBy map[string][]*store.MediaStream, externalSubs bool) []dto.MediaSourceDto {
 	srcs = h.orderSourcesWith(pref, srcs, streamsBy)
 	out := make([]dto.MediaSourceDto, 0, len(srcs))
 	for _, s := range srcs {
 		bitrate := sourceBitrate(s, it.RunTimeTicks)
-		ms, defaultAudio := h.mediaStreamDtos(nil, "", s, streamsBy[s.ID], bitrate, false)
+		ms, defaultAudio, defaultSubtitle := h.mediaStreamDtos(r, it.ID, s, streamsBy[s.ID], bitrate, externalSubs)
 		pathURL := h.sourcePath(r, it.ID, s.ID, s.URL)
 		directURL := h.mediaStreamURL(r, it.ID, s.ID)
 		// MediaPathStrm 下直接给 CDN 直链会绕开 PanSave，同播就失效了。
@@ -450,24 +484,25 @@ func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference,
 			}
 		}
 		out = append(out, dto.MediaSourceDto{
-			Protocol:                "Http",
-			Id:                      s.ID,
-			Path:                    pathURL,
-			DirectStreamUrl:         directURL,
-			Type:                    "Default",
-			Name:                    h.sourceDisplayName(s, streamsBy[s.ID], bitrate),
-			Container:               s.Container,
-			Size:                    s.Size,
-			Bitrate:                 bitrate,
-			IsRemote:                true,
-			SupportsDirectPlay:      true,
-			SupportsDirectStream:    true,
-			SupportsTranscoding:     false,
-			RunTimeTicks:            it.RunTimeTicks,
-			MediaStreams:            ms,
-			DefaultAudioStreamIndex: defaultAudio,
-			SupportsProbing:         true,
-			TranscodingSubProtocol:  "http",
+			Protocol:                   "Http",
+			Id:                         s.ID,
+			Path:                       pathURL,
+			DirectStreamUrl:            directURL,
+			Type:                       "Default",
+			Name:                       h.sourceDisplayName(s, streamsBy[s.ID], bitrate),
+			Container:                  s.Container,
+			Size:                       s.Size,
+			Bitrate:                    bitrate,
+			IsRemote:                   true,
+			SupportsDirectPlay:         true,
+			SupportsDirectStream:       true,
+			SupportsTranscoding:        false,
+			RunTimeTicks:               it.RunTimeTicks,
+			MediaStreams:               ms,
+			DefaultAudioStreamIndex:    defaultAudio,
+			DefaultSubtitleStreamIndex: defaultSubtitle,
+			SupportsProbing:            true,
+			TranscodingSubProtocol:     "http",
 		})
 	}
 	return out
@@ -674,6 +709,9 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		}
 		streamsBy = h.streamsForSources(items, sourcesByItem, streamLimit)
 	}
+	// 外挂字幕按目录数设预算：季目录通常只有几个，扫描有缓存；片源分散在
+	// 太多目录（电影库网格等）时整页跳过，详情页仍会补上。
+	scanExternalSubs := listAllowsExternalSubtitles(sourcesByItem)
 
 	// Fields=Chapters：整页一次查完，避免一页几百条 SQL。
 	var chaptersByItem map[string][]dto.ChapterInfoDto
@@ -784,12 +822,12 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 			}
 			if srcs := sourcesByItem[it.ID]; len(srcs) > 0 {
 				d.MediaSourceCount = len(srcs)
-				d.MediaSources = h.listMediaSources(r, pref, it, srcs, streamsBy)
+				d.MediaSources = h.listMediaSources(r, pref, it, srcs, streamsBy, scanExternalSubs)
 			}
 		case store.TypeMovie:
 			if srcs := sourcesByItem[it.ID]; len(srcs) > 0 {
 				d.MediaSourceCount = len(srcs)
-				d.MediaSources = h.listMediaSources(r, pref, it, srcs, streamsBy)
+				d.MediaSources = h.listMediaSources(r, pref, it, srcs, streamsBy, scanExternalSubs)
 			}
 		}
 		// 三处口径保持一致：用户策略、条目 CanDownload、下载端点。
@@ -1521,18 +1559,9 @@ func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaS
 // mediaSourceDtoWithStreams 复用已经批量查好的轨道，详情页多版本不用逐个查库。
 func (h *Handler) mediaSourceDtoWithStreams(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64, streams []*store.MediaStream) dto.MediaSourceDto {
 	bitrate := sourceBitrate(s, runtimeTicks)
-	ms, defaultAudio := h.mediaStreamDtos(r, itemID, s, streams, bitrate, true)
-
-	// 默认字幕索引：orderSubtitles 会把简体/繁体排到前面并标 IsDefault。
+	// 默认字幕索引：normalizeStreamDefaults 会把首选中文标成 IsDefault。
 	// 只给 IsDefault、不带 index 的客户端不会自己选中文字幕，会把索引补上。
-	var defaultSubtitle *int
-	for i := range ms {
-		if ms[i].Type == "Subtitle" && ms[i].IsDefault {
-			idx := ms[i].Index
-			defaultSubtitle = &idx
-			break
-		}
-	}
+	ms, defaultAudio, defaultSubtitle := h.mediaStreamDtos(r, itemID, s, streams, bitrate, true)
 
 	name := h.sourceDisplayName(s, streams, bitrate)
 	// Path 给 PanSave 观察（必须是 /strm 形状），DirectStreamUrl 才是客户端
@@ -1565,10 +1594,10 @@ func (h *Handler) mediaSourceDtoWithStreams(r *http.Request, itemID string, s *s
 	}
 }
 
-// mediaStreamDtos 把库里的轨道转成 Jellyfin DTO。
-// externalSubs=true 时顺带扫同目录外挂字幕（要 stat 目录，列表响应传 false）。
-// r 为 nil 时只可能是列表场景，此时 externalSubs 必为 false。
-func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.MediaSource, streams []*store.MediaStream, bitrate int64, externalSubs bool) ([]dto.MediaStreamDto, *int) {
+// mediaStreamDtos 把库里的轨道转成 Jellyfin DTO，并返回默认音频、默认字幕的
+// 轨道索引。externalSubs=true 时顺带扫同目录外挂字幕：目录扫描有 60 秒缓存，
+// 同目录多个片源只读一次；列表路径由调用方按目录预算决定是否开启。
+func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.MediaSource, streams []*store.MediaStream, bitrate int64, externalSubs bool) ([]dto.MediaStreamDto, *int, *int) {
 	ms := make([]dto.MediaStreamDto, 0, len(streams))
 
 	for _, st := range streams {
@@ -1659,7 +1688,11 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 
 	// 外挂字幕：同目录、同文件名的 .srt/.ass/.ssa/.vtt
 	if externalSubs && r != nil {
-		for i, sub := range strm.FindSubtitles(s.StrmPath) {
+		subs := strm.FindSubtitles(s.StrmPath)
+		if len(subs) > maxExternalSubtitlesPerSource {
+			subs = subs[:maxExternalSubtitlesPerSource]
+		}
+		for i, sub := range subs {
 			index := externalSubtitleIndexBase + i
 			ms = append(ms, dto.MediaStreamDto{
 				Type:                   "Subtitle",
@@ -1678,7 +1711,19 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 		}
 	}
 
-	return normalizeStreamDefaults(ms)
+	ms, defaultAudio := normalizeStreamDefaults(ms)
+	return ms, defaultAudio, defaultSubtitleIndex(ms)
+}
+
+// defaultSubtitleIndex 返回被 normalizeStreamDefaults 标成默认的字幕索引。
+func defaultSubtitleIndex(ms []dto.MediaStreamDto) *int {
+	for i := range ms {
+		if ms[i].Type == "Subtitle" && ms[i].IsDefault {
+			idx := ms[i].Index
+			return &idx
+		}
+	}
+	return nil
 }
 
 // normalizeStreamDefaults 只调整默认标记，不移动、不截断轨道。

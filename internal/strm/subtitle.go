@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Subtitle 是 STRM 同目录下的外挂字幕。
@@ -22,6 +24,32 @@ var subtitleExts = map[string]bool{
 	".vtt": true,
 }
 
+// 目录扫描结果短缓存：列表一页可能带几十上百个片源，同一季目录只读一次；
+// 外挂字幕仍按需扫描，新增/删除字幕最多延迟一个 TTL 生效。
+const (
+	subtitleDirCacheTTL = 60 * time.Second
+	subtitleDirCacheMax = 512
+)
+
+// subtitleReadDir 抽成变量方便测试统计目录读取次数。
+var subtitleReadDir = os.ReadDir
+
+type subtitleDirEntry struct {
+	path   string // 完整路径
+	stem   string // 去掉扩展名的文件名
+	format string // srt / ass / ssa / vtt
+}
+
+type subtitleDirCacheEntry struct {
+	entries []subtitleDirEntry
+	at      time.Time
+}
+
+var (
+	subtitleDirMu    sync.Mutex
+	subtitleDirCache = make(map[string]subtitleDirCacheEntry)
+)
+
 // FindSubtitles 查找与 STRM 同名的外挂字幕。
 // 支持：
 //
@@ -32,17 +60,52 @@ func FindSubtitles(strmPath string) []Subtitle {
 	if strmPath == "" {
 		return nil
 	}
-	dir := filepath.Dir(strmPath)
-	base := filepath.Base(strmPath)
-	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	return matchSubtitles(readSubtitleDir(filepath.Dir(strmPath)), strmPath)
+}
 
-	entries, err := os.ReadDir(dir)
+// readSubtitleDir 返回目录下所有字幕文件；同一目录在 TTL 内复用上次扫描
+// 结果。读取失败不缓存，目录暂时不可用时下次请求仍会重试。
+func readSubtitleDir(dir string) []subtitleDirEntry {
+	now := time.Now()
+	subtitleDirMu.Lock()
+	if e, ok := subtitleDirCache[dir]; ok {
+		if now.Sub(e.at) <= subtitleDirCacheTTL {
+			subtitleDirMu.Unlock()
+			return e.entries
+		}
+		delete(subtitleDirCache, dir)
+	}
+	subtitleDirMu.Unlock()
+
+	entries, err := listSubtitleDir(dir)
 	if err != nil {
 		return nil
 	}
 
-	out := make([]Subtitle, 0, 2)
-	for _, e := range entries {
+	subtitleDirMu.Lock()
+	if len(subtitleDirCache) >= subtitleDirCacheMax {
+		for k, v := range subtitleDirCache {
+			if now.Sub(v.at) > subtitleDirCacheTTL {
+				delete(subtitleDirCache, k)
+			}
+		}
+		if len(subtitleDirCache) >= subtitleDirCacheMax {
+			// 极端情况下直接清空，比无限增长安全。
+			subtitleDirCache = make(map[string]subtitleDirCacheEntry)
+		}
+	}
+	subtitleDirCache[dir] = subtitleDirCacheEntry{entries: entries, at: now}
+	subtitleDirMu.Unlock()
+	return entries
+}
+
+func listSubtitleDir(dir string) ([]subtitleDirEntry, error) {
+	dirEntries, err := subtitleReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]subtitleDirEntry, 0, 4)
+	for _, e := range dirEntries {
 		if e.IsDir() {
 			continue
 		}
@@ -51,20 +114,37 @@ func FindSubtitles(strmPath string) []Subtitle {
 		if !subtitleExts[ext] {
 			continue
 		}
-		nameStem := strings.TrimSuffix(name, filepath.Ext(name))
-		if nameStem != stem && !strings.HasPrefix(nameStem, stem+".") {
+		out = append(out, subtitleDirEntry{
+			path:   filepath.Join(dir, name),
+			stem:   strings.TrimSuffix(name, filepath.Ext(name)),
+			format: strings.TrimPrefix(ext, "."),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
+	return out, nil
+}
+
+func matchSubtitles(entries []subtitleDirEntry, strmPath string) []Subtitle {
+	if len(entries) == 0 {
+		return nil
+	}
+	base := filepath.Base(strmPath)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+
+	out := make([]Subtitle, 0, 2)
+	for _, e := range entries {
+		if e.stem != stem && !strings.HasPrefix(e.stem, stem+".") {
 			continue
 		}
-		suffix := strings.TrimPrefix(strings.TrimPrefix(nameStem, stem), ".")
+		suffix := strings.TrimPrefix(strings.TrimPrefix(e.stem, stem), ".")
 		lang, title := subtitleMeta(suffix, stem)
 		out = append(out, Subtitle{
-			Path:     filepath.Join(dir, name),
-			Format:   strings.TrimPrefix(ext, "."),
+			Path:     e.path,
+			Format:   e.format,
 			Title:    title,
 			Language: lang,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
 }
 

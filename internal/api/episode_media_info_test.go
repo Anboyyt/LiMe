@@ -2,7 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -103,6 +106,145 @@ func TestShowEpisodesCarriesMediaStreams(t *testing.T) {
 	}
 	if !strings.HasPrefix(srcs[0].DirectStreamUrl, wantURL) {
 		t.Fatalf("DirectStreamUrl = %q, want prefix %q", srcs[0].DirectStreamUrl, wantURL)
+	}
+}
+
+// 剧集列表也要带外挂字幕：SenPlayer 打开单集详情直接用 Episodes 列表里这条
+// 渲染「媒体信息」，缺外挂字幕时媒体信息只有视频/音频；默认字幕索引也要和
+// 详情页一致，方便客户端直接选中文字幕。
+func TestShowEpisodesCarriesExternalSubtitles(t *testing.T) {
+	f := newUserFixture(t)
+	dir := t.TempDir()
+	strmPath := filepath.Join(dir, "ep1.strm")
+	for name, body := range map[string]string{
+		"ep1.strm":    "http://example",
+		"ep1.chs.srt": "sub",
+		"ep1.eng.ass": "sub",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lib, err := f.env.db.UpsertLibrary("动漫", "/strm/动漫", "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []*store.Item{
+		{ID: "series1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries, Name: "剧集", SortName: "剧集"},
+		{ID: "season1", LibraryID: lib.ID, ParentID: "series1", SeriesID: "series1", Type: store.TypeSeason, Name: "Season 1", SortName: "Season 1"},
+		{ID: "ep1", LibraryID: lib.ID, ParentID: "season1", SeriesID: "series1", SeasonID: "season1",
+			Type: store.TypeEpisode, Name: "第一集", SortName: "第一集"},
+	} {
+		if err := f.env.db.UpsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+		ID: "src-ep1", ItemID: "ep1", StrmPath: strmPath, URL: "http://example",
+		Container: "mp4", FileName: "ep1.mp4",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.ReplaceMediaStreams("src-ep1", []store.MediaStream{
+		{Index: 0, Type: "Video", Codec: "h264", Height: 1080},
+		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2, Language: "chi"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := f.do(http.MethodGet, "/Shows/series1/Episodes", nil, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var res struct {
+		Items []struct {
+			MediaSources []struct {
+				DefaultAudioStreamIndex    *int `json:"DefaultAudioStreamIndex"`
+				DefaultSubtitleStreamIndex *int `json:"DefaultSubtitleStreamIndex"`
+				MediaStreams               []struct {
+					Type           string `json:"Type"`
+					Index          int    `json:"Index"`
+					Codec          string `json:"Codec"`
+					Language       string `json:"Language"`
+					Title          string `json:"Title"`
+					IsExternal     bool   `json:"IsExternal"`
+					DeliveryMethod string `json:"DeliveryMethod"`
+					DeliveryURL    string `json:"DeliveryUrl"`
+					IsDefault      bool   `json:"IsDefault"`
+				} `json:"MediaStreams"`
+			} `json:"MediaSources"`
+		} `json:"Items"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 1 || len(res.Items[0].MediaSources) != 1 {
+		t.Fatalf("items/sources = %+v", res.Items)
+	}
+	src := res.Items[0].MediaSources[0]
+	want := map[int]struct {
+		language, title, codec, url string
+		isDefault                   bool
+	}{
+		10000: {"chi", "chs", "srt", "/Videos/ep1/src-ep1/Subtitles/10000/Stream.srt", true},
+		10001: {"eng", "eng", "ass", "/Videos/ep1/src-ep1/Subtitles/10001/Stream.ass", false},
+	}
+	got := 0
+	for _, m := range src.MediaStreams {
+		if m.Type != "Subtitle" || !m.IsExternal {
+			continue
+		}
+		w, ok := want[m.Index]
+		if !ok || m.DeliveryMethod != "External" || m.Language != w.language ||
+			m.Title != w.title || m.Codec != w.codec || m.IsDefault != w.isDefault ||
+			!strings.Contains(m.DeliveryURL, w.url) {
+			t.Fatalf("external subtitle stream = %+v", m)
+		}
+		got++
+	}
+	if got != len(want) {
+		t.Fatalf("external subtitle count = %d, want %d", got, len(want))
+	}
+	if src.DefaultSubtitleStreamIndex == nil || *src.DefaultSubtitleStreamIndex != 10000 {
+		t.Fatalf("default subtitle index = %v, want 10000", src.DefaultSubtitleStreamIndex)
+	}
+	if src.DefaultAudioStreamIndex == nil || *src.DefaultAudioStreamIndex != 1 {
+		t.Fatalf("default audio index = %v, want 1", src.DefaultAudioStreamIndex)
+	}
+}
+
+// 电影库网格这类片源分散在很多目录的列表不扫外挂字幕，避免一页上百次目录读取；
+// 同目录多集（一季）只算一个目录，正常扫描。
+func TestListAllowsExternalSubtitlesDirBudget(t *testing.T) {
+	manyDirs := func(n int) map[string][]*store.MediaSource {
+		m := make(map[string][]*store.MediaSource, n)
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("m%d", i)
+			m[id] = []*store.MediaSource{{
+				ID:       "src-" + id,
+				StrmPath: filepath.Join("strm", "movies", id, "movie.strm"),
+			}}
+		}
+		return m
+	}
+	if !listAllowsExternalSubtitles(manyDirs(maxListSubtitleDirs)) {
+		t.Fatalf("%d dirs should be scanned", maxListSubtitleDirs)
+	}
+	if listAllowsExternalSubtitles(manyDirs(maxListSubtitleDirs + 1)) {
+		t.Fatalf("%d dirs should skip external subtitles", maxListSubtitleDirs+1)
+	}
+
+	sameDir := map[string][]*store.MediaSource{
+		"e1": {{ID: "s1", StrmPath: filepath.Join("strm", "动漫", "S01", "e1.strm")}},
+		"e2": {{ID: "s2", StrmPath: filepath.Join("strm", "动漫", "S01", "e2.strm")}},
+	}
+	if !listAllowsExternalSubtitles(sameDir) {
+		t.Fatal("episodes in one season dir should be scanned")
+	}
+	if listAllowsExternalSubtitles(map[string][]*store.MediaSource{"m": {{ID: "s"}}}) {
+		t.Fatal("source without local strm path should not be scanned")
 	}
 }
 

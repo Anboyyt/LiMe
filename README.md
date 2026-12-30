@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.2** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -878,6 +878,10 @@ movie.strm + movie.zh-CN.vtt
 - 自动识别 `chs / cht / eng / jpn / kor` 等语言标记，也认「中文字幕 / 简体 / 繁体」
 - 在 `MediaSources[].MediaStreams` 里返回 `Type: Subtitle`、`IsExternal: true`、
   `DeliveryUrl`，客户端可以直接选字幕轨
+- 详情、`PlaybackInfo` 与列表接口（含 `/Shows/{id}/Episodes`）都带外挂字幕和
+  `DefaultSubtitleStreamIndex`，SenPlayer 等直接用列表条目渲染的「媒体信息」也能看到字幕轨
+- 目录扫描按目录去重并缓存 60 秒；列表一页的片源分布在超过 32 个目录时（如电影库
+  网格）该页不扫外挂字幕，由详情页补齐；单个片源最多返回 16 条
 - 只做外挂字幕；内封字幕需要读取视频字节探测，按当前「不碰视频」架构不处理
 
 ## 多版本合并
@@ -990,10 +994,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.1**。
+当前版本 **v1.24.2**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.2 | 列表接口补外挂字幕与默认字幕索引：媒体库、最近添加、继续观看、搜索、合集及 `/Shows/{id}/Episodes` 的 `MediaSources` 现在与详情一致，返回外挂字幕轨（`IsExternal`、`DeliveryUrl`、`Index=10000+i`）和 `DefaultSubtitleStreamIndex`，修复 SenPlayer 等直接用列表条目渲染的「媒体信息」不显示外挂字幕；外挂字幕目录扫描改为按目录去重并加 60 秒 TTL 缓存（同目录多片源只读一次），列表一页片源去重后超过 32 个目录时整页跳过（电影库网格等，详情页仍完整返回），单个片源最多返回 16 条；新增 `TestShowEpisodesCarriesExternalSubtitles` / `TestListAllowsExternalSubtitlesDirBudget` / `TestFindSubtitlesCachesDirScan` |
 | v1.24.1 | 卡片底部年份/集数行被裁切修复（纯 CSS/HTML 资源改动）：`.pgrid`/`.grid` 里的卡片原先用 `content-visibility: auto`，它会附带 paint containment 并把卡片内容按圆角边框裁剪，卡片尺寸取缓存时会把底部年份行（卡片左下圆角处）裁掉；containment 改挂到 `.poster`（本身已有圆角与 `overflow: hidden`），卡片本体不再裁剪标题/年份；`.card-meta` 行高与最小高度 15px→17px，仅横向裁剪（`overflow-x: clip; overflow-y: visible`，老浏览器回退 `hidden`），12px 中文字上下伸笔画不再被切；影响首页「最近添加」、详情页「相似推荐」、媒体库/合集/收藏/搜索卡片网格；静态资源版本 `app.css?v=43` |
 | v1.24.0 | 合集管理单部合集死链修复：`/web/api/collections` 每行新增 `ClientVisible`（总开关/自动合集开关开启、未隐藏且成员数 ≥ 2，与客户端详情 `MinCollectionMembers=2` 口径一致）；运维面板「合集管理」中单部/空合集、已隐藏、来源开关关闭的合集名称不再链接到会 404 的客户端详情页，改为纯文本并显示「客户端不显示」徽标与原因提示，表格下方说明客户端只展示至少 2 部的合集；自带 Web UI 路由对 404 `item not found` 改为可读提示「内容不存在或未对外展示」；静态资源版本 `app.js?v=154`、`/app/app.js?v=36`；扩展合集可见性断言（`TestCollectionFeatureEndToEnd` / `TestCollectionScopeFixes`） |
 | v1.23.53 | 合集封面写回（修复 LimeCine 等封面生成器给「合集」上传封面返回 404 `item not found`）：`POST\|PUT /Items/{id}/Images/{Primary\|Backdrop\|Thumb}` 与 `DELETE /Items/{id}/Images/{type}` 新增两类合集目标——「合集」视图（`/Views` 里 id=`collections` 的 CollectionFolder，图存 `data/library-images/collections-custom*`，优先于自动生成的合集视图封面，所有可见用户共用，`/Views` 与详情封面 tag 随上传变化，Thumb 与 Primary 同图）；单个合集（Jellyfin `BoxSet`，图存 `data/collection-images/`，写 `collections.poster_path` / `backdrop_path`，Thumb 走背景图字段；重新上传删旧文件，删除后清空并回落到成员图兜底）；迁移 `0077_collection_artwork_lock.sql` 给 `collections` 增加 `poster_locked` / `backdrop_locked`，客户端上传的合集封面加锁后 TMDB 回填/重刮不再覆盖（未锁定的另一字段照常补全，删除自定义图即解锁）；APNG 动态合集封面沿用先 204 再后台转 GIF 并更新路径、删除中间 PNG；新增 `TestUploadCollectionsViewImage` / `TestUploadBoxSetCollectionImage` / `TestUploadBoxSetCollectionAPNG` |
