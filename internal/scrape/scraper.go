@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	randv2 "math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
@@ -41,6 +42,9 @@ type Scraper struct {
 	db     *store.DB
 	client atomic.Pointer[tmdb.Client]
 	log    *slog.Logger
+
+	// ctx 是进程级上下文，排队等锁和后台请求都派生自它；进程退出时等待中的任务被取消。
+	ctx context.Context
 
 	mu           sync.Mutex
 	running      bool
@@ -77,6 +81,9 @@ type Scraper struct {
 	still      BackdropStatus
 	art        BackdropStatus
 	collection BackdropStatus
+	// 各任务拿到全局门之后才开始计时（task_runs 的 started_at），排队时间不算任务耗时。
+	artRunStart        time.Time
+	collectionRunStart time.Time
 	// 各图片回填任务自己的取消函数，面板可以随时停止。
 	backdropCancel   context.CancelFunc
 	posterCancel     context.CancelFunc
@@ -159,6 +166,27 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 }
 
 const scrapeTimeoutKey = "scrape_timeout"
+
+// SetContext 设置进程级上下文：后台任务排队等锁、发起请求都派生自它，
+// 进程退出时等待中的任务会被取消。nil 视为 Background。
+func (s *Scraper) SetContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+}
+
+// baseCtx 返回进程级上下文；未设置时为 Background。
+func (s *Scraper) baseCtx() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
+}
 
 // SetTimeoutSeconds 把时长上限（秒）保存到 settings 并立即生效，
 // 0 表示不限。保存后从下一次运行开始应用。
@@ -597,6 +625,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 	}
 
 	updates := make([]store.EpisodeMetadataUpdate, 0, len(only))
+	matched := make(map[string]struct{}, len(only))
 	for _, ep := range sd.Episodes {
 		item, err := s.db.EpisodeByNumber(it.ParentID, seasonNo, ep.EpisodeNumber)
 		if err != nil {
@@ -613,12 +642,19 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
 			}
 		}
+		matched[item.ID] = struct{}{}
 		updates = append(updates, store.EpisodeMetadataUpdate{
 			ID: item.ID, Name: ep.Name, Overview: ep.Overview, PremiereDate: ep.AirDate,
 			RunTimeTicks: minutesToTicks(ep.Runtime), ImagePath: image,
 			BackdropPath: backdrop, OfficialRating: rating,
 		})
 	}
+	// 季详情里找不到的集记一次检查时间，避免每晚重复拉这一季；冷却到期后再试。
+	all := make([]string, 0, len(only))
+	for id := range only {
+		all = append(all, id)
+	}
+	s.markUnmatchedEpisodes(it, all, matched)
 	return s.db.UpdateEpisodeMetadataMany(updates)
 }
 
@@ -704,19 +740,21 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 // newBackfillContext 给图片回填任务创建带单次超时的 ctx，和整库刮削共用同一设置。
 func (s *Scraper) newBackfillContext() (context.Context, context.CancelFunc) {
 	timeout := s.Timeout()
+	base := s.baseCtx()
 	if timeout <= 0 {
-		return context.WithCancel(context.Background())
+		return context.WithCancel(base)
 	}
-	return context.WithTimeout(context.Background(), timeout)
+	return context.WithTimeout(base, timeout)
 }
 
 // newRunContext 创建本次运行的 ctx。timeout<=0 表示不设时长上限。
 func (s *Scraper) newRunContext() (context.Context, context.CancelFunc) {
 	timeout := s.Timeout()
+	base := s.baseCtx()
 	if timeout <= 0 {
-		return context.WithCancel(context.Background())
+		return context.WithCancel(base)
 	}
-	return context.WithTimeout(context.Background(), timeout)
+	return context.WithTimeout(base, timeout)
 }
 
 // markPartial 记录「撞到单次时长上限」的状态。它不进 LastError，
@@ -1125,6 +1163,56 @@ func (s *Scraper) backfillEpisodes(ctx context.Context, groups []store.SeasonEpi
 	return count
 }
 
+// ratingCheckStamp 返回「TMDB 没有分级」这次检查的时间戳，向前随机抖动，
+// 让缺分级条目在之后 30 天内错峰复查（下次复查 = stamp + recheckInterval），
+// 避免同一天集中重查几千条。
+func ratingCheckStamp(now time.Time) int64 {
+	window := int64(recheckInterval / time.Second)
+	if window <= 0 {
+		return now.Unix()
+	}
+	return now.Unix() - randv2.Int64N(window)
+}
+
+// episodeCheckStamp 计算未匹配单集的下次复查基准时间：按剧集新旧取冷却期
+// （新剧 7 天、老剧 30 天），并向前随机抖动冷却期的一半，让同批季分散到期。
+func episodeCheckStamp(seriesCreatedAt, now time.Time) int64 {
+	cooldown := store.EpisodeRecheckOld
+	if !seriesCreatedAt.IsZero() &&
+		seriesCreatedAt.Unix() >= now.Unix()-int64(store.EpisodeNewSeriesWindow/time.Second) {
+		cooldown = store.EpisodeRecheckNew
+	}
+	half := int64(cooldown/2) / int64(time.Second)
+	var jitter int64
+	if half > 0 {
+		jitter = randv2.Int64N(half)
+	}
+	return now.Unix() - jitter
+}
+
+// markUnmatchedEpisodes 给「季详情成功返回、但 TMDB 这一季里没有对应集」的单集
+// 记一次检查时间，避免每晚重复拉同一批季详情。scraped_at 保持 0，冷却到期后会重试。
+func (s *Scraper) markUnmatchedEpisodes(season *store.Item, all []string, matched map[string]struct{}) {
+	var ids []string
+	for _, id := range all {
+		if _, ok := matched[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var createdAt time.Time
+	if season.ParentID != "" {
+		if series, err := s.db.GetItem(season.ParentID); err == nil {
+			createdAt = series.CreatedAt
+		}
+	}
+	if err := s.db.MarkEpisodesChecked(ids, episodeCheckStamp(createdAt, time.Now())); err != nil {
+		s.log.Warn("mark unmatched episodes failed", "season", season.ID, "episodes", len(ids), "err", err)
+	}
+}
+
 // backfillRatings 给已刮过但没有分级的电影/剧集补一次。
 func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.Item) int {
 	count := 0
@@ -1136,6 +1224,13 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 		if err != nil {
 			s.log.Warn("rating movie failed", "item", it.ID, "err", err)
 			s.noteTMDBError(err)
+			var nf *tmdb.NotFoundError
+			if errors.As(err, &nf) {
+				// TMDB 上这个条目不存在：同样记一次检查时间，避免每晚重查死 ID。
+				if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+					s.log.Warn("stamp movie rating check failed", "item", it.ID, "err", serr)
+				}
+			}
 		} else if rating := m.Certification(); rating != "" {
 			s.noteSuccess()
 			if err := s.db.UpdateItemRating(it.ID, rating); err != nil {
@@ -1145,6 +1240,10 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 			}
 		} else {
 			s.noteSuccess()
+			// TMDB 没分级也要记一次检查时间（错峰），否则每晚重查同一批。
+			if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+				s.log.Warn("stamp movie rating check failed", "item", it.ID, "err", serr)
+			}
 		}
 		s.advance()
 		s.pace()
@@ -1158,6 +1257,12 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 		if err != nil {
 			s.log.Warn("rating series failed", "item", it.ID, "err", err)
 			s.noteTMDBError(err)
+			var nf *tmdb.NotFoundError
+			if errors.As(err, &nf) {
+				if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+					s.log.Warn("stamp series rating check failed", "item", it.ID, "err", serr)
+				}
+			}
 		} else if rating := tv.ContentRating(); rating != "" {
 			s.noteSuccess()
 			if err := s.db.UpdateItemRating(it.ID, rating); err != nil {
@@ -1167,6 +1272,9 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 			}
 		} else {
 			s.noteSuccess()
+			if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+				s.log.Warn("stamp series rating check failed", "item", it.ID, "err", serr)
+			}
 		}
 		s.advance()
 		s.pace()
@@ -1753,6 +1861,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 	}
 
 	updates := make([]store.EpisodeMetadataUpdate, 0, len(sd.Episodes))
+	matched := make(map[string]struct{}, len(sd.Episodes))
 	for _, ep := range sd.Episodes {
 		item, err := s.db.EpisodeByNumber(it.ParentID, seasonNo, ep.EpisodeNumber)
 		if errors.Is(err, store.ErrNotFound) {
@@ -1774,11 +1883,18 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 				image = still
 			}
 		}
+		matched[item.ID] = struct{}{}
 		updates = append(updates, store.EpisodeMetadataUpdate{
 			ID: item.ID, Name: ep.Name, Overview: ep.Overview, PremiereDate: ep.AirDate,
 			RunTimeTicks: minutesToTicks(ep.Runtime), ImagePath: image,
 			BackdropPath: backdrop, OfficialRating: rating,
 		})
+	}
+	// 本地有、TMDB 这一季没有的单集也记一次检查时间，否则会永远留在未刮削候选里。
+	if all, aerr := s.db.EpisodeIDsBySeason(it.ID); aerr == nil {
+		s.markUnmatchedEpisodes(it, all, matched)
+	} else {
+		s.log.Warn("list season episodes failed", "season", it.ID, "err", aerr)
 	}
 	return s.db.UpdateEpisodeMetadataMany(updates)
 }

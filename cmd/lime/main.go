@@ -326,6 +326,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	scraper.SetContext(ctx)
 
 	// handler 在 monitor 之后创建，用指针让 onIngest 回调能拿到 prober。
 	var apiHandler *api.Handler
@@ -347,56 +348,12 @@ func main() {
 			monitor.WaitInitialWatch(ctx)
 		}
 	}
+	// 维护和补数据共用同一把全局门，合并成一个 goroutine 顺序执行，
+	// 避免两者同时等锁、先后顺序不确定。
 	go func() {
 		waitStartupIO()
 		runStartupMaintenance(ctx, db, baseLogger)
-	}()
-	go func() {
-		waitStartupIO()
-		if !nightly.Lock(ctx, "startup-backfills") {
-			return
-		}
-		defer nightly.Unlock("startup-backfills")
-		start := time.Now()
-		logger.Info("startup backfills begin", "event", "startup.backfill_begin")
-		if err := db.BackfillRatingScores(); err != nil {
-			logger.Warn("backfill rating scores", "err", err)
-		}
-		if n, err := db.BackfillPinyin(); err != nil {
-			logger.Warn("backfill pinyin", "err", err)
-		} else if n > 0 {
-			logger.Info("pinyin sort keys built", "items", n)
-		}
-		personStart := time.Now()
-		n, err := db.BackfillPersonsFromItems()
-		if err != nil {
-			logger.Warn("backfill persons", "err", err)
-		} else if n > 0 {
-			logger.Info("persons index built", "persons", n, "dur", time.Since(personStart).String())
-		}
-		if n, err := db.BackfillItemPersons(); err != nil {
-			logger.Warn("backfill item persons", "err", err)
-		} else if n > 0 {
-			logger.Info("item persons index built", "rows", n, "dur", time.Since(personStart).String())
-		}
-		if n, err := db.BackfillItemPersonActors(); err != nil {
-			logger.Warn("backfill item person actors", "err", err)
-		} else if n > 0 {
-			logger.Info("item person actor flags built", "rows", n, "dur", time.Since(personStart).String())
-		}
-		if n, err := db.NormalizeItemGenres(); err != nil {
-			logger.Warn("normalize item genres", "err", err)
-		} else if n > 0 {
-			logger.Info("item genres normalized", "items", n)
-		}
-		if n, err := db.BackfillItemGenres(); err != nil {
-			logger.Warn("backfill item genres", "err", err)
-		} else if n > 0 {
-			logger.Info("item genres index built", "rows", n, "dur", time.Since(personStart).String())
-		}
-		_ = db.Optimize()
-		logger.Info("startup backfills done", "event", "startup.backfill_done",
-			"dur", time.Since(start).Round(time.Millisecond).String())
+		runStartupBackfills(ctx, db, baseLogger)
 	}()
 
 	handler, apiHandler, err := api.New(cfg, db, baseLogger, scanner, scraper, monitor)
@@ -404,6 +361,7 @@ func main() {
 		logger.Error("init api", "err", err)
 		os.Exit(1)
 	}
+	apiHandler.SetContext(ctx)
 
 	// 实时监控先启动：它负责加 inotify watch 和收集事件，启动对账会
 	// 自己等扫描结束（reconcile 里有 scanner.Status().Running 判断），
@@ -471,7 +429,7 @@ func main() {
 	}
 	// 调度器无条件启动：没有媒体库时备份任务仍然要按计划执行。
 	coverGen := api.NewCoverGenerator(cfg, db, baseLogger.With("component", "cover"))
-	go runDailyScheduler(cfg, db, scanner, scraper, coverGen, baseLogger)
+	go runDailyScheduler(ctx, cfg, db, scanner, scraper, coverGen, baseLogger)
 
 	// 实时监控媒体库（Emby 的实时监控行为）：PanSave 写入新 .strm 后
 	// 不用等定时扫描，立刻增量解析；解析完顺手补刮削。
@@ -571,6 +529,55 @@ func runStartupMaintenance(ctx context.Context, db *store.DB, logger *slog.Logge
 		"dur", time.Since(start).Round(time.Millisecond).String())
 }
 
+// runStartupBackfills 是老库升级后的补数据任务（拼音/演员/类型索引），
+// 和启动维护串行执行，共用全局独占门。
+func runStartupBackfills(ctx context.Context, db *store.DB, logger *slog.Logger) {
+	if !nightly.Lock(ctx, "startup-backfills") {
+		return
+	}
+	defer nightly.Unlock("startup-backfills")
+	start := time.Now()
+	logger.Info("startup backfills begin", "event", "startup.backfill_begin")
+	if err := db.BackfillRatingScores(); err != nil {
+		logger.Warn("backfill rating scores", "err", err)
+	}
+	if n, err := db.BackfillPinyin(); err != nil {
+		logger.Warn("backfill pinyin", "err", err)
+	} else if n > 0 {
+		logger.Info("pinyin sort keys built", "items", n)
+	}
+	personStart := time.Now()
+	n, err := db.BackfillPersonsFromItems()
+	if err != nil {
+		logger.Warn("backfill persons", "err", err)
+	} else if n > 0 {
+		logger.Info("persons index built", "persons", n, "dur", time.Since(personStart).String())
+	}
+	if n, err := db.BackfillItemPersons(); err != nil {
+		logger.Warn("backfill item persons", "err", err)
+	} else if n > 0 {
+		logger.Info("item persons index built", "rows", n, "dur", time.Since(personStart).String())
+	}
+	if n, err := db.BackfillItemPersonActors(); err != nil {
+		logger.Warn("backfill item person actors", "err", err)
+	} else if n > 0 {
+		logger.Info("item person actor flags built", "rows", n, "dur", time.Since(personStart).String())
+	}
+	if n, err := db.NormalizeItemGenres(); err != nil {
+		logger.Warn("normalize item genres", "err", err)
+	} else if n > 0 {
+		logger.Info("item genres normalized", "items", n)
+	}
+	if n, err := db.BackfillItemGenres(); err != nil {
+		logger.Warn("backfill item genres", "err", err)
+	} else if n > 0 {
+		logger.Info("item genres index built", "rows", n, "dur", time.Since(personStart).String())
+	}
+	_ = db.Optimize()
+	logger.Info("startup backfills done", "event", "startup.backfill_done",
+		"dur", time.Since(start).Round(time.Millisecond).String())
+}
+
 type dailyTask struct {
 	key        string
 	defaultAt  string
@@ -641,14 +648,34 @@ func dailyCollectionAllowed(db *store.DB) bool {
 
 // runDailyScheduler 统一调度每日扫描、刮削、封面、合集回填和备份。
 // 用 timer 等到精确的下次时间，不靠每分钟字符串比较；任务在 goroutine 里执行，
-// 不会阻塞调度循环；任务成功后才写入 daily_last_*，失败（含撞上其他运行中任务）
-// 按间隔补跑，最多尝试 dailyRetryMax 次；重启后仍可补跑/防重。
-func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, coverGen *api.Handler, baseLogger *slog.Logger) {
+// 不会阻塞调度循环；任务成功后才写入 daily_last_*，失败按间隔补跑，最多尝试
+// dailyRetryMax 次；重启后仍可补跑/防重。
+//
+// 每日刮削结束后会在同一任务里按固定顺序串行执行夜间链：缺图回填 → 已到点的
+// 封面预生成 → 已到点的合集回填，避免它们各自按固定时刻抢全局锁。
+func runDailyScheduler(ctx context.Context, cfg config.Config, db *store.DB, scanner *library.Scanner, scraper *scrape.Scraper, coverGen *api.Handler, baseLogger *slog.Logger) {
 	scanLog := baseLogger.With("component", "scan")
 	scrapeLog := baseLogger.With("component", "scrape")
 	backupLog := baseLogger.With("component", "backup")
 	collectionLog := baseLogger.With("component", "collection")
 	logger := baseLogger.With("component", "daily")
+
+	collectionRun := func() error {
+		if !scraper.Enabled() {
+			collectionLog.Warn("daily collections skipped: TMDB key not configured")
+			return nil
+		}
+		if !dailyCollectionAllowed(db) {
+			collectionLog.Info("daily collections skipped: collections disabled")
+			return nil
+		}
+		if err := scraper.RunCollectionBackfill(ctx); err != nil {
+			return fmt.Errorf("daily collections failed: %w", err)
+		}
+		st := scraper.CollectionStatus()
+		collectionLog.Info("daily collections done", "processed", st.Processed, "total", st.Total)
+		return nil
+	}
 
 	tasks := []dailyTask{
 		{
@@ -662,20 +689,14 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 			run: func() error {
 				if !scraper.Enabled() {
 					scrapeLog.Warn("daily scrape skipped: TMDB key not configured")
-					return nil
-				}
-				n, err := scraper.Run()
-				if err != nil {
-					return fmt.Errorf("daily scrape failed: %w", err)
-				}
-				scrapeLog.Info("daily scrape done", "items", n)
-				// 每日封面任务 02:30 可能已排队等锁，这里必须排队启动缺图回填，
-				// 不能用 TryLock 抢锁（抢不到会静默跳过）。
-				if scraper.StartArtworkBackfillQueued() {
-					scrapeLog.Info("daily artwork backfill queued")
 				} else {
-					scrapeLog.Warn("daily artwork backfill not started", "reason", "another image backfill is running")
+					n, err := scraper.Run()
+					if err != nil {
+						return fmt.Errorf("daily scrape failed: %w", err)
+					}
+					scrapeLog.Info("daily scrape done", "items", n)
 				}
+				runNightlyChain(ctx, db, scraper, coverGen, logger, scrapeLog, collectionLog)
 				return nil
 			},
 		},
@@ -687,28 +708,13 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 			// 合集每日增量回填：只处理还没查过合集归属的电影和待同步详情/旧版本
 			// 合集，新刮削的电影已顺带写入映射，日常一般很快结束；新库首次会跑久一点。
 			key: "collections", defaultAt: api.DefaultCollectionDailyAt, settingKey: "collection_daily_at", offAllowed: true,
-			run: func() error {
-				if !scraper.Enabled() {
-					collectionLog.Warn("daily collections skipped: TMDB key not configured")
-					return nil
-				}
-				if !dailyCollectionAllowed(db) {
-					collectionLog.Info("daily collections skipped: collections disabled")
-					return nil
-				}
-				if err := scraper.RunCollectionBackfill(); err != nil {
-					return fmt.Errorf("daily collections failed: %w", err)
-				}
-				st := scraper.CollectionStatus()
-				collectionLog.Info("daily collections done", "processed", st.Processed, "total", st.Total)
-				return nil
-			},
+			run: collectionRun,
 		},
 		{
 			key: "backup", defaultAt: cfg.BackupDailyAt, settingKey: "backup_daily_at", offAllowed: true,
 			run: func() error {
 				dir, keep := backupTarget(cfg, db)
-				return runBackupOnce(dir, db, keep, backupLog)
+				return runBackupOnce(ctx, dir, db, keep, backupLog)
 			},
 		},
 	}
@@ -764,6 +770,11 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 			lastKey, _ := db.GetSetting("daily_last_" + t.key)
 			due, key, next := nextDailyDue(now, at, lastKey)
 			if due && !running[t.key] {
+				// 每日刮削（含其后的夜间链）正在跑：不抢锁触发封面/合集，
+				// 刮削结束后的夜间链会按顺序执行已到点的任务。
+				if (t.key == "covers" || t.key == "collections") && running["scrape"] {
+					continue
+				}
 				if rt := retryAt[t.key]; !rt.IsZero() && now.Before(rt) {
 					if rt.Before(wake) {
 						wake = rt
@@ -798,9 +809,85 @@ func runDailyScheduler(cfg config.Config, db *store.DB, scanner *library.Scanner
 			}
 		}
 		if d := time.Until(wake); d > 0 {
-			time.Sleep(d)
+			timer := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		} else {
-			time.Sleep(time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}
+}
+
+// dailyKey 返回某个定时任务在 now 所在日期的「日期 HH:MM」键，与 nextDailyDue 口径一致。
+func dailyKey(now time.Time, at string) string {
+	return now.Format("2006-01-02") + " " + at
+}
+
+// dailyTimeReached 表示 now 是否已到当天 at（HH:MM）。用于夜间链判断下游任务
+// 是否已到设定时间：时间只作为「不早于」，没到点的仍留给调度器到点触发。
+func dailyTimeReached(now time.Time, at string) bool {
+	at = normalizeDaily(at)
+	if at == "" {
+		return false
+	}
+	parts := strings.SplitN(at, ":", 2)
+	hh, _ := strconv.Atoi(parts[0])
+	mm, _ := strconv.Atoi(parts[1])
+	scheduled := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+	return !now.Before(scheduled)
+}
+
+// runNightlyChain 在每日刮削结束后按固定顺序串行执行「缺图回填 → 封面预生成 →
+// 合集回填」。三者共用全局独占门，以前各自按固定时刻抢锁（封面排队白等、
+// 缺图回填被挤掉、合集撞锁放弃）；这里依次执行已到设定时间的任务，
+// 还没到点的留给调度器到点触发，用户改的时间仍是「不早于」。
+func runNightlyChain(ctx context.Context, db *store.DB, scraper *scrape.Scraper, coverGen *api.Handler, logger, scrapeLog, collectionLog *slog.Logger) {
+	if ctx.Err() != nil {
+		return
+	}
+	if scraper.Enabled() {
+		logger.Info("nightly chain: artwork backfill begin", "event", "chain.artwork_begin")
+		if err := scraper.RunArtworkBackfillSync(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			scrapeLog.Warn("nightly chain: artwork backfill failed", "err", err)
+		} else {
+			logger.Info("nightly chain: artwork backfill done", "event", "chain.artwork_done")
+		}
+	}
+	now := time.Now()
+	if at := dailySettingAt(db, "cover_daily_at", api.DefaultCoverDailyAt, true); at != "" && dailyTimeReached(now, at) {
+		key := dailyKey(now, at)
+		if last, _ := db.GetSetting("daily_last_covers"); last != key {
+			logger.Info("nightly chain: covers begin", "event", "chain.covers_begin", "at", at)
+			coverGen.RunPreGenerateCovers("每日（刮削后）")
+			_ = db.SetSetting("daily_last_covers", key)
+			logger.Info("nightly chain: covers done", "event", "chain.covers_done")
+		}
+	}
+	if !scraper.Enabled() || !dailyCollectionAllowed(db) || ctx.Err() != nil {
+		return
+	}
+	now = time.Now()
+	if at := dailySettingAt(db, "collection_daily_at", api.DefaultCollectionDailyAt, true); at != "" && dailyTimeReached(now, at) {
+		key := dailyKey(now, at)
+		if last, _ := db.GetSetting("daily_last_collections"); last != key {
+			logger.Info("nightly chain: collections begin", "event", "chain.collections_begin", "at", at)
+			if err := scraper.RunCollectionBackfill(ctx); err != nil {
+				collectionLog.Warn("nightly chain: collections failed", "err", err)
+			} else {
+				_ = db.SetSetting("daily_last_collections", key)
+				logger.Info("nightly chain: collections done", "event", "chain.collections_done")
+			}
 		}
 	}
 }
@@ -877,23 +964,39 @@ func normalizeDaily(s string) string {
 }
 
 // runBackupOnce 做一次 SQLite 快照并清理旧备份；备份属于重 IO 独占任务。
-func runBackupOnce(dir string, db *store.DB, keep int, log *slog.Logger) error {
-	if !nightly.Lock(context.Background(), "backup") {
+func runBackupOnce(ctx context.Context, dir string, db *store.DB, keep int, log *slog.Logger) error {
+	if !nightly.Lock(ctx, "backup") {
 		return fmt.Errorf("backup canceled")
 	}
 	defer nightly.Unlock("backup")
 	start := time.Now()
 	name := "lime.db.bak-" + time.Now().Format("20060102-150405")
+	compress := false
+	if v, err := db.GetSetting("backup_compress"); err == nil {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "on", "yes":
+			compress = true
+		}
+	}
+	if compress {
+		name += ".gz"
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
 		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
 		return fmt.Errorf("备份目录不可用：%w", err)
 	}
 	dest := filepath.Join(dir, name)
-	if err := db.BackupTo(dest); err != nil {
-		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
-		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
-		return fmt.Errorf("备份失败：%w", err)
+	var berr error
+	if compress {
+		berr = db.BackupToGzip(dest)
+	} else {
+		berr = db.BackupTo(dest)
+	}
+	if berr != nil {
+		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+berr.Error())
+		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", berr)
+		return fmt.Errorf("备份失败：%w", berr)
 	}
 	if removed, err := store.PruneBackups(dir, keep); err != nil {
 		log.Warn("prune old backups failed", "dir", dir, "err", err)

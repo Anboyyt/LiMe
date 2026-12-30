@@ -476,7 +476,11 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.clearScanPhase()
 		s.saveScanStatus()
 		status := "ok"
-		detail := fmt.Sprintf("全量扫描 %d 条", total)
+		scanKind := "全量扫描"
+		if fast {
+			scanKind = "增量扫描"
+		}
+		detail := fmt.Sprintf("%s %d 条", scanKind, total)
 		if failedTotal > 0 {
 			detail += fmt.Sprintf("，失败 %d", failedTotal)
 			if kinds := formatReasons(reasonsAll, 3); kinds != "" {

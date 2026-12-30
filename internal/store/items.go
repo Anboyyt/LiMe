@@ -344,7 +344,8 @@ UPDATE items SET
   backdrop_path   = CASE WHEN ? <> '' THEN ? ELSE backdrop_path END,
   official_rating = CASE WHEN ? <> '' THEN ? ELSE official_rating END,
   rating_score    = CASE WHEN ? > 0 THEN ? ELSE rating_score END,
-  scraped_at      = ?
+  scraped_at      = ?,
+  episode_checked_at = 0
 WHERE id = ?`)
 	if err != nil {
 		return err
@@ -381,6 +382,63 @@ func (d *DB) UpdateItemRating(id, rating string) error {
 	_, err := d.Exec(`UPDATE items SET official_rating = ?, rating_score = ?, rating_checked_at = ? WHERE id = ?`,
 		rating, RatingScore(rating), now, id)
 	return err
+}
+
+// StampItemRatingCheck 记录「查过分级但 TMDB 没有」的检查时间。
+// 调用方传入错峰后的时间戳（向前抖动），让大批缺分级条目在之后一段时间内
+// 分散复查，而不是同一天集中重查。不修改 official_rating。
+func (d *DB) StampItemRatingCheck(id string, checkedAt int64) error {
+	if checkedAt <= 0 {
+		checkedAt = time.Now().Unix()
+	}
+	_, err := d.Exec(`UPDATE items SET rating_checked_at = ? WHERE id = ?`, checkedAt, id)
+	return err
+}
+
+// MarkEpisodesChecked 记录一批单集「已尝试从季详情补全、但 TMDB 没有对应集」。
+// checkedAt 是下次允许复查的基准时间（调用方会按冷却期与抖动算好），
+// 不修改 scraped_at，这些单集仍是未刮削状态，冷却到期后会重新进入候选。
+func (d *DB) MarkEpisodesChecked(ids []string, checkedAt int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if checkedAt <= 0 {
+		checkedAt = time.Now().Unix()
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE items SET episode_checked_at = ? WHERE id = ? AND scraped_at = 0`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, id := range ids {
+		if _, err := stmt.Exec(checkedAt, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// EpisodeIDsBySeason 返回某一季下所有单集 ID（用于刮削后给未匹配的单集盖章）。
+func (d *DB) EpisodeIDsBySeason(seasonID string) ([]string, error) {
+	rows, err := d.Query(`SELECT id FROM items WHERE type = 'Episode' AND season_id = ? ORDER BY parent_index_number, index_number`, seasonID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // ItemsMissingPeopleAvatars 返回已刮过、但演员数据还是旧格式（没有头像标记）的条目。

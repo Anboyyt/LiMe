@@ -1236,10 +1236,10 @@ func (p *Prober) runNightly() {
 			continue
 		}
 
-		var deadline time.Time
-		if cfg.MaxRun > 0 && !p.FullRequested() {
-			deadline = time.Now().Add(cfg.MaxRun)
-		}
+		// spent 只累计真正派发/等待批次的时间；等独占任务释放全局门的时间不计入，
+		// 否则夜间扫描/刮削/回填一长，整晚的探测预算会被等待耗尽。
+		var activeMax time.Duration
+		var spent time.Duration
 		for {
 			cfg = p.warmupConfig() // 面板改了参数立即生效
 			if !p.schedAllowed(cfg, time.Now()) {
@@ -1248,12 +1248,13 @@ func (p *Prober) runNightly() {
 			full := p.FullRequested()
 			immediate := full && p.FullImmediate()
 			// 全量探测不受单次 MaxRun 限制，只在夜间窗口结束时停。
-			// 全量探测中途被取消后，恢复普通夜间探测的 MaxRun。
-			if !full && cfg.MaxRun > 0 && deadline.IsZero() {
-				deadline = time.Now().Add(cfg.MaxRun)
+			if !full && cfg.MaxRun != activeMax {
+				// 面板改了 MaxRun（或全量探测取消后恢复普通探测）：按新预算重新计时。
+				activeMax = cfg.MaxRun
+				spent = 0
 			}
-			if !deadline.IsZero() && time.Now().After(deadline) && !full {
-				p.log.Info("nightly probe run limit reached", "max_run", cfg.MaxRun.String())
+			if !full && activeMax > 0 && spent >= activeMax {
+				p.log.Info("nightly probe run limit reached", "max_run", activeMax.String())
 				break
 			}
 			// 扫描/备份/刮削/封面等独占任务在跑或排队时先等；探测低优先级任务本身
@@ -1276,11 +1277,15 @@ func (p *Prober) runNightly() {
 			if full {
 				scope = "all"
 			}
+			workStart := time.Now()
 			n := p.warmupOnce(cfg.Batch, scope)
 			m := 0
 			// 立即全量只跑片源探测，不顺带压章节回填；章节随探测本身已顺带取回。
 			if cfg.Segments && !immediate {
 				m = p.warmupSegmentsOnce(cfg.Batch, cfg.SegmentScope)
+			}
+			if !full && activeMax > 0 {
+				spent += time.Since(workStart)
 			}
 			if n == 0 && m == 0 {
 				p.finishFullProbeIfDone()

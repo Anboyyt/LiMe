@@ -737,7 +737,7 @@
   }
 
   const TASK_STATE_LABEL = {
-    running: '运行中', paused: '已暂停', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
+    running: '运行中', queued: '排队中', paused: '已暂停', idle: '空闲', partial: '未跑完', error: '出错', off: '未启用',
   };
   const TASK_PHASE_LABEL = {
     walk: '遍历目录', apply: '写库', commit: '提交事务', index: '建索引',
@@ -749,7 +749,7 @@
     return st === 'running' ? 'running'
       : st === 'error' ? 'fail'
         : st === 'partial' ? 'partial'
-          : st === 'paused' ? '' : st === 'off' ? '' : 'done';
+          : st === 'queued' ? '' : st === 'paused' ? '' : st === 'off' ? '' : 'done';
   }
   function fmtCount(n) {
     n = n || 0;
@@ -829,6 +829,7 @@
     return ((taskAct && taskAct.Tasks) || []).map((t) => {
       const meta = [];
       if (t.Detail) meta.push(esc(t.Detail));
+      if (t.GateQueued) meta.push(`排队中${t.QueuePosition ? `（第 ${t.QueuePosition} 位）` : ''}`);
       if (t.Phase) meta.push(`阶段 ${esc(TASK_PHASE_LABEL[t.Phase] || t.Phase)}`);
       if (t.IdleSeconds > 45) meta.push(`无进度 ${t.IdleSeconds}s`);
       if (t.Schedule) {
@@ -840,7 +841,7 @@
         `<button class="task-btn${a.Key === 'stop' || a.Key === 'disable' ? ' danger' : ''}"
            data-action="task-ctrl" data-key="${esc(t.Key)}" data-ctrl="${esc(a.Key)}">${esc(a.Label)}</button>`).join('');
       let bar = '';
-      if (t.State === 'running') {
+      if (t.State === 'running' && !t.GateQueued) {
         if (t.Key === 'scan') {
           bar = scanProgressHTML(t);
         } else if (t.Total > 0) {
@@ -3471,8 +3472,9 @@
         <div class="kv">
           <div><b>每日增量扫描</b><span>${settings.ScanDailyAt ? esc(settings.ScanDailyAt) : '未启用'}</span></div>
           <div><b>每日刮削</b><span>${settings.ScrapeDailyAt ? esc(settings.ScrapeDailyAt) : '未启用'}</span></div>
+          <div><b>封面预生成</b><span>${settings.CoverDailyAt && settings.CoverDailyAt !== 'off' ? `每天 ${esc(settings.CoverDailyAt)}` : '已关闭'}</span></div>
           <div><b>合集自动回填</b><span>${settings.CollectionDailyAt && settings.CollectionDailyAt !== 'off' ? `每天 ${esc(settings.CollectionDailyAt)}` : '已关闭'}</span></div>
-          <div><b>数据库备份</b><span>${settings.BackupDailyAt ? `每天 ${esc(settings.BackupDailyAt)}，保留 ${settings.BackupKeep} 份，存放于 ${esc(settings.BackupDirEffective || '')}` : '未启用'}</span></div>
+          <div><b>数据库备份</b><span>${settings.BackupDailyAt ? `每天 ${esc(settings.BackupDailyAt)}，保留 ${settings.BackupKeep} 份${settings.BackupCompress ? '（gzip 压缩）' : ''}，存放于 ${esc(settings.BackupDirEffective || '')}` : '未启用'}</span></div>
         </div>
         <div class="row" style="margin-top:12px">
           <input id="scanDailyAt" placeholder="扫描 HH:MM，留空关闭" style="max-width:200px"
@@ -3490,9 +3492,11 @@
           <button class="primary" data-action="save-settings" data-save-group="basic">保存定时</button>
         </div>
         <div class="row" style="margin-top:12px">
+          <label class="check-field"><input type="checkbox" id="backupCompress" ${settings.BackupCompress ? 'checked' : ''}><span>备份 gzip 压缩（.db.gz，体积约降 70–80%，恢复前先 gunzip）</span></label>
           <button data-action="backup-now">立即备份</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">扫描和刮削互不联动，按各自时间独立执行；数据库每天自动备份，保留最近几份。备份目录留空则写在数据目录（/data），改到别的挂载点前先确认容器里已挂载该路径。</p>
+        <p class="muted" style="margin:8px 0 0">扫描、刮削、封面、合集和备份按各自时间独立触发；刮削结束后会自动串行执行缺图回填与已到点的封面/合集任务，同一时刻的其它任务按队列先后排队执行。数据库每天自动备份，保留最近几份；备份目录留空则写在数据目录（/data），改到别的挂载点前先确认容器里已挂载该路径。</p>
+        ${(settings.ScheduleHints || []).map((x) => `<p class="muted" style="margin:6px 0 0">${esc(x)}</p>`).join('')}
       </div>
       <div class="panel" data-sys="basic"><h3>最近任务</h3>
         <table>
@@ -4456,6 +4460,8 @@
           body.BackupKeep = parseInt($('#backupKeep').value || '3', 10);
           const backupDirEl = $('#backupDir');
           if (backupDirEl) body.BackupDir = (backupDirEl.value || '').trim();
+          const backupCompressEl = $('#backupCompress');
+          if (backupCompressEl) body.BackupCompress = backupCompressEl.checked;
         }
         const tgEnabledEl = $('#tgEnabled');
         if (tgEnabledEl) {

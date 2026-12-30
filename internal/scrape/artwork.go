@@ -3,6 +3,7 @@ package scrape
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,7 +51,7 @@ func (s *Scraper) startArtworkBackfill(queued bool) bool {
 	}
 	// 先建可取消的 ctx，排队等锁期间也能被 StopArtworkBackfill 停掉；
 	// 单次运行时长上限拿到锁之后才开始算，排队时间不计入。
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.baseCtx())
 	s.art = BackfillStatus{Running: true}
 	s.artCancel = cancel
 	s.backdropMu.Unlock()
@@ -65,6 +66,9 @@ func (s *Scraper) startArtworkBackfill(queued bool) bool {
 				return
 			}
 		}
+		s.backdropMu.Lock()
+		s.artRunStart = time.Now()
+		s.backdropMu.Unlock()
 		runCtx := ctx
 		if timeout := s.Timeout(); timeout > 0 {
 			var timeoutCancel context.CancelFunc
@@ -74,6 +78,31 @@ func (s *Scraper) startArtworkBackfill(queued bool) bool {
 		s.runArtworkBackfill(runCtx)
 	}()
 	return true
+}
+
+// RunArtworkBackfillSync 排队启动缺图回填并等它跑完（夜间链式调度用）。
+// 已有其他图片回填在跑时返回 busy；ctx 取消时停止等待并返回 ctx.Err()。
+func (s *Scraper) RunArtworkBackfillSync(ctx context.Context) error {
+	if !s.StartArtworkBackfillQueued() {
+		return errors.New("artwork backfill busy")
+	}
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.StopArtworkBackfill()
+			return ctx.Err()
+		case <-ticker.C:
+			st := s.ArtworkStatus()
+			if !st.Running {
+				if st.LastError != "" {
+					return errors.New(st.LastError)
+				}
+				return nil
+			}
+		}
+	}
 }
 
 // StopArtworkBackfill 停止缺图回填，已处理的条目保留。
@@ -201,8 +230,19 @@ func (s *Scraper) finishArtwork(err error) {
 	}
 	s.artCancel = nil
 	processed, total := s.art.Processed, s.art.Total
+	start := s.artRunStart
+	s.artRunStart = time.Time{}
 	s.backdropMu.Unlock()
 	nightly.Unlock("artwork")
+	if !start.IsZero() {
+		status := "ok"
+		detail := fmt.Sprintf("缺图回填：处理 %d/%d 张", processed, total)
+		if err != nil {
+			status = "error"
+			detail += "：" + err.Error()
+		}
+		_ = s.db.RecordTaskRun("artwork", start.Unix(), time.Now().Unix(), status, detail)
+	}
 	if s.log == nil {
 		return
 	}

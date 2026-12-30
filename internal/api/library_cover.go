@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha1"
 	_ "embed"
 	"encoding/hex"
@@ -239,11 +238,21 @@ func (h *Handler) RunPreGenerateCovers(source string) {
 }
 
 func (h *Handler) preGenerateCovers(record bool, source string) {
-	start := time.Now()
-	if !nightly.Lock(context.Background(), "covers") {
+	// latest 样式直接取最新入库条目的图，没有可预生成的封面：在等锁之前就返回，
+	// 不排队、不记假时长（否则会排在刮削后面白等几十分钟）。
+	if h.libraryCoverStyle() == "latest" {
+		if record {
+			now := time.Now()
+			_ = h.db.RecordTaskRun("covers", now.Unix(), now.Unix(), "ok", "当前封面样式无需预生成")
+		}
+		return
+	}
+	if !nightly.Lock(h.baseCtx(), "covers") {
 		return
 	}
 	defer nightly.Unlock("covers")
+	// 拿到锁之后才开始计时：排队等待时间不算任务耗时。
+	start := time.Now()
 	coverRunning.Store(true)
 	defer coverRunning.Store(false)
 
@@ -252,12 +261,6 @@ func (h *Handler) preGenerateCovers(record bool, source string) {
 		h.log.Warn("pre-generate covers: list libraries failed", "err", err)
 		if record {
 			_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), "error", "读取媒体库失败："+err.Error())
-		}
-		return
-	}
-	if h.libraryCoverStyle() == "latest" {
-		if record {
-			_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), "ok", "当前封面样式无需预生成")
 		}
 		return
 	}

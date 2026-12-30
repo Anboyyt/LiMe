@@ -5,8 +5,9 @@
 // 指纹分析属于「共享」任务：彼此可以并行，但独占任务到来后不再放行新任务，
 // 等在跑的一小步结束后独占任务即可进入。
 //
-// 用带写者优先的读写门实现：独占任务 = 写锁，后台小任务 = 读锁。
-// 这样探测调度不再需要拿着锁等 10 分钟，也不会在锁释放后仍有 worker 偷偷跑。
+// 独占任务按 FIFO 顺序排队，锁释放时直接交给队首等待者，避免多个等待者
+// 互相抢锁造成后面的任务饿死；等待者取消时从队列里摘除并把机会顺延给下一个。
+// 共享任务用写者优先的唤醒广播实现：只要队列里还有独占等待者就不再放行。
 package nightly
 
 import (
@@ -14,13 +15,21 @@ import (
 	"sync"
 )
 
-// Gate 是写者优先的独占/共享门。
+// waiter 是一个排队等待独占锁的任务。granted 由持锁者在交接触发时置位，
+// 只有持锁者会关闭 ready。
+type waiter struct {
+	owner   string
+	ready   chan struct{}
+	granted bool
+}
+
+// Gate 是写者优先、独占等待 FIFO 的独占/共享门。
 type Gate struct {
-	mu             sync.Mutex
-	exclusive      string
-	writersWaiting int
-	shared         int
-	wake           chan struct{}
+	mu        sync.Mutex
+	exclusive string
+	waiters   []*waiter
+	shared    int
+	wake      chan struct{}
 }
 
 // NewGate 创建一个空门。
@@ -33,11 +42,40 @@ func (g *Gate) broadcastLocked() {
 	g.wake = make(chan struct{})
 }
 
+// grantLocked 在门空闲时把独占权交给队首等待者；没有等待者时唤醒共享等待者。
+// 调用方必须持有 g.mu。
+func (g *Gate) grantLocked() {
+	if g.exclusive == "" && g.shared == 0 {
+		for len(g.waiters) > 0 {
+			w := g.waiters[0]
+			g.waiters = g.waiters[1:]
+			if w.granted {
+				continue
+			}
+			w.granted = true
+			g.exclusive = w.owner
+			close(w.ready)
+			return
+		}
+	}
+	g.broadcastLocked()
+}
+
+func (g *Gate) removeWaiterLocked(target *waiter) {
+	for i, w := range g.waiters {
+		if w == target {
+			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+			return
+		}
+	}
+}
+
 // AttemptLock 尝试立即获取独占权，不等待。成功时返回 true。
+// 队列里有等待者时不插队，保持 FIFO。
 func (g *Gate) AttemptLock(owner string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.exclusive != "" || g.shared > 0 || g.writersWaiting > 0 {
+	if g.exclusive != "" || g.shared > 0 || len(g.waiters) > 0 {
 		return false
 	}
 	g.exclusive = owner
@@ -45,35 +83,37 @@ func (g *Gate) AttemptLock(owner string) bool {
 }
 
 // Lock 等待获取独占权；ctx 取消时返回 false。nil ctx 视为 Background。
+// 多个任务同时等待时按调用先后顺序依次进入。
 func (g *Gate) Lock(ctx context.Context, owner string) bool {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	g.mu.Lock()
-	for {
-		// 独占锁只需门空闲即可进入；不能再要求 writersWaiting==0，否则多个
-		// 独占任务同时排队时，每个都会看到「还有别的等待者」而互相等，形成死锁。
-		// 读者仍会被 writersWaiting>0 挡住，保持写者优先。
-		if g.exclusive == "" && g.shared == 0 {
-			g.exclusive = owner
-			g.mu.Unlock()
-			return true
-		}
-		g.writersWaiting++
-		wake := g.wake
+	if g.exclusive == "" && g.shared == 0 && len(g.waiters) == 0 {
+		g.exclusive = owner
 		g.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			g.mu.Lock()
-			g.writersWaiting--
-			g.broadcastLocked()
-			g.mu.Unlock()
-			return false
-		case <-wake:
-		}
-		g.mu.Lock()
-		g.writersWaiting--
+		return true
 	}
+	w := &waiter{owner: owner, ready: make(chan struct{})}
+	g.waiters = append(g.waiters, w)
+	g.mu.Unlock()
+
+	select {
+	case <-w.ready:
+		return true
+	case <-ctx.Done():
+	}
+	g.mu.Lock()
+	if w.granted {
+		// 取消和交接撞在一起：锁已经交到本任务手上，按 owner 释放并顺延给下一个。
+		g.mu.Unlock()
+		g.Unlock(owner)
+		return false
+	}
+	g.removeWaiterLocked(w)
+	g.grantLocked()
+	g.mu.Unlock()
+	return false
 }
 
 // Unlock 释放独占权。owner 不匹配时保持原状，避免释放别的任务持有的锁。
@@ -81,7 +121,7 @@ func (g *Gate) Unlock(owner string) {
 	g.mu.Lock()
 	if g.exclusive == owner {
 		g.exclusive = ""
-		g.broadcastLocked()
+		g.grantLocked()
 	}
 	g.mu.Unlock()
 }
@@ -93,7 +133,7 @@ func (g *Gate) RLock(ctx context.Context, owner string) bool {
 	}
 	g.mu.Lock()
 	for {
-		if g.exclusive == "" && g.writersWaiting == 0 {
+		if g.exclusive == "" && len(g.waiters) == 0 {
 			g.shared++
 			g.mu.Unlock()
 			return true
@@ -113,20 +153,20 @@ func (g *Gate) RLock(ctx context.Context, owner string) bool {
 func (g *Gate) TryRLock(owner string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.exclusive != "" || g.writersWaiting > 0 {
+	if g.exclusive != "" || len(g.waiters) > 0 {
 		return false
 	}
 	g.shared++
 	return true
 }
 
-// RUnlock 释放一次共享权。
+// RUnlock 释放一次共享权。最后一个共享者退出时把机会交给排队中的独占任务。
 func (g *Gate) RUnlock() {
 	g.mu.Lock()
 	if g.shared > 0 {
 		g.shared--
 		if g.shared == 0 {
-			g.broadcastLocked()
+			g.grantLocked()
 		}
 	}
 	g.mu.Unlock()
@@ -136,7 +176,7 @@ func (g *Gate) RUnlock() {
 func (g *Gate) ExclusiveBusy() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.exclusive != "" || g.writersWaiting > 0
+	return g.exclusive != "" || len(g.waiters) > 0
 }
 
 // Owner 返回当前独占任务名；没有时返回空串。
@@ -146,11 +186,25 @@ func (g *Gate) Owner() string {
 	return g.exclusive
 }
 
+// Queue 返回排队等待独占权的任务名，按排队先后顺序。
+func (g *Gate) Queue() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.waiters) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(g.waiters))
+	for _, w := range g.waiters {
+		out = append(out, w.owner)
+	}
+	return out
+}
+
 // Stats 返回 (独占任务名, 等待独占的任务数, 共享任务数)。
 func (g *Gate) Stats() (string, int, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.exclusive, g.writersWaiting, g.shared
+	return g.exclusive, len(g.waiters), g.shared
 }
 
 var defaultGate = NewGate()
@@ -178,6 +232,9 @@ func ExclusiveBusy() bool { return defaultGate.ExclusiveBusy() }
 
 // Owner 返回全局门当前独占任务名。
 func Owner() string { return defaultGate.Owner() }
+
+// Queue 返回全局门排队等待独占权的任务名（按先后顺序）。
+func Queue() []string { return defaultGate.Queue() }
 
 // Stats 返回全局门状态。
 func Stats() (string, int, int) { return defaultGate.Stats() }

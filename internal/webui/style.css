@@ -1842,6 +1842,7 @@ button svg,
   color: var(--muted);
 }
 .task-state.state-running { color: var(--warn); }
+.task-state.state-queued { color: var(--warn); }
 .task-state.state-paused { color: var(--warn); }
 .task-state.state-error { color: var(--danger); }
 .task-state.state-partial { color: var(--warn); }

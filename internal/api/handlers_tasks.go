@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lime/internal/library"
+	"lime/internal/nightly"
 	"lime/internal/probe"
 	"lime/internal/scrape"
 	"lime/internal/store"
@@ -65,7 +66,10 @@ type taskActivity struct {
 	LastFinished  int64                   `json:"LastFinished"`
 	Schedule      string                  `json:"Schedule"`
 	NextRunAt     int64                   `json:"NextRunAt"`
-	Actions       []taskAction            `json:"Actions,omitempty"`
+	// GateQueued/QueuePosition 表示任务正在全局独占门的等待队列里（第几位）。
+	GateQueued    bool         `json:"GateQueued,omitempty"`
+	QueuePosition int          `json:"QueuePosition,omitempty"`
+	Actions       []taskAction `json:"Actions,omitempty"`
 }
 
 // taskAction 是任务行右侧可点的操作，例如暂停、继续、停止、关闭定时。
@@ -127,6 +131,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	tasks = h.appendBackupTask(tasks, now, lastByKind)
 	tasks = h.appendCoverTask(tasks, now, lastByKind)
 	tasks = h.appendRealtimeTask(tasks)
+	annotateTaskQueue(tasks)
 
 	running := 0
 	for _, t := range tasks {
@@ -152,6 +157,33 @@ func (h *Handler) lastTaskRuns() map[string]store.TaskRun {
 		}
 	}
 	return lastByKind
+}
+
+// gateTaskKey 把全局门的任务名映射到面板任务 key（只有重试任务名字不同）。
+func gateTaskKey(owner string) string {
+	if owner == "scrape-retry" {
+		return "retry"
+	}
+	return owner
+}
+
+// annotateTaskQueue 把全局门等待队列映射到面板任务行：排队中的任务标成 queued
+// 并给出排队位次，面板一眼能看出谁在等锁、前面还有几个任务。
+func annotateTaskQueue(tasks []taskActivity) {
+	pos := make(map[string]int)
+	for i, owner := range nightly.Queue() {
+		pos[gateTaskKey(owner)] = i + 1
+	}
+	for i := range tasks {
+		p, ok := pos[tasks[i].Key]
+		if !ok {
+			continue
+		}
+		tasks[i].GateQueued = true
+		tasks[i].QueuePosition = p
+		tasks[i].State = "queued"
+		tasks[i].Detail = "排队中，等待其它任务释放后自动开始"
+	}
 }
 
 func lastFinishedAt(lastByKind map[string]store.TaskRun, kind string) int64 {

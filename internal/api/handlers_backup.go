@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +12,19 @@ import (
 	"lime/internal/nightly"
 	"lime/internal/store"
 )
+
+// backupCompressEnabled 表示备份是否启用 gzip 压缩（设置项 backup_compress，默认关闭）。
+func (h *Handler) backupCompressEnabled() bool {
+	v, err := h.db.GetSetting("backup_compress")
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
 
 // backupDir 返回实际写备份的目录：面板设置 > LIME_BACKUP_DIR > 数据目录。
 func (h *Handler) backupDir() string {
@@ -83,7 +95,7 @@ func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 // doBackup 执行一次数据库备份。备份是重 IO 操作，同一时间只允许一个，
 // 面板「立即备份」和后台任务卡片的「立即执行」都走这里。
 func (h *Handler) doBackup() (name, dir string, size int64, removed int, err error) {
-	if !nightly.Lock(context.Background(), "backup") {
+	if !nightly.Lock(h.baseCtx(), "backup") {
 		return "", "", 0, 0, fmt.Errorf("backup canceled")
 	}
 	defer nightly.Unlock("backup")
@@ -102,8 +114,17 @@ func (h *Handler) backupBody() (name, dir string, size int64, removed int, err e
 		return "", dir, 0, 0, fmt.Errorf("backup dir unavailable: %w", err)
 	}
 	name = "lime.db.bak-" + time.Now().Format("20060102-150405")
+	compress := h.backupCompressEnabled()
+	if compress {
+		name += ".gz"
+	}
 	dest := filepath.Join(dir, name)
-	if err = h.db.BackupTo(dest); err != nil {
+	if compress {
+		err = h.db.BackupToGzip(dest)
+	} else {
+		err = h.db.BackupTo(dest)
+	}
+	if err != nil {
 		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
 		h.log.Error("manual backup failed", "dir", dir, "err", err)
 		return "", dir, 0, 0, fmt.Errorf("backup failed: %w", err)

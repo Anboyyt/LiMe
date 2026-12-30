@@ -1,6 +1,8 @@
 package store
 
 import (
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,7 +21,59 @@ func (d *DB) BackupTo(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// PruneBackups 只保留 dir 下最新的 keep 份 lime.db.bak-*，返回删除数量。
+// BackupToGzip 生成 gzip 压缩的数据库快照。
+// 先 VACUUM INTO 到系统临时目录（避免在目标盘先写一份未压缩的大文件），
+// 再流式压缩写到目标路径；失败时清理临时文件，不留半个备份。
+func (d *DB) BackupToGzip(path string) error {
+	raw, err := os.CreateTemp("", "lime-backup-*.db")
+	if err != nil {
+		return err
+	}
+	rawPath := raw.Name()
+	_ = raw.Close()
+	_ = os.Remove(rawPath) // VACUUM INTO 要求目标文件不存在
+	defer func() { _ = os.Remove(rawPath) }()
+	if err := d.BackupTo(rawPath); err != nil {
+		return err
+	}
+	in, err := os.Open(rawPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp := path + ".tmp"
+	_ = os.Remove(tmp)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	fail := func() {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+	}
+	zw, err := gzip.NewWriterLevel(out, gzip.BestSpeed)
+	if err != nil {
+		fail()
+		return err
+	}
+	if _, err := io.Copy(zw, in); err != nil {
+		_ = zw.Close()
+		fail()
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		fail()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// PruneBackups 只保留 dir 下最新的 keep 份 lime.db.bak-*（含 .gz），返回删除数量。
 func PruneBackups(dir string, keep int) (int, error) {
 	if keep <= 0 {
 		return 0, nil

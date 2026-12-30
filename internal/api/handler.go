@@ -37,6 +37,8 @@ type Handler struct {
 	scraper  *scrape.Scraper
 	realtime realtimeMonitor
 	prober   *probe.Prober
+	// ctx 是进程级上下文：等待全局门（封面、备份等）派生自它，停机时可取消。
+	ctx context.Context
 	// 访问 115/PanSave 的全局硬上限，和探测、片头片尾共用。
 	limiter  *upstream.Limiter
 	sessions *sessionHub
@@ -364,6 +366,23 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 }
 
 // Shutdown 停止 API 层的后台任务，确保在数据库关闭之前退出。
+// SetContext 设置进程级上下文（停机时取消等待全局门的任务）。nil 视为 Background。
+func (h *Handler) SetContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.ctx = ctx
+}
+
+// baseCtx 返回进程级上下文；未设置时为 Background。
+func (h *Handler) baseCtx() context.Context {
+	if h.ctx == nil {
+		return context.Background()
+	}
+	return h.ctx
+}
+
+// Shutdown 停止后台探测并等待在跑任务退出。
 func (h *Handler) Shutdown(ctx context.Context) error {
 	if h == nil || h.prober == nil {
 		return nil

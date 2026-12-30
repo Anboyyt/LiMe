@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,7 +47,44 @@ func (h *Handler) webSettingsView() map[string]any {
 	h.fillBackupSettingsView(out)
 	h.fillNotifySettingsView(out)
 	h.fillCollectionSettingsView(out)
+	out["ScheduleHints"] = scheduleHints(out)
 	return out
+}
+
+// scheduleHints 给设置页的「定时任务」面板生成提示：同一时刻的任务会排队串行，
+// 以及刮削后的夜间链顺序，避免用户以为同一时刻会并行跑。
+func scheduleHints(out map[string]any) []string {
+	type item struct{ name, at string }
+	items := []item{}
+	add := func(name, key string) {
+		v, _ := out[key].(string)
+		v = strings.TrimSpace(v)
+		if v == "" || strings.EqualFold(v, "off") {
+			return
+		}
+		items = append(items, item{name, v})
+	}
+	add("每日扫描", "ScanDailyAt")
+	add("每日刮削", "ScrapeDailyAt")
+	add("封面预生成", "CoverDailyAt")
+	add("合集回填", "CollectionDailyAt")
+	add("数据库备份", "BackupDailyAt")
+
+	hints := []string{"刮削结束后会自动按「缺图回填 → 封面预生成 → 合集回填」串行执行已到点的任务（各自设定时间只作为不早于），无需把时间排在一起；备份独立执行。"}
+	byTime := map[string][]string{}
+	order := []string{}
+	for _, it := range items {
+		if _, ok := byTime[it.at]; !ok {
+			order = append(order, it.at)
+		}
+		byTime[it.at] = append(byTime[it.at], it.name)
+	}
+	for _, at := range order {
+		if names := byTime[at]; len(names) > 1 {
+			hints = append(hints, fmt.Sprintf("%s 都设为 %s：会按队列先后串行执行，建议错开时间。", strings.Join(names, "、"), at))
+		}
+	}
+	return hints
 }
 
 func (h *Handler) fillScrapeSettingsView(out map[string]any) {
@@ -139,6 +177,11 @@ func (h *Handler) fillScheduleSettingsView(out map[string]any) {
 	out["ScanDailyAt"] = scanDaily
 	out["ScrapeDailyAt"] = scrapeDaily
 	out["CollectionDailyAt"] = colDaily
+	coverDaily := DefaultCoverDailyAt
+	if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+		coverDaily = v
+	}
+	out["CoverDailyAt"] = coverDaily
 	out["RealtimeMonitor"] = h.realtime != nil && h.realtime.Enabled()
 }
 
@@ -209,6 +252,7 @@ func (h *Handler) fillBackupSettingsView(out map[string]any) {
 	out["BackupKeep"] = backupKeep
 	out["BackupDir"] = backupDir
 	out["BackupDirEffective"] = h.backupDir()
+	out["BackupCompress"] = h.backupCompressEnabled()
 }
 
 func (h *Handler) fillNotifySettingsView(out map[string]any) {
@@ -316,6 +360,7 @@ type webSettingsPayload struct {
 	BackupDailyAt              *string `json:"BackupDailyAt"`
 	BackupKeep                 *int    `json:"BackupKeep"`
 	BackupDir                  *string `json:"BackupDir"`
+	BackupCompress             *bool   `json:"BackupCompress"`
 	TGBotToken                 *string `json:"TGBotToken"`
 	TGChatID                   *string `json:"TGChatID"`
 	TGProxy                    *string `json:"TGProxy"`
@@ -828,6 +873,15 @@ func (h *Handler) applyBackupSettings(p *webSettingsPayload) error {
 			return badSetting("备份保留份数应在 1-30 之间")
 		}
 		if err := h.saveSetting("backup_keep", strconv.Itoa(*p.BackupKeep)); err != nil {
+			return err
+		}
+	}
+	if p.BackupCompress != nil {
+		v := "0"
+		if *p.BackupCompress {
+			v = "1"
+		}
+		if err := h.saveSetting("backup_compress", v); err != nil {
 			return err
 		}
 	}

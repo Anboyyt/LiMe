@@ -3,6 +3,7 @@ package scrape
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -28,23 +29,54 @@ func (s *Scraper) CollectionStatus() BackfillStatus {
 }
 
 // StartCollectionBackfill 启动后台合集回填；已有回填任务在跑时返回 false。
+// 全局门被其它独占任务占用时立即返回 false（不排队）。
 func (s *Scraper) StartCollectionBackfill() bool {
+	return s.startCollectionBackfill(false)
+}
+
+// StartCollectionBackfillQueued 在后台排队等全局门，拿到锁后再跑合集回填。
+// 每日定时任务与夜间链用：刮削/封面/缺图回填占着门时按 FIFO 排队，
+// 不会像 TryLock 那样撞锁就当天放弃。
+func (s *Scraper) StartCollectionBackfillQueued() bool {
+	return s.startCollectionBackfill(true)
+}
+
+func (s *Scraper) startCollectionBackfill(queued bool) bool {
 	s.backdropMu.Lock()
 	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running || s.collection.Running {
 		s.backdropMu.Unlock()
 		return false
 	}
-	if !nightly.TryLock("collection") {
+	if !queued && !nightly.TryLock("collection") {
 		s.backdropMu.Unlock()
 		return false
 	}
-	ctx, cancel := s.newBackfillContext()
+	// 排队等锁期间可被 StopCollectionBackfill 取消；单次时长上限拿到锁后才开始算。
+	ctx, cancel := context.WithCancel(s.baseCtx())
 	s.collection = BackfillStatus{Running: true}
 	s.collectionCancel = cancel
 	s.backdropMu.Unlock()
 	go func() {
 		defer cancel()
-		s.runCollectionBackfill(ctx)
+		if queued {
+			if !nightly.Lock(ctx, "collection") {
+				if s.log != nil {
+					s.log.Info("collection backfill stopped while waiting")
+				}
+				s.finishCollection(nil)
+				return
+			}
+		}
+		s.backdropMu.Lock()
+		s.collectionRunStart = time.Now()
+		s.backdropMu.Unlock()
+		runCtx := ctx
+		if timeout := s.Timeout(); timeout > 0 {
+			var timeoutCancel context.CancelFunc
+			runCtx, timeoutCancel = context.WithTimeout(ctx, timeout)
+			defer timeoutCancel()
+		}
+		s.runCollectionBackfill(runCtx)
 	}()
 	return true
 }
@@ -60,20 +92,30 @@ func (s *Scraper) StopCollectionBackfill() bool {
 	return true
 }
 
-// RunCollectionBackfill 同步跑一次合集回填（每日定时任务用），阻塞到回填结束
-// 并返回失败原因；已有回填或其他独占任务在跑时返回 busy 错误交给调度器重试。
-func (s *Scraper) RunCollectionBackfill() error {
-	if !s.StartCollectionBackfill() {
+// RunCollectionBackfill 同步跑一次合集回填（每日定时/夜间链用）：排队等锁并阻塞
+// 到回填结束，返回失败原因；已有其它图片回填在跑时返回 busy 错误。
+func (s *Scraper) RunCollectionBackfill(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !s.StartCollectionBackfillQueued() {
 		return errors.New("collection backfill busy")
 	}
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		time.Sleep(500 * time.Millisecond)
-		st := s.CollectionStatus()
-		if !st.Running {
-			if st.LastError != "" {
-				return errors.New(st.LastError)
+		select {
+		case <-ctx.Done():
+			s.StopCollectionBackfill()
+			return ctx.Err()
+		case <-ticker.C:
+			st := s.CollectionStatus()
+			if !st.Running {
+				if st.LastError != "" {
+					return errors.New(st.LastError)
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 }
@@ -88,8 +130,20 @@ func (s *Scraper) finishCollection(err error) {
 		s.collection.LastError = ""
 	}
 	s.collectionCancel = nil
+	processed, total := s.collection.Processed, s.collection.Total
+	start := s.collectionRunStart
+	s.collectionRunStart = time.Time{}
 	s.backdropMu.Unlock()
 	nightly.Unlock("collection")
+	if !start.IsZero() {
+		status := "ok"
+		detail := fmt.Sprintf("合集回填：处理 %d/%d 项", processed, total)
+		if err != nil {
+			status = "error"
+			detail += "：" + err.Error()
+		}
+		_ = s.db.RecordTaskRun("collection", start.Unix(), time.Now().Unix(), status, detail)
+	}
 }
 
 func (s *Scraper) setCollectionProgress(processed, total int) {
