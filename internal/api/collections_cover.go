@@ -127,7 +127,15 @@ func (h *Handler) collectionCoverCandidates(scope collectionsCoverScope) (source
 
 // collectionsViewArtwork 按当前封面样式生成/复用合集视图封面，与 libraryArtwork
 // 的口径一致：整张生成封面同时作为 Primary 与 Backdrop 返回。
+// 封面生成器/管理员上传过自定义封面（library-images/collections-custom*）时优先用它。
 func (h *Handler) collectionsViewArtwork(scope collectionsCoverScope) (primaryRel, primaryTag, backdropRel, backdropTag string) {
+	if rel, tag := h.customLibraryImage(collectionsViewID, ""); rel != "" {
+		backdropRel, backdropTag = h.customLibraryImage(collectionsViewID, "backdrop")
+		if backdropRel == "" {
+			backdropRel, backdropTag = rel, tag
+		}
+		return rel, tag, backdropRel, backdropTag
+	}
 	sources, latestRel, latestTag := h.collectionCoverCandidates(scope)
 	style := h.libraryCoverStyle()
 	if style != "latest" && len(sources) > 0 {

@@ -27,14 +27,18 @@ const (
 )
 
 type Collection struct {
-	ID              string
-	TmdbID          string
-	Name            string
-	SortName        string
-	SortKey         string
-	Overview        string
-	PosterPath      string
-	BackdropPath    string
+	ID           string
+	TmdbID       string
+	Name         string
+	SortName     string
+	SortKey      string
+	Overview     string
+	PosterPath   string
+	BackdropPath string
+	// PosterLocked / BackdropLocked 表示该图是客户端上传的自定义封面，
+	// TMDB 回填/重刮不覆盖；删除自定义图时解锁。
+	PosterLocked    bool
+	BackdropLocked  bool
 	Source          string
 	Hidden          bool
 	MetadataChecked bool
@@ -49,39 +53,48 @@ type Collection struct {
 }
 
 const collectionColumns = `id, tmdb_id, name, sort_name, sort_key, overview, poster_path, backdrop_path,
-  source, hidden, metadata_checked, name_locked, created_at, updated_at`
+  source, hidden, metadata_checked, name_locked, poster_locked, backdrop_locked, created_at, updated_at`
 
 // collectionColumnsC 是带 c. 前缀的列清单，用于和 item_collections/items 联表时避免 id 歧义。
 const collectionColumnsC = `c.id, c.tmdb_id, c.name, c.sort_name, c.sort_key, c.overview, c.poster_path, c.backdrop_path,
-  c.source, c.hidden, c.metadata_checked, c.name_locked, c.created_at, c.updated_at`
+  c.source, c.hidden, c.metadata_checked, c.name_locked, c.poster_locked, c.backdrop_locked, c.created_at, c.updated_at`
+
+// collectionScanState 收集合集行里的布尔/时间列，避免扫描辅助的参数越拉越长。
+type collectionScanState struct {
+	hidden, checked, nameLocked, posterLocked, backdropLocked int
+	createdAt, updated                                        int64
+}
 
 // collectionScanDest 返回按 collectionColumns 顺序的 Scan 目标；extra 追加在末尾。
-func collectionScanDest(c *Collection, hidden, checked, locked *int, createdAt, updated *int64, extra ...any) []any {
+func collectionScanDest(c *Collection, st *collectionScanState, extra ...any) []any {
 	dest := []any{&c.ID, &c.TmdbID, &c.Name, &c.SortName, &c.SortKey, &c.Overview,
-		&c.PosterPath, &c.BackdropPath, &c.Source, hidden, checked, locked, createdAt, updated}
+		&c.PosterPath, &c.BackdropPath, &c.Source,
+		&st.hidden, &st.checked, &st.nameLocked, &st.posterLocked, &st.backdropLocked,
+		&st.createdAt, &st.updated}
 	return append(dest, extra...)
 }
 
-func finishCollectionScan(c *Collection, hidden, checked, locked int, createdAt, updated int64) {
-	c.Hidden = hidden != 0
-	c.MetadataChecked = checked != 0
-	c.NameLocked = locked != 0
-	c.CreatedAt = time.Unix(createdAt, 0)
-	c.UpdatedAt = time.Unix(updated, 0)
+func finishCollectionScan(c *Collection, st collectionScanState) {
+	c.Hidden = st.hidden != 0
+	c.MetadataChecked = st.checked != 0
+	c.NameLocked = st.nameLocked != 0
+	c.PosterLocked = st.posterLocked != 0
+	c.BackdropLocked = st.backdropLocked != 0
+	c.CreatedAt = time.Unix(st.createdAt, 0)
+	c.UpdatedAt = time.Unix(st.updated, 0)
 }
 
 func scanCollection(row interface {
 	Scan(dest ...any) error
 }) (*Collection, error) {
 	var (
-		c                       Collection
-		hidden, checked, locked int
-		createdAt, updated      int64
+		c  Collection
+		st collectionScanState
 	)
-	if err := row.Scan(collectionScanDest(&c, &hidden, &checked, &locked, &createdAt, &updated)...); err != nil {
+	if err := row.Scan(collectionScanDest(&c, &st)...); err != nil {
 		return nil, err
 	}
-	finishCollectionScan(&c, hidden, checked, locked, createdAt, updated)
+	finishCollectionScan(&c, st)
 	return &c, nil
 }
 
@@ -144,8 +157,8 @@ ON CONFLICT(id) DO UPDATE SET
   name = CASE WHEN excluded.name <> '' AND collections.name_locked = 0 THEN excluded.name ELSE collections.name END,
   sort_name = CASE WHEN excluded.name <> '' AND collections.name_locked = 0 THEN excluded.name ELSE collections.sort_name END,
   sort_key = CASE WHEN excluded.name <> '' AND collections.name_locked = 0 THEN excluded.sort_key ELSE collections.sort_key END,
-  poster_path = CASE WHEN excluded.poster_path <> '' THEN excluded.poster_path ELSE collections.poster_path END,
-  backdrop_path = CASE WHEN excluded.backdrop_path <> '' THEN excluded.backdrop_path ELSE collections.backdrop_path END,
+  poster_path = CASE WHEN excluded.poster_path <> '' AND collections.poster_locked = 0 THEN excluded.poster_path ELSE collections.poster_path END,
+  backdrop_path = CASE WHEN excluded.backdrop_path <> '' AND collections.backdrop_locked = 0 THEN excluded.backdrop_path ELSE collections.backdrop_path END,
   updated_at = excluded.updated_at`,
 			id, tmdbID, insertName, insertName, collectionSortKey(insertName), "", poster, backdrop,
 			CollectionSourceTMDB, 0, 0, now, now)
@@ -160,11 +173,11 @@ ON CONFLICT(id) DO UPDATE SET
 		newName = name
 	}
 	newPoster := cur.PosterPath
-	if strings.TrimSpace(poster) != "" {
+	if strings.TrimSpace(poster) != "" && !cur.PosterLocked {
 		newPoster = poster
 	}
 	newBackdrop := cur.BackdropPath
-	if strings.TrimSpace(backdrop) != "" {
+	if strings.TrimSpace(backdrop) != "" && !cur.BackdropLocked {
 		newBackdrop = backdrop
 	}
 	if newName == cur.Name && newPoster == cur.PosterPath && newBackdrop == cur.BackdropPath {
@@ -183,7 +196,8 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 // UpdateCollectionDetails 写入合集详情（简介、海报、背景图），并标记已拉取。
-// 名称被管理员锁定（name_locked）时保留管理员的名称。
+// 名称被管理员锁定（name_locked）时保留管理员的名称；封面被自定义上传锁定
+// （poster_locked / backdrop_locked）时保留上传的图，避免回填覆盖。
 func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string) error {
 	now := time.Now().Unix()
 	cur, err := d.GetCollection(id)
@@ -195,11 +209,11 @@ func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string
 		newName = strings.TrimSpace(name)
 	}
 	newPoster := cur.PosterPath
-	if strings.TrimSpace(poster) != "" {
+	if strings.TrimSpace(poster) != "" && !cur.PosterLocked {
 		newPoster = poster
 	}
 	newBackdrop := cur.BackdropPath
-	if strings.TrimSpace(backdrop) != "" {
+	if strings.TrimSpace(backdrop) != "" && !cur.BackdropLocked {
 		newBackdrop = backdrop
 	}
 	newOverview := cur.Overview
@@ -213,6 +227,33 @@ func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string
 	_, err = d.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, poster_path = ?, backdrop_path = ?, metadata_checked = 1, updated_at = ? WHERE id = ?`,
 		newName, newName, newSortKey, newOverview, newPoster, newBackdrop, now, id)
 	return err
+}
+
+// SetCollectionImage 写入合集自定义封面路径：primary → poster_path，backdrop → backdrop_path。
+// rel 非空时加锁，TMDB 回填/重刮不再覆盖该图；rel 为空时清空并解锁，回退到 TMDB/成员图兜底。
+func (d *DB) SetCollectionImage(id, imageType, rel string) error {
+	var col, lockCol string
+	switch strings.ToLower(imageType) {
+	case "primary":
+		col, lockCol = "poster_path", "poster_locked"
+	case "backdrop":
+		col, lockCol = "backdrop_path", "backdrop_locked"
+	default:
+		return ErrNotFound
+	}
+	locked := 0
+	if rel != "" {
+		locked = 1
+	}
+	res, err := d.Exec(`UPDATE collections SET `+col+` = ?, `+lockCol+` = ?, updated_at = ? WHERE id = ?`,
+		rel, locked, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // MarkCollectionDetailsChecked 把合集标记为详情已处理（如 TMDB 已删除该合集的 404），
@@ -409,8 +450,7 @@ func (d *DB) CollectionsForItems(itemIDs []string) (map[string][]*Collection, er
 		ids = append(ids, id)
 	}
 	rows, err := d.Query(`
-SELECT ic.item_id, c.id, c.tmdb_id, c.name, c.sort_name, c.sort_key, c.overview, c.poster_path, c.backdrop_path,
-       c.source, c.hidden, c.metadata_checked, c.name_locked, c.created_at, c.updated_at
+SELECT ic.item_id, `+collectionColumnsC+`
 FROM item_collections ic JOIN collections c ON c.id = ic.collection_id
 WHERE ic.item_id IN (`+placeholders(len(itemIDs))+`)
 ORDER BY c.sort_name, c.name`, ids...)
@@ -421,15 +461,14 @@ ORDER BY c.sort_name, c.name`, ids...)
 	for rows.Next() {
 		var itemID string
 		var (
-			c                       Collection
-			hidden, checked, locked int
-			createdAt, updated      int64
+			c  Collection
+			st collectionScanState
 		)
-		dest := append([]any{&itemID}, collectionScanDest(&c, &hidden, &checked, &locked, &createdAt, &updated)...)
+		dest := append([]any{&itemID}, collectionScanDest(&c, &st)...)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		finishCollectionScan(&c, hidden, checked, locked, createdAt, updated)
+		finishCollectionScan(&c, st)
 		out[itemID] = append(out[itemID], &c)
 	}
 	return out, rows.Err()
@@ -549,15 +588,14 @@ HAVING COUNT(i.id) >= ?`
 	out := make([]*Collection, 0, limit)
 	for rows.Next() {
 		var (
-			c                       Collection
-			hidden, checked, locked int
-			createdAt, updated      int64
+			c  Collection
+			st collectionScanState
 		)
-		dest := collectionScanDest(&c, &hidden, &checked, &locked, &createdAt, &updated, &c.MemberCount, &c.PlayedCount)
+		dest := collectionScanDest(&c, &st, &c.MemberCount, &c.PlayedCount)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, 0, err
 		}
-		finishCollectionScan(&c, hidden, checked, locked, createdAt, updated)
+		finishCollectionScan(&c, st)
 		out = append(out, &c)
 	}
 	return out, total, rows.Err()

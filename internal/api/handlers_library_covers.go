@@ -148,6 +148,9 @@ func (h *Handler) coverPreviewTag(libID string) string {
 // collectionsCoverPreviewTag 给「合集」视图预览用的缓存标记：只查当前样式已有的文件，
 // 不触发封面生成；latest 样式直接引用合集背景图，由图片接口返回。
 func (h *Handler) collectionsCoverPreviewTag() string {
+	if _, tag := h.customLibraryImage(collectionsViewID, ""); tag != "" {
+		return tag
+	}
 	style := h.libraryCoverStyle()
 	if style == "latest" {
 		return ""

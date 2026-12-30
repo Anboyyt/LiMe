@@ -30,7 +30,8 @@ const maxUploadImage = 64 << 20
 //	POST /Items/{id}/Images/{type}
 //	POST /Items/{id}/Images/{type}/{index}
 //
-// 目标既可能是媒体条目，也可能是媒体库（生成器给库换封面时用库 ID）。
+// 目标既可能是媒体条目，也可能是媒体库（生成器给库换封面时用库 ID）、
+// 「合集」视图（id=collections）或单个合集（BoxSet，图写 collections 表并加锁）。
 // Emby 约定成功返回 204，响应体为空。
 func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	// 图片写回会改所有用户共享的元数据，且 APNG 转换会调用 ffmpeg；
@@ -42,25 +43,40 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 
 	id := r.PathValue("itemId")
 	imageType := strings.ToLower(r.PathValue("imageType"))
+	if id == collectionsViewID && imageType == "thumb" {
+		// 「合集」视图的 Thumb 与 Primary 同图（serveCollectionsViewImage 口径）。
+		imageType = "primary"
+	}
 
 	it, itemErr := h.db.GetItem(id)
 	var lib *store.Library
+	var col *store.Collection
 	if itemErr != nil {
 		l, err := h.db.GetLibrary(id)
-		if err != nil {
-			// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
-			p, perr := h.db.PersonImageByID(id)
-			if perr != nil {
-				p, perr = h.db.PersonImageByName(id)
-			}
-			if perr == nil && p != nil {
-				h.savePersonImage(w, r, user, p, imageType)
+		switch {
+		case err == nil:
+			lib = l
+		case id == collectionsViewID:
+			// 「合集」视图（CollectionFolder）在 /Views 里与媒体库同级，封面同样写 library-images。
+			lib = &store.Library{ID: collectionsViewID, Name: "合集", Kind: "boxsets"}
+		default:
+			// 合集（BoxSet）不是 items 行，封面写回 collections 表并加锁。
+			if c, cerr := h.db.GetCollection(id); cerr == nil && c != nil {
+				col = c
+			} else {
+				// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
+				p, perr := h.db.PersonImageByID(id)
+				if perr != nil {
+					p, perr = h.db.PersonImageByName(id)
+				}
+				if perr == nil && p != nil {
+					h.savePersonImage(w, r, user, p, imageType)
+					return
+				}
+				writeError(w, http.StatusNotFound, "item not found")
 				return
 			}
-			writeError(w, http.StatusNotFound, "item not found")
-			return
 		}
-		lib = l
 	}
 	libID := ""
 	if it != nil {
@@ -69,7 +85,8 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	if lib != nil {
 		libID = lib.ID
 	}
-	if !h.canAccessLibrary(user, libID) {
+	// 合集跨库，没有单一 library_id；能走到这里的只有管理员（requireAdmin）。
+	if col == nil && !h.canAccessLibrary(user, libID) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -105,6 +122,11 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	absData, err := filepath.Abs(h.cfg.DataDir)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	if col != nil {
+		h.saveCollectionImage(w, absData, col, imageType, ext, apng, body)
 		return
 	}
 
@@ -208,25 +230,37 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("itemId")
 	imageType := strings.ToLower(r.PathValue("imageType"))
+	if id == collectionsViewID && imageType == "thumb" {
+		imageType = "primary"
+	}
 
 	it, itemErr := h.db.GetItem(id)
 	var lib *store.Library
+	var col *store.Collection
 	if itemErr != nil {
 		l, err := h.db.GetLibrary(id)
-		if err != nil {
-			// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
-			p, perr := h.db.PersonImageByID(id)
-			if perr != nil {
-				p, perr = h.db.PersonImageByName(id)
-			}
-			if perr == nil && p != nil {
-				h.savePersonImage(w, r, user, p, imageType)
+		switch {
+		case err == nil:
+			lib = l
+		case id == collectionsViewID:
+			lib = &store.Library{ID: collectionsViewID, Name: "合集", Kind: "boxsets"}
+		default:
+			if c, cerr := h.db.GetCollection(id); cerr == nil && c != nil {
+				col = c
+			} else {
+				// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
+				p, perr := h.db.PersonImageByID(id)
+				if perr != nil {
+					p, perr = h.db.PersonImageByName(id)
+				}
+				if perr == nil && p != nil {
+					h.savePersonImage(w, r, user, p, imageType)
+					return
+				}
+				writeError(w, http.StatusNotFound, "item not found")
 				return
 			}
-			writeError(w, http.StatusNotFound, "item not found")
-			return
 		}
-		lib = l
 	}
 	libID := ""
 	if it != nil {
@@ -235,7 +269,7 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 	if lib != nil {
 		libID = lib.ID
 	}
-	if !h.canAccessLibrary(user, libID) {
+	if col == nil && !h.canAccessLibrary(user, libID) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -243,6 +277,25 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 	absData, err := filepath.Abs(h.cfg.DataDir)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	if col != nil {
+		field, ok := collectionImageField(imageType)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "unsupported image type")
+			return
+		}
+		oldRel := col.PosterPath
+		if field == "backdrop" {
+			oldRel = col.BackdropPath
+		}
+		if err := h.db.SetCollectionImage(col.ID, field, ""); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		removeOldCollectionImage(absData, oldRel, "")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -284,6 +337,91 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// collectionImageField 把合集图片类型归一为存储字段：primary 存海报，backdrop/thumb 存背景图。
+// 与 serveCollectionImage 口径一致：合集 Thumb 走背景图（没有背景图时再退回海报）。
+func collectionImageField(imageType string) (string, bool) {
+	switch strings.ToLower(imageType) {
+	case "primary", "":
+		return "primary", true
+	case "backdrop", "thumb":
+		return "backdrop", true
+	default:
+		return "", false
+	}
+}
+
+// saveCollectionImage 保存客户端（封面生成器）上传的合集自定义封面。
+// 图落 data/collection-images，路径写回 collections.poster_path / backdrop_path 并加锁，
+// 防止 TMDB 回填/重刮覆盖上传的封面。成功按 Emby 约定返回 204。
+func (h *Handler) saveCollectionImage(w http.ResponseWriter, absData string, col *store.Collection, imageType, ext string, apng bool, body []byte) {
+	field, ok := collectionImageField(imageType)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "unsupported image type")
+		return
+	}
+	oldRel := col.PosterPath
+	if field == "backdrop" {
+		oldRel = col.BackdropPath
+	}
+	// 文件名带纳秒时间戳：路径变、imageTag 跟着变，客户端不会继续用旧缓存；
+	// 批量连续上传也不会互相覆盖。
+	base := fmt.Sprintf("%s-%s-%d", col.ID, field, time.Now().UnixNano())
+	if apng {
+		rel, err := writeImageFile(absData, "collection-images", base, ext, body)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "save image failed")
+			return
+		}
+		if err := h.db.SetCollectionImage(col.ID, field, rel); err != nil {
+			writeError(w, http.StatusInternalServerError, "save image failed")
+			return
+		}
+		gifRel := filepath.ToSlash(filepath.Join("collection-images", base+".gif"))
+		if h.enqueueAPNGConvert(absData, "collection-images", base, rel, func(apngLen, gifLen int) error {
+			h.log.Info("collection cover transcoded", "apng_bytes", apngLen, "gif_bytes", gifLen)
+			if err := h.db.SetCollectionImage(col.ID, field, gifRel); err != nil {
+				h.log.Warn("update collection cover path after apng convert failed", "collection", col.ID, "err", err)
+				return err
+			}
+			removeOldCollectionImage(absData, rel, gifRel)
+			return nil
+		}) {
+			removeOldCollectionImage(absData, oldRel, rel)
+			h.log.Info("collection image uploaded", "collection", col.Name, "type", field, "bytes", len(body))
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		body = transcodeAPNGSync(body, h.log)
+		if convertedExt, ok := imageExtFor(body, ""); ok {
+			ext = convertedExt
+		}
+	}
+	rel, err := writeImageFile(absData, "collection-images", base, ext, body)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "save image failed")
+		return
+	}
+	if err := h.db.SetCollectionImage(col.ID, field, rel); err != nil {
+		writeError(w, http.StatusInternalServerError, "save image failed")
+		return
+	}
+	removeOldCollectionImage(absData, oldRel, rel)
+	h.log.Info("collection image uploaded", "collection", col.Name, "type", field, "bytes", len(body))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeOldCollectionImage 删除被替换或删除的旧自定义合集封面。
+// 只动 collection-images 目录：TMDB 下载到 images/ 的旧图交给清理任务按引用回收。
+func removeOldCollectionImage(absData, oldRel, newRel string) {
+	if oldRel == "" || oldRel == newRel || !strings.HasPrefix(oldRel, "collection-images/") {
+		return
+	}
+	full := filepath.Join(absData, filepath.FromSlash(oldRel))
+	if strings.HasPrefix(full, absData+string(os.PathSeparator)) {
+		_ = os.Remove(full)
+	}
 }
 
 // readUploadedImage 兼容两种写回方式：Emby 原始的二进制 body，

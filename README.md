@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.23.52** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.23.53** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -95,7 +95,7 @@
 | 多用户 | 独立进度、收藏、已看状态；按库授权、并发上限、播放/下载开关、设备管理与一键下线 |
 | 访问控制 | 按国家/省份白名单或黑名单放行，支持 IP/CIDR 清单、内网与管理员放行 |
 | 相似推荐 | 按类型 / 演员 / 评分 / 年份打分，电影只推电影、剧集只推剧集 |
-| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤 |
+| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤 |
 | 本地播放器 | 唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u |
 | 自带 Web UI | `/` 原生媒体界面，`/web/` 运维面板，均无前端框架 |
 | 单二进制 | Go 静态编译 + SQLite，镜像约 150MB（含 ffmpeg） |
@@ -545,6 +545,10 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
   NFO 的 `runtime` 支持 `01:25:24` 这种 mdc 格式
 - 演员头像写回：`POST|PUT /Items/{personId}/Images/Primary` 或
   `/Persons/{name}/Images/Primary`，头像存到 `data/persons/<id>.jpg`
+- 封面生成器（LimeCine 等）写回合集封面：`POST|PUT /Items/collections/Images/Primary`
+  给「合集」视图换封面，`POST|PUT /Items/{合集ID}/Images/Primary|Backdrop` 给单个
+  合集换封面（图存 `data/collection-images/` 并加锁，TMDB 回填不再覆盖）；删除用
+  `DELETE /Items/{id}/Images/{type}` 回落到自动封面/成员图
 - mdc_ng 建议：Emby 地址填 LiMe，API Key 用**管理员** Key，
   用户 ID 填只授权该 AV 库的普通用户；这样演员列表按库收窄，
   头像写回也有权限
@@ -986,10 +990,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.23.52**。
+当前版本 **v1.23.53**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.23.53 | 合集封面写回（修复 LimeCine 等封面生成器给「合集」上传封面返回 404 `item not found`）：`POST\|PUT /Items/{id}/Images/{Primary\|Backdrop\|Thumb}` 与 `DELETE /Items/{id}/Images/{type}` 新增两类合集目标——「合集」视图（`/Views` 里 id=`collections` 的 CollectionFolder，图存 `data/library-images/collections-custom*`，优先于自动生成的合集视图封面，所有可见用户共用，`/Views` 与详情封面 tag 随上传变化，Thumb 与 Primary 同图）；单个合集（Jellyfin `BoxSet`，图存 `data/collection-images/`，写 `collections.poster_path` / `backdrop_path`，Thumb 走背景图字段；重新上传删旧文件，删除后清空并回落到成员图兜底）；迁移 `0077_collection_artwork_lock.sql` 给 `collections` 增加 `poster_locked` / `backdrop_locked`，客户端上传的合集封面加锁后 TMDB 回填/重刮不再覆盖（未锁定的另一字段照常补全，删除自定义图即解锁）；APNG 动态合集封面沿用先 204 再后台转 GIF 并更新路径、删除中间 PNG；新增 `TestUploadCollectionsViewImage` / `TestUploadBoxSetCollectionImage` / `TestUploadBoxSetCollectionAPNG` |
 | v1.23.52 | 运维面板「合集管理」列表折叠与搜索优化：合集列表改为服务端分页（默认每页 50 个，可选 50/100/200，上一页/下一页与「第 x–y 个，共 N 个」计数），不再一次拉取并渲染全部合集；名称/拼音/TMDB ID 搜索与来源筛选改走服务端查询（搜索框回车或点「筛选」即生效，下拉来源/每页条数自动刷新，筛选与翻页后回到列表顶部；当前页被删空自动退回最后一页，新建合集后重置分页与筛选）；`/web/api/collections` 默认 `limit` 从 500 降为 50、上限 200，且只对当前页合集查询封面兜底，接口与页面响应更快；静态资源版本 `style.css?v=153`、`app.js?v=153` |
 | v1.23.51 | 合集回填提速、404 死链处理与合集视图封面：合集回填电影阶段并发改为与其他批量任务一致的 `workers×2`（上限 8），可跑满 50ms/次限速（实测从约 7.5 部/秒提升到接近 20 部/秒上限，1.5 万部电影约 35 分钟→十几分钟）；TMDB 404 的电影（ID 已失效）与合集（TMDB 已删除）标记为已处理并清掉旧自动映射/记入刮削失败，不再每次重跑重复请求、进度可以归零；`/Views` 的「合集」CollectionFolder 新增与媒体库同款的自动生成封面（`/Items/collections/Images/{Primary\|Backdrop\|Thumb}`，跟随 `library_cover_style` 的 collage/minimal/latest 与封面文字设置，海报来源为可见合集、缺图用成员图兜底；受限账号按可见库与分级独立缓存封面；视图 DTO 返回 `PrimaryImageTag`/`PrimaryImageItemId`/`BackdropImageTags`）；运维面板「库封面」预览增加「合集」磁贴 |
 | v1.23.50 | 合集回填入口修复：升级后从未运行过合集回填时，任务列表会省略该行导致运维面板「合集管理」页没有「开始回填」按钮可点；现在「合集回填」任务常驻显示（未运行显示「尚未运行」），概览页后台任务与合集管理页均可直接点「开始回填」，进度实时显示，可随时停止、下次续跑 |
