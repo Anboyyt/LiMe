@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"lime/internal/dto"
+	"lime/internal/probe"
 	"lime/internal/store"
 	"lime/internal/strm"
 )
@@ -1337,6 +1338,23 @@ func itemIDs(items []*store.Item) []string {
 	return out
 }
 
+// detailProbeWaitMax 是详情页等待首选片源首次 ffprobe 的上限。
+// 详情页是用户主动进入的页面，且只在该片源从未探测时才等一次，
+// 2s 足以覆盖常见的 115 云盘 ffprobe（约 1~2s），又不会让打开详情明显卡顿。
+const detailProbeWaitMax = 2 * time.Second
+
+// detailProbeWait 复用 LIME_PROBE_SYNC_WAIT（0 表示不等待），但不超过 detailProbeWaitMax。
+func (h *Handler) detailProbeWait() time.Duration {
+	d := h.cfg.ProbeSyncWait
+	if d <= 0 {
+		return 0
+	}
+	if d > detailProbeWaitMax {
+		return detailProbeWaitMax
+	}
+	return d
+}
+
 func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireUser(w, r)
 	if !ok {
@@ -1399,6 +1417,34 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	sources, err := h.db.MediaSourcesByItem(id)
 	if err == nil && len(sources) > 0 {
 		sources = h.orderSources(user.ID, sources, nil)
+		// 详情页首选片源走高优先级探测，其余版本维持普通队列。
+		// 只处理当前条目，不扩展整剧/整季。
+		// 详情打开的探测走 EnqueueDetail：critical 积压时退回普通队列，
+		// 把 critical 留给真正等待起播的 PlaybackInfo。
+		waitCh := h.prober.EnqueueDetail(sources[0])
+		for _, s := range sources[1:] {
+			h.prober.Enqueue(s)
+		}
+		// 片源首次打开时短暂等 ffprobe：SenPlayer 等客户端会缓存详情，
+		// 首次响应若只有文件名解析的基础轨道，之后不一定重取。
+		// 已探测（或跳过探测）的片源 EnqueueDetail 返回 nil，不等待也不多查库。
+		if waitCh != nil {
+			probeStart := time.Now()
+			probe.WaitAll([]<-chan struct{}{waitCh}, h.detailProbeWait())
+			// 探测结果只写回了数据库，已加载的条目/片源还是旧值，重新读一次。
+			if fresh, ferr := h.db.GetItem(id); ferr == nil {
+				it = fresh
+				d.DateModified = itemModifiedAt(it)
+				d.DateLastSaved = itemModifiedAt(it)
+				d.RunTimeTicks = it.RunTimeTicks
+			}
+			if fresh, ferr := h.db.MediaSourcesByItem(id); ferr == nil && len(fresh) > 0 {
+				sources = h.orderSources(user.ID, fresh, nil)
+			}
+			if ms := time.Since(probeStart).Milliseconds(); ms > 300 {
+				h.log.Info("item detail probe wait", "item", id, "probe_ms", ms)
+			}
+		}
 		sourceIDs := make([]string, len(sources))
 		for i, s := range sources {
 			sourceIDs[i] = s.ID
@@ -1409,16 +1455,7 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 			streamsBy = nil
 		}
 		d.MediaSources = make([]dto.MediaSourceDto, 0, len(sources))
-		for i, s := range sources {
-			// 详情页首选片源走高优先级探测，用户很快点播放时通常已探测完；
-			// 其余版本维持普通队列。只处理当前条目，不扩展整剧/整季。
-			// 详情打开的探测走 EnqueueDetail：critical 积压时退回普通队列，
-			// 把 critical 留给真正等待起播的 PlaybackInfo。
-			if i == 0 {
-				h.prober.EnqueueDetail(s)
-			} else {
-				h.prober.Enqueue(s)
-			}
+		for _, s := range sources {
 			d.MediaSources = append(d.MediaSources, h.mediaSourceDtoWithStreams(r, id, s, it.RunTimeTicks, streamsBy[s.ID]))
 		}
 		h.prewarmDetailPlayback(r, it, sources[0], d.MediaSources)

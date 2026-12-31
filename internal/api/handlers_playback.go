@@ -124,10 +124,11 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		h.refreshSourceFromSTRM(s)
 	}
 
-	// 首次播放时短暂等待 ffprobe，让客户端尽快拿到完整轨道信息：
+	// 首次播放时等待 ffprobe，让客户端当次就拿到完整轨道信息：
 	// 只等这次要播的首选片源（显式指定 MediaSourceId 时等指定版本），
 	// 其余版本异步探测，避免多版本剧集为每个版本各等一轮 ffprobe。
-	// 等待上限收紧到 800ms：刚入库未探测的片源不能把起播卡到 3 秒。
+	// 上限 3s：115 等云盘片源 ffprobe 通常 1~2s，800ms 经常超时返回基础轨道，
+	// 而客户端（SenPlayer 等）会缓存首次响应不再重取。每个片源只会等这一次。
 	if h.prober.Enabled() {
 		probeStart := time.Now()
 		waitSrc := sources[0]
@@ -248,8 +249,9 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 // playbackProbeWait 是 PlaybackInfo 等待首选片源 ffprobe 的上限。
-// 配置 0 表示不等待（测试用）；配置更大也不超过 800ms，避免新入库片源卡起播。
-const playbackProbeWaitMax = 800 * time.Millisecond
+// 配置 0 表示不等待（测试用）；上限 3s，与默认 LIME_PROBE_SYNC_WAIT 一致。
+// 等待只发生在片源首次探测时，探测完成（或失败）后 EnqueueCritical 直接返回 nil 不再等待。
+const playbackProbeWaitMax = 3 * time.Second
 
 func (h *Handler) playbackProbeWait() time.Duration {
 	d := h.cfg.ProbeSyncWait

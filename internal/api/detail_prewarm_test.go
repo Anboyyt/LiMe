@@ -342,17 +342,36 @@ func TestAdminActiveWindow(t *testing.T) {
 
 func TestPlaybackProbeWaitCapped(t *testing.T) {
 	h := &Handler{}
+	if playbackProbeWaitMax != 3*time.Second || detailProbeWaitMax != 2*time.Second {
+		t.Fatalf("waits = %v / %v, want 3s / 2s", playbackProbeWaitMax, detailProbeWaitMax)
+	}
 	h.cfg.ProbeSyncWait = 3 * time.Second
-	if got := h.playbackProbeWait(); got != playbackProbeWaitMax {
-		t.Fatalf("probe wait = %v, want %v", got, playbackProbeWaitMax)
+	if got := h.playbackProbeWait(); got != 3*time.Second {
+		t.Fatalf("probe wait = %v, want 3s", got)
+	}
+	if got := h.detailProbeWait(); got != 2*time.Second {
+		t.Fatalf("detail probe wait = %v, want 2s", got)
+	}
+	h.cfg.ProbeSyncWait = 5 * time.Second
+	if got := h.playbackProbeWait(); got != 3*time.Second {
+		t.Fatalf("probe wait = %v, want cap 3s", got)
+	}
+	if got := h.detailProbeWait(); got != 2*time.Second {
+		t.Fatalf("detail probe wait = %v, want cap 2s", got)
 	}
 	h.cfg.ProbeSyncWait = 300 * time.Millisecond
 	if got := h.playbackProbeWait(); got != 300*time.Millisecond {
 		t.Fatalf("probe wait = %v, want 300ms", got)
 	}
+	if got := h.detailProbeWait(); got != 300*time.Millisecond {
+		t.Fatalf("detail probe wait = %v, want 300ms", got)
+	}
 	h.cfg.ProbeSyncWait = 0
 	if got := h.playbackProbeWait(); got != 0 {
 		t.Fatalf("probe wait = %v, want 0 (disabled)", got)
+	}
+	if got := h.detailProbeWait(); got != 0 {
+		t.Fatalf("detail probe wait = %v, want 0 (disabled)", got)
 	}
 }
 
