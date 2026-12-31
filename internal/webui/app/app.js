@@ -25,7 +25,8 @@
     list: null,
     loadingMore: false,
     // 合集开关（/web/api/ui-config）：总开关关闭时不显示合集入口。
-    ui: { collectionsEnabled: true, collectionsAutoEnabled: true },
+    // aiEnabled 控制搜索页是否显示「AI 找片」（管理员配置好接口才为 true）。
+    ui: { collectionsEnabled: true, collectionsAutoEnabled: true, aiEnabled: false },
   };
 
   // 返回上一页时恢复滚动位置：详情页打开前停在列表中部，
@@ -238,9 +239,10 @@
       state.ui = {
         collectionsEnabled: !cfg || cfg.CollectionsEnabled !== false,
         collectionsAutoEnabled: !cfg || cfg.CollectionsAutoEnabled !== false,
+        aiEnabled: !!(cfg && cfg.AISearchEnabled),
       };
     } catch (e) {
-      state.ui = { collectionsEnabled: true, collectionsAutoEnabled: true };
+      state.ui = { collectionsEnabled: true, collectionsAutoEnabled: true, aiEnabled: false };
     }
   }
 
@@ -265,6 +267,8 @@
     if (state.ui.collectionsEnabled) {
       links.push(`<a href="#/collections" class="${onCollections ? 'active' : ''}">合集</a>`);
     }
+    links.push(`<a href="#/calendar" class="${hash.startsWith('#/calendar') ? 'active' : ''}">追剧</a>`);
+    links.push(`<a href="#/report" class="${hash.startsWith('#/report') ? 'active' : ''}">年度</a>`);
     links.push(`<a href="#/favorites" class="${hash === '#/favorites' ? 'active' : ''}">收藏</a>`);
     $('#nav').innerHTML = links.join('');
 
@@ -630,6 +634,18 @@
 
   // 滚动视差：背景按滚动进度轻微放大下沉，和正文形成一点纵深；
   // 顶栏在首屏透明、滚过 40px 变回毛玻璃。实际计算统一交给 scrollMotion。
+  // 首页大图：把当前大图换成候选池里的下一部（轮播与加载失败兜底共用）。
+  function swapHero(next, pool) {
+    teardownHeroMotion();
+    const amb = view.querySelector('.ambient-layer');
+    if (amb) amb.style.backgroundImage = `url('${heroBgUrl(next)}')`;
+    const stage = view.querySelector('.hero-stage');
+    if (!stage) return;
+    stage.outerHTML = heroHTML(next);
+    wireHeroPlay();
+    setupHeroMotion(next, pool);
+  }
+
   function setupHeroMotion(h, pool) {
     const stage = view.querySelector('.hero-stage');
     const hero = stage && stage.querySelector('.hero');
@@ -640,17 +656,14 @@
     // 不要留一块空图压着首页。
     const onError = () => {
       const idx = pool.findIndex((it) => it.Id === h.Id);
-      const next = pool[idx + 1];
+      const next = pool[idx + 1] || pool.find((it) => it.Id !== h.Id);
       if (!next) {
         teardownHeroMotion();
         stage.remove();
         return;
       }
       try { sessionStorage.setItem('lime.hero.pick', next.Id); } catch (e) {}
-      teardownHeroMotion();
-      stage.outerHTML = heroHTML(next);
-      wireHeroPlay();
-      setupHeroMotion(next, pool);
+      swapHero(next, pool);
     };
     if (img) img.addEventListener('error', onError);
     app.classList.add('home-hero');
@@ -667,7 +680,22 @@
       scrollMotion.setHeroTop(app, true);
     }
 
+    // 自动轮播：候选池多于一条且未开启「减少动态」时每 9 秒换下一部。
+    let rotateTimer = 0;
+    if (pool.length > 1 && !motionReduced()) {
+      const start = Math.max(0, pool.findIndex((it) => it.Id === h.Id));
+      let step = 1;
+      rotateTimer = setInterval(() => {
+        if (document.hidden || !hero.isConnected) return;
+        const next = pool[(start + step) % pool.length];
+        step++;
+        if (!next || next.Id === h.Id) return;
+        swapHero(next, pool);
+      }, 9000);
+    }
+
     heroMotionCleanup = () => {
+      clearInterval(rotateTimer);
       if (img) img.removeEventListener('error', onError);
       if (stopDriver) stopDriver();
       scrollMotion.setHeroTop(null);
@@ -692,6 +720,8 @@
     const searchEl = $('#search');
     const keepSearchFocus = document.activeElement === searchEl;
     teardownHeroMotion();
+    closeTogether();
+    closeRoulette();
     restoreScrollY = scrollPos.get(location.hash || '#/') || 0;
     if (homeObserver) {
       homeObserver.disconnect();
@@ -724,6 +754,9 @@
         case 'person': await renderBrowse('person', decodeURIComponent(arg), seq); break;
         case 'favorites': await renderFavorites(seq); break;
         case 'collections': await renderCollections(seq, decodeURIComponent(arg)); break;
+        case 'calendar': await renderCalendar(seq); break;
+        case 'report': await renderReport(seq); break;
+        case 'together': await renderTogether(decodeURIComponent(arg), seq); break;
         default: await renderHome(seq);
       }
     } catch (e) {
@@ -796,6 +829,7 @@
 
     let html = '';
     if (h) html += heroHTML(h);
+    html += funShelf();
 
     // 章节编号跟随实际渲染顺序，空区块不占号。
     let sec = 0;
@@ -849,6 +883,7 @@
     </div>`;
     if (h) app.classList.add('home-hero');
     wireHeroPlay();
+    wireFunShelf();
     view.querySelectorAll('.rail-wrap').forEach(wireRail);
     setupHomeMore(homeRailSeq);
     window.scrollTo({ top: restoreScrollY || 0 });
@@ -1314,6 +1349,7 @@
         </select>
         <button class="btn" id="fReset"${(f.type !== 'Movie,Series,Episode' || f.genre || f.year || (f.sort && f.sort !== 'recent')) ? '' : ' hidden'}>清除筛选</button>
       </div>
+      ${state.ui.aiEnabled ? `<div class="ai-search-row"><button class="btn" id="aiSearchBtn" type="button">AI 找片</button><span class="muted">让 AI 把「${esc(term)}」理解成类型、年份、评分等条件再找</span></div><div id="aiResults"></div>` : ''}
       <div class="grid" id="searchGrid">${(data.Items || []).map(card).join('') || '<div class="empty" style="grid-column:1/-1">没有结果</div>'}</div>
       <div style="text-align:center;margin-top:24px" id="searchMore"></div>
     </div>`;
@@ -1335,6 +1371,8 @@
       rerender();
     };
     paintSearchMore();
+    const aiBtn = $('#aiSearchBtn');
+    if (aiBtn) aiBtn.onclick = () => runAISearch(term);
   }
 
   function paintSearchMore() {
@@ -1868,6 +1906,8 @@
               ${nextItem ? `<button class="btn ${playable ? '' : 'primary'}" id="nextBtn">${it.Type === 'Series' ? (isContinue ? '继续观看' : '开始观看') : '下一集'} ${epLabel(nextItem)}</button>` : ''}
               ${isBoxSet ? '' : `<button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
               <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>`}
+              ${playable ? '<button class="btn" id="togetherBtn">一起看</button>' : ''}
+              ${isBoxSet ? '' : '<button class="btn" id="shareBtn">分享</button>'}
               ${canIdentify ? '<button class="btn" id="identifyBtn">手动识别</button>' : ''}
               ${canCover ? '<button class="btn" id="coverBtn">更换封面</button>' : ''}
               ${isAdmin && !isBoxSet ? '<button class="btn danger" id="deleteBtn">从库中移除</button>' : ''}
@@ -1913,6 +1953,10 @@
     }
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);
     if (canCover) $('#coverBtn').onclick = () => openCoverDialog(it);
+    const togetherBtn = $('#togetherBtn');
+    if (togetherBtn) togetherBtn.onclick = () => startTogether(it);
+    const shareBtn = $('#shareBtn');
+    if (shareBtn) shareBtn.onclick = () => shareItem(it);
     if (isAdmin && !isBoxSet) $('#deleteBtn').onclick = () => deleteEntry(it);
     $('#backBtn').onclick = () => history.back();
 
@@ -2683,6 +2727,855 @@
     $('#player').classList.add('hidden');
   }
 
+  // ---------- 玩法入口（抽片机 / 追剧日历 / 观影年报） ----------
+  function funShelf() {
+    return `<section class="section fun-section">
+      ${sectionHead('玩法', { sub: '今晚看什么' })}
+      <div class="fun-grid">
+        <button type="button" class="fun-card fun-roulette" id="openRoulette">
+          <span class="fun-kicker">抽片机 · 盲盒</span>
+          <b>今晚看什么</b>
+          <em>滚动海报随机决定一部；盲盒模式先看后揭晓</em>
+        </button>
+        <a class="fun-card" href="#/calendar">
+          <span class="fun-kicker">追剧日历</span>
+          <b>下一集何时来</b>
+          <em>在追剧集的更新日历，可订阅到手机日历</em>
+        </a>
+        <a class="fun-card" href="#/report">
+          <span class="fun-kicker">观影年报</span>
+          <b>这一年看了什么</b>
+          <em>热力图、类型口味、徽章，可导出海报</em>
+        </a>
+      </div>
+    </section>`;
+  }
+
+  function wireFunShelf() {
+    const btn = $('#openRoulette');
+    if (btn) btn.onclick = () => openRoulette();
+  }
+
+  // ---------- 抽片机 / 盲盒 ----------
+  let rouletteOverlay = null;
+  let rouletteTimer = 0;
+
+  function closeRoulette() {
+    clearTimeout(rouletteTimer);
+    if (rouletteOverlay) {
+      rouletteOverlay.remove();
+      rouletteOverlay = null;
+    }
+  }
+
+  async function openRoulette() {
+    closeRoulette();
+    if (!state.genres) {
+      try {
+        const g = await api('/Genres');
+        state.genres = (g.Items || []).map((x) => x.Name).filter(Boolean).sort();
+      } catch (e) {
+        state.genres = [];
+      }
+    }
+    const libOpts = ['<option value="all">全部媒体库</option>']
+      .concat(state.views.map((v) => `<option value="${esc(v.Id)}">${esc(v.Name)}</option>`)).join('');
+    const genreOpts = ['<option value="">不限类型</option>']
+      .concat((state.genres || []).map((g) => `<option value="${esc(g)}">${esc(g)}</option>`)).join('');
+    const overlay = document.createElement('div');
+    overlay.className = 'roulette-overlay';
+    overlay.id = 'rouletteOverlay';
+    overlay.innerHTML = `<div class="roulette-card" role="dialog" aria-modal="true" aria-label="今晚看什么">
+      <div class="roulette-head">
+        <h2>今晚看什么</h2>
+        <button class="icon-btn" id="rouletteClose" aria-label="关闭">✕</button>
+      </div>
+      <div class="roulette-filters">
+        <select id="rType" aria-label="类型">
+          <option value="">电影 + 剧集</option>
+          <option value="Movie">只看电影</option>
+          <option value="Series">只看剧集</option>
+        </select>
+        <select id="rLib" aria-label="媒体库">${libOpts}</select>
+        <select id="rGenre" aria-label="分类">${genreOpts}</select>
+        <select id="rYear" aria-label="年份">
+          <option value="">不限年份</option>
+          <option value="1990">1990 年代</option>
+          <option value="2000">2000 年以后</option>
+          <option value="2010">2010 年以后</option>
+          <option value="2020">2020 年以后</option>
+        </select>
+        <select id="rRating" aria-label="评分">
+          <option value="">不限评分</option>
+          <option value="7.5">7.5 分以上</option>
+          <option value="8">8 分以上</option>
+          <option value="8.5">8.5 分以上</option>
+        </select>
+        <label class="check-field"><input type="checkbox" id="rBlind"><span>盲盒模式（先不显示片名）</span></label>
+      </div>
+      <div class="roulette-stage" id="rStage"><div class="roulette-empty">选好条件，点下面的按钮转起来。</div></div>
+      <div class="roulette-actions">
+        <button class="btn primary" id="rRoll" type="button">抽一部</button>
+      </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    rouletteOverlay = overlay;
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeRoulette(); });
+    overlay.querySelector('#rouletteClose').onclick = closeRoulette;
+    overlay.querySelector('#rRoll').onclick = () => rollRoulette(overlay, true);
+  }
+
+  function rouletteReadSeen() {
+    try {
+      const arr = JSON.parse(store.get('lime.roulette.seen') || '[]');
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string').slice(-20) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function rouletteRemember(id) {
+    const seen = rouletteReadSeen().filter((x) => x !== id);
+    seen.push(id);
+    store.set('lime.roulette.seen', JSON.stringify(seen.slice(-20)));
+  }
+
+  function roulettePoster(it) {
+    return seriesPosterUrl(it) || imageUrl(it, 'Primary', 400) || '';
+  }
+
+  async function rollRoulette(overlay, fresh) {
+    if (!overlay || !overlay.isConnected) return;
+    const stage = overlay.querySelector('#rStage');
+    const rollBtn = overlay.querySelector('#rRoll');
+    if (!stage) return;
+    clearTimeout(rouletteTimer);
+    const params = new URLSearchParams({ limit: '9' });
+    const type = overlay.querySelector('#rType').value;
+    const lib = overlay.querySelector('#rLib').value;
+    const genre = overlay.querySelector('#rGenre').value;
+    const year = overlay.querySelector('#rYear').value;
+    const rating = overlay.querySelector('#rRating').value;
+    if (type) params.set('type', type);
+    if (lib && lib !== 'all') params.set('libraryId', lib);
+    if (genre) params.set('genre', genre);
+    if (year) params.set('yearFrom', year);
+    if (rating) params.set('minRating', rating);
+    const seen = rouletteReadSeen();
+    if (seen.length) params.set('exclude', seen.join(','));
+    if (rollBtn) { rollBtn.disabled = true; rollBtn.textContent = '转动中…'; }
+    stage.innerHTML = '<div class="roulette-empty">正在翻找片库…</div>';
+    let res;
+    try {
+      res = await api('/web/api/random?' + params);
+    } catch (e) {
+      stage.innerHTML = `<div class="roulette-empty">抽片失败：${esc(e.message || '请稍后再试')}</div>`;
+      if (rollBtn) { rollBtn.disabled = false; rollBtn.textContent = '抽一部'; }
+      return;
+    }
+    if (!overlay.isConnected) return;
+    const items = (res && res.Items) || [];
+    if (!items.length) {
+      stage.innerHTML = '<div class="roulette-empty">没有符合条件的片子，放宽一点条件再试试。</div>';
+      if (rollBtn) { rollBtn.disabled = false; rollBtn.textContent = '抽一部'; }
+      return;
+    }
+    const finalIt = items[0];
+    const blind = overlay.querySelector('#rBlind').checked;
+    const renderFinal = () => {
+      if (!overlay.isConnected) return;
+      rouletteRemember(finalIt.Id);
+      const poster = roulettePoster(finalIt);
+      const meta = [
+        finalIt.ProductionYear ? `${finalIt.ProductionYear}` : '',
+        TYPE[finalIt.Type] || finalIt.Type || '',
+        finalIt.CommunityRating ? `★ ${Number(finalIt.CommunityRating).toFixed(1)}` : '',
+        finalIt.Genres && finalIt.Genres.length ? finalIt.Genres.slice(0, 2).join(' / ') : '',
+      ].filter(Boolean).join(' · ');
+      stage.innerHTML = `<div class="roulette-result${blind ? ' blind' : ''}" id="rResult">
+        <div class="roulette-poster">${poster ? `<img src="${esc(poster)}" alt="">` : `<div class="roulette-ph">${esc((finalIt.Name || '?').slice(0, 1))}</div>`}</div>
+        <div class="roulette-info">
+          <h3 class="r-title">${esc(finalIt.Name || '')}</h3>
+          <div class="r-meta">${esc(meta)}</div>
+          <p class="r-overview">${esc(finalIt.Overview || '暂无简介')}</p>
+          <div class="r-btns">
+            <button class="btn primary" id="rOpen" type="button">就它了，看详情</button>
+            <button class="btn" id="rAgain" type="button">再来一部</button>
+          </div>
+        </div>
+        ${blind ? '<button class="roulette-reveal" id="rReveal" type="button">点击揭晓</button>' : ''}
+      </div>`;
+      const open = () => { closeRoulette(); location.hash = '#/item/' + encodeURIComponent(finalIt.Id); };
+      const openBtn = stage.querySelector('#rOpen');
+      if (openBtn) openBtn.onclick = open;
+      const againBtn = stage.querySelector('#rAgain');
+      if (againBtn) againBtn.onclick = () => rollRoulette(overlay, false);
+      const reveal = stage.querySelector('#rReveal');
+      if (reveal) reveal.onclick = () => { stage.querySelector('#rResult').classList.remove('blind'); reveal.remove(); };
+      if (rollBtn) { rollBtn.disabled = false; rollBtn.textContent = '再抽一部'; }
+    };
+    // 老虎机动画：候选海报快速轮播，约 1.4 秒后落定在第一条。
+    const finish = () => { if (overlay.isConnected) renderFinal(); };
+    if (motionReduced() || items.length < 2 || !fresh) {
+      finish();
+      return;
+    }
+    let frame = 0;
+    const totalFrames = 16;
+    const tick = () => {
+      if (!overlay.isConnected) return;
+      if (frame >= totalFrames) { finish(); return; }
+      const it = items[1 + (frame % Math.max(1, items.length - 1))];
+      const poster = roulettePoster(it);
+      stage.innerHTML = `<div class="roulette-result rolling">
+        <div class="roulette-poster">${poster ? `<img src="${esc(poster)}" alt="">` : `<div class="roulette-ph">?</div>`}</div>
+        <div class="roulette-info"><h3 class="r-title">${esc(it.Name || '')}</h3><div class="r-meta">…</div></div>
+      </div>`;
+      frame++;
+      rouletteTimer = setTimeout(tick, 70 + frame * 6);
+    };
+    tick();
+  }
+
+  // ---------- 追剧日历 ----------
+  let calendarRetryTimer = 0;
+
+  function calPoster(e) {
+    const it = e.Item || {};
+    const url = seriesPosterUrl(it) || imageUrl(it, 'Primary', 300);
+    return url ? `<img loading="lazy" decoding="async" src="${esc(url)}" alt="">` : '<div class="cal-ph"></div>';
+  }
+
+  function calCard(e, today, mode) {
+    const se = String(e.NextSeason || 0).padStart(2, '0') + 'E' + String(e.NextEpisode || 0).padStart(2, '0');
+    const le = String(e.LastSeason || 0).padStart(2, '0') + 'E' + String(e.LastEpisode || 0).padStart(2, '0');
+    const isUpcoming = mode === 'upcoming';
+    const dateText = isUpcoming ? e.NextAirDate : (e.LastAirDate || '暂无播出信息');
+    const epName = isUpcoming ? e.NextName : e.LastName;
+    let when = '';
+    if (isUpcoming && e.NextAirDate) {
+      const days = Math.round((Date.parse(e.NextAirDate + 'T00:00:00') - Date.parse(today + 'T00:00:00')) / 86400000);
+      when = days <= 0 ? '今天' : (days === 1 ? '明天' : `${days} 天后`);
+    }
+    const badges = [];
+    if (e.Fresh) badges.push('<span class="badge fresh">新到货</span>');
+    if (isUpcoming && e.NextEpisode > 0) {
+      badges.push(e.NextArrived ? '<span class="badge ok">已可看</span>' : '<span class="badge">未播</span>');
+    }
+    if (!isUpcoming && e.LastAirDate) {
+      if (e.Arrived) badges.push('<span class="badge ok">已入库</span>');
+      else badges.push('<span class="badge warn">未入库</span>');
+    }
+    return `<a class="cal-card${e.Fresh ? ' is-fresh' : ''}" href="#/item/${esc(e.SeriesID)}">
+      <div class="cal-poster">${calPoster(e)}</div>
+      <div class="cal-body">
+        <div class="cal-date"><b>${esc(dateText)}</b>${when ? `<em>${esc(when)}</em>` : ''}</div>
+        <div class="cal-name">${esc(e.Name || '')}</div>
+        <div class="cal-ep">${isUpcoming && e.NextEpisode > 0 ? `<span class="cal-code">${se}</span>` : ''}${!isUpcoming && e.LastEpisode > 0 ? `<span class="cal-code">${le}</span>` : ''} ${esc(epName || '')}</div>
+        <div class="cal-badges">${badges.join('')}</div>
+      </div>
+    </a>`;
+  }
+
+  async function renderCalendar(seq) {
+    clearTimeout(calendarRetryTimer);
+    const data = await api('/web/api/calendar', { cache: 'no-store' });
+    if (seq !== undefined && seq !== routeSeq) return;
+    if (data.Refreshing) {
+      calendarRetryTimer = setTimeout(() => {
+        if (seq !== undefined && seq !== routeSeq) return;
+        renderCalendar(seq).catch(() => {});
+      }, 3000);
+    }
+    const entries = data.Entries || [];
+    const today = data.Today || new Date().toISOString().slice(0, 10);
+    const upcoming = entries.filter((e) => e.NextAirDate && e.NextAirDate >= today && e.NextEpisode > 0);
+    const recent = entries.filter((e) => !(e.NextAirDate && e.NextAirDate >= today && e.NextEpisode > 0))
+      .sort((a, b) => String(b.LastAirDate || '').localeCompare(String(a.LastAirDate || '')));
+    const fresh = entries.filter((e) => e.Fresh);
+    view.innerHTML = `<div class="page cal-page">
+      <div class="page-head">
+        <h1>追剧日历</h1>
+        <span class="muted">${entries.length ? `${entries.length} 部在追${data.Refreshing ? ' · 正在刷新播出信息…' : ''}` : ''}</span>
+        <button class="btn" id="calIcs" type="button">订阅到手机日历 (.ics)</button>
+      </div>
+      ${fresh.length ? `<div class="cal-banner"><b>新到货</b>${fresh.slice(0, 4).map((e) =>
+        `<a href="#/item/${esc(e.SeriesID)}">《${esc(e.Name)}》S${String(e.LastSeason || 0).padStart(2, '0')}E${String(e.LastEpisode || 0).padStart(2, '0')} 已入库</a>`).join('<span class="dot"></span>')}</div>` : ''}
+      ${entries.length === 0 ? '<div class="empty">还没有在追的剧集。<br>收藏一部剧，或者随便看一集，这里就会自动列出它的更新日历。</div>' : `
+        ${upcoming.length ? `<section class="detail-section"><h2>即将播出 · ${upcoming.length}</h2><div class="cal-list">${upcoming.map((e) => calCard(e, today, 'upcoming')).join('')}</div></section>` : ''}
+        ${recent.length ? `<section class="detail-section"><h2>最近播出 · ${recent.length}</h2><div class="cal-list">${recent.map((e) => calCard(e, today, 'recent')).join('')}</div></section>` : ''}
+      `}
+      <p class="muted cal-tip">在追 = 收藏的剧集 + 看过至少一集的剧集。订阅链接包含你的登录凭据，请勿发给别人；播出日期来自 TMDB，国产剧/综艺可能不全。</p>
+    </div>`;
+    const ics = $('#calIcs');
+    if (ics) {
+      ics.onclick = () => {
+        const url = `${location.origin}/web/api/calendar.ics?api_key=${encodeURIComponent(state.token)}`;
+        copyWithToast(url, '订阅链接已复制，粘贴到手机日历的「添加日历账户 / 订阅」里');
+      };
+    }
+  }
+
+  // ---------- 观影年报 ----------
+  function fmtWatch(sec) {
+    sec = Math.round(sec || 0);
+    if (sec < 60) return sec > 0 ? `${sec} 秒` : '0 分钟';
+    const h = Math.floor(sec / 3600);
+    const m = Math.round((sec % 3600) / 60);
+    if (h <= 0) return `${m} 分钟`;
+    return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+  }
+
+  function reportHeatmap(rep) {
+    const year = rep.Year;
+    const map = {};
+    (rep.Daily || []).forEach((d) => { map[d.Day] = d.Seconds || 0; });
+    const start = new Date(year, 0, 1);
+    const end = new Date(year, 11, 31);
+    const cells = [];
+    for (let i = 0; i < start.getDay(); i++) cells.push('<span class="hm blank"></span>');
+    const todayStr = new Date().toISOString().slice(0, 10);
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const sec = map[key] || 0;
+      const lv = sec <= 0 ? 0 : (sec < 1800 ? 1 : (sec < 5400 ? 2 : (sec < 10800 ? 3 : 4)));
+      const future = key > todayStr ? ' future' : '';
+      cells.push(`<span class="hm lv${lv}${future}" title="${key} · ${esc(fmtWatch(sec))}"></span>`);
+    }
+    return cells.join('');
+  }
+
+  function reportBars(rep) {
+    const hours = rep.Hours || [];
+    const max = Math.max(1, ...hours);
+    return hours.map((sec, h) => {
+      const pct = Math.round((sec / max) * 100);
+      const cls = h < 6 ? ' night' : '';
+      const label = h % 3 === 0 ? `<i>${h}</i>` : '<i></i>';
+      return `<div class="rep-hour${cls}" title="${h}:00 · ${esc(fmtWatch(sec))}"><span style="height:${pct}%"></span>${label}</div>`;
+    }).join('');
+  }
+
+  function reportHTML(rep) {
+    const thisYear = new Date().getFullYear();
+    const yearOpts = [thisYear, thisYear - 1].map((y) => `<option value="${y}" ${rep.Year === y ? 'selected' : ''}>${y} 年</option>`).join('');
+    const genres = rep.Genres || [];
+    const topGenre = Math.max(1, ...genres.map((g) => g.Seconds));
+    const decades = rep.Decades || [];
+    const stats = [
+      ['总观看时长', fmtWatch(rep.TotalSeconds)],
+      ['观看天数', `${rep.DaysWatched} 天`],
+      ['看完', `${rep.Plays} 部`],
+      ['最长连看', `${rep.LongestStreak} 天`],
+    ];
+    const badges = (rep.Badges || []).map((b) => `<div class="badge-card${b.Earned ? ' earned' : ''}">
+      <b>${esc(b.Name)}</b><span>${esc(b.Desc)}</span><em>${esc(b.Detail || '')}</em></div>`).join('');
+    const topItems = rep.TopItems || [];
+    const maxSec = Math.max(1, ...topItems.map((t) => t.Seconds));
+    return `<div class="page report-page">
+      <div class="page-head">
+        <h1>观影年报</h1>
+        <span class="muted">数据从 v1.25 起逐次累计</span>
+        <select id="reportYear" aria-label="年份">${yearOpts}</select>
+        <button class="btn primary" id="reportPosterBtn" type="button">导出海报 (PNG)</button>
+      </div>
+      ${rep.TotalSeconds <= 0 ? '<div class="empty">这一年还没有观看记录。<br>用客户端或网页播放器看几部，这里就会开始积累你的年度数据。</div>' : ''}
+      <div class="rep-stats">${stats.map(([k, v]) => `<div class="rep-stat"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>
+      <section class="detail-section"><h2>观看热力图</h2>
+        <div class="hm-wrap"><div class="hm-grid">${reportHeatmap(rep)}</div>
+        <div class="hm-legend"><span>少</span><i class="hm lv1"></i><i class="hm lv2"></i><i class="hm lv3"></i><i class="hm lv4"></i><span>多</span></div></div>
+      </section>
+      <div class="rep-cols">
+        <section class="detail-section"><h2>一天里什么时候看</h2>
+          <div class="rep-hours">${reportBars(rep)}</div>
+          <p class="muted">凌晨 0–6 点共 ${esc(fmtWatch(rep.NightSeconds))}${rep.NightSeconds >= 3600 * 5 ? ' · 夜猫子认证' : ''}</p>
+        </section>
+        <section class="detail-section"><h2>口味</h2>
+          ${genres.length ? `<div class="rep-bars">${genres.map((g) => `<div class="rep-bar"><span>${esc(g.Name)}</span><i><b style="width:${Math.max(4, Math.round((g.Seconds / topGenre) * 100))}%"></b></i><em>${esc(fmtWatch(g.Seconds))}</em></div>`).join('')}</div>` : '<p class="muted">还没有类型数据</p>'}
+          ${decades.length ? `<div class="rep-decades">${decades.map((d) => `<span class="badge">${esc(d.Name)} · ${esc(fmtWatch(d.Seconds))}</span>`).join('')}</div>` : ''}
+        </section>
+      </div>
+      ${topItems.length ? `<section class="detail-section"><h2>看得最多</h2>
+        <div class="rep-top">${topItems.map((t) => `<div class="rep-top-row">
+          <span class="rep-top-name">${t.Item ? esc(t.Item.Name || '') : ''}</span>
+          <i><b style="width:${Math.max(4, Math.round((t.Seconds / maxSec) * 100))}%"></b></i>
+          <em>${esc(fmtWatch(t.Seconds))}${t.Plays ? ` · 看完 ${t.Plays} 次` : ''}</em>
+        </div>`).join('')}</div>
+      </section>` : ''}
+      <section class="detail-section"><h2>徽章</h2><div class="badge-grid">${badges}</div></section>
+    </div>`;
+  }
+
+  async function renderReport(seq) {
+    const year = Number(store.get('lime.report.year')) || new Date().getFullYear();
+    const rep = await api('/web/api/report?year=' + year, { cache: 'no-store' });
+    if (seq !== undefined && seq !== routeSeq) return;
+    state.report = rep;
+    view.innerHTML = reportHTML(rep);
+    const yearSel = $('#reportYear');
+    if (yearSel) {
+      yearSel.onchange = () => {
+        store.set('lime.report.year', yearSel.value);
+        window.scrollTo(0, 0);
+        renderReport(++routeSeq).catch((e) => toast(e.message || '加载失败', true));
+      };
+    }
+    const posterBtn = $('#reportPosterBtn');
+    if (posterBtn) posterBtn.onclick = () => exportReportPoster(rep);
+  }
+
+  // 把年度报告画成 1080×1920 的分享海报（纯文字 + 徽章，不依赖外部图片）。
+  function exportReportPoster(rep) {
+    const W = 1080, H = 1920;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0b0a08');
+    bg.addColorStop(1, '#1d1812');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(214,178,110,0.55)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(48, 48, W - 96, H - 96);
+    const sans = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
+    const serif = '"Songti SC","SimSun","Noto Serif CJK SC",serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#d6b26e';
+    ctx.font = `28px ${sans}`;
+    ctx.fillText('LiMe · 私人放映室', W / 2, 160);
+    ctx.fillStyle = '#f4f0e7';
+    ctx.font = `900 210px ${serif}`;
+    ctx.fillText(String(rep.Year), W / 2, 420);
+    ctx.font = `44px ${sans}`;
+    ctx.fillStyle = 'rgba(244,240,231,0.82)';
+    ctx.fillText('观 影 年 报', W / 2, 500);
+    ctx.strokeStyle = 'rgba(214,178,110,0.5)';
+    ctx.beginPath(); ctx.moveTo(380, 548); ctx.lineTo(W - 380, 548); ctx.stroke();
+
+    const stats = [
+      ['总观看时长', fmtWatch(rep.TotalSeconds)],
+      ['观看天数', `${rep.DaysWatched} 天`],
+      ['看完', `${rep.Plays} 部`],
+      ['最长连看', `${rep.LongestStreak} 天`],
+    ];
+    ctx.textAlign = 'left';
+    stats.forEach(([k, v], i) => {
+      const col = i % 2, row = Math.floor(i / 2);
+      const x = 110 + col * 440, y = 660 + row * 150;
+      ctx.fillStyle = 'rgba(244,240,231,0.6)';
+      ctx.font = `30px ${sans}`;
+      ctx.fillText(k, x, y);
+      ctx.fillStyle = '#f4f0e7';
+      ctx.font = `700 56px ${sans}`;
+      ctx.fillText(v, x, y + 66);
+    });
+
+    let y = 1010;
+    const genres = (rep.Genres || []).slice(0, 5);
+    if (genres.length) {
+      ctx.fillStyle = '#d6b26e';
+      ctx.font = `30px ${sans}`;
+      ctx.fillText('今 年 的 口 味', 110, y);
+      y += 60;
+      ctx.fillStyle = '#f4f0e7';
+      ctx.font = `40px ${sans}`;
+      ctx.fillText(genres.map((g) => g.Name).join('  ·  '), 110, y);
+      y += 90;
+    }
+    const tops = (rep.TopItems || []).slice(0, 5);
+    if (tops.length) {
+      ctx.fillStyle = '#d6b26e';
+      ctx.font = `30px ${sans}`;
+      ctx.fillText('看 得 最 多', 110, y);
+      y += 62;
+      tops.forEach((t, i) => {
+        const name = (t.Item && t.Item.Name) || '';
+        ctx.fillStyle = '#f4f0e7';
+        ctx.font = `38px ${sans}`;
+        ctx.fillText(`${i + 1}. ${truncateCanvas(ctx, name, 560)}`, 110, y);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(244,240,231,0.62)';
+        ctx.font = `30px ${sans}`;
+        ctx.fillText(fmtWatch(t.Seconds), W - 110, y);
+        ctx.textAlign = 'left';
+        y += 62;
+      });
+      y += 20;
+    }
+    const earned = (rep.Badges || []).filter((b) => b.Earned);
+    ctx.fillStyle = '#d6b26e';
+    ctx.font = `30px ${sans}`;
+    ctx.fillText('徽 章', 110, y);
+    y += 66;
+    if (earned.length) {
+      ctx.font = `36px ${sans}`;
+      earned.forEach((b, i) => {
+        const col = i % 2, row = Math.floor(i / 2);
+        ctx.fillStyle = '#f4f0e7';
+        ctx.fillText(`◆ ${b.Name}`, 110 + col * 450, y + row * 64);
+      });
+    } else {
+      ctx.fillStyle = 'rgba(244,240,231,0.55)';
+      ctx.font = `34px ${sans}`;
+      ctx.fillText('还没有解锁徽章，明年继续', 110, y);
+    }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(244,240,231,0.45)';
+    ctx.font = `28px ${sans}`;
+    ctx.fillText('LiMe · 轻量媒体服务器', W / 2, H - 110);
+
+    cv.toBlob((blob) => {
+      if (!blob) { toast('导出失败', true); return; }
+      const a = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      a.href = url;
+      a.download = `lime-report-${rep.Year}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast('海报已导出');
+    }, 'image/png');
+  }
+
+  function truncateCanvas(ctx, text, maxW) {
+    if (ctx.measureText(text).width <= maxW) return text;
+    let out = text;
+    while (out.length > 1 && ctx.measureText(out + '…').width > maxW) out = out.slice(0, -1);
+    return out + '…';
+  }
+
+  // ---------- 分享 / 复制 ----------
+  function copyWithToast(text, msg) {
+    const done = () => toast(msg || '已复制');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      return;
+    }
+    fallbackCopy(text, done);
+  }
+
+  function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+    done();
+  }
+
+  async function shareItem(it) {
+    try {
+      const r = await api('/web/api/share/' + encodeURIComponent(it.Id), { method: 'POST' });
+      const url = r.Url || (location.origin + (r.Path || ''));
+      copyWithToast(url, '分享链接已复制：发给好友，聊天里会显示海报卡片');
+    } catch (e) {
+      toast(e.message || '生成分享链接失败', true);
+    }
+  }
+
+  // ---------- AI 找片 ----------
+  async function runAISearch(term) {
+    const box = $('#aiResults');
+    if (!box) return;
+    box.innerHTML = '<div class="ai-panel"><div class="muted">AI 正在理解你的描述…</div></div>';
+    try {
+      const r = await api('/web/api/ai/search', { method: 'POST', body: JSON.stringify({ Query: term }) });
+      const f = r.Filter || {};
+      const chips = [];
+      if (f.type) chips.push(f.type === 'Movie' ? '电影' : '剧集');
+      (f.genres || []).forEach((g) => chips.push(g));
+      if (f.year_from) chips.push(`${f.year_from} 年起`);
+      if (f.year_to) chips.push(`至 ${f.year_to} 年`);
+      if (f.min_rating) chips.push(`≥ ${f.min_rating} 分`);
+      if (f.person) chips.push(`人物：${f.person}`);
+      (f.keywords || []).forEach((k) => chips.push(`关键词：${k}`));
+      const items = r.Items || [];
+      box.innerHTML = `<div class="ai-panel">
+        <div class="ai-head"><b>AI 理解成</b><div class="ai-chips">${chips.map((c) => `<span class="badge">${esc(c)}</span>`).join('') || '<span class="muted">没有提取到明确条件</span>'}</div></div>
+        ${items.length ? `<div class="grid">${items.map(card).join('')}</div>` : '<div class="empty">没有找到匹配的片子，换个说法试试。</div>'}
+      </div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="ai-panel"><div class="err">${esc((e && e.message) || 'AI 找片失败')}</div></div>`;
+    }
+  }
+
+  // ---------- 一起看（网页观影室） ----------
+  let togetherWS = null;
+  let togetherState = null;
+  let togetherPing = 0;
+  let togetherSyncTimer = 0;
+  let togetherVideo = null;
+  let togetherLoadedItem = '';
+
+  function closeTogether() {
+    clearInterval(togetherPing);
+    clearInterval(togetherSyncTimer);
+    togetherPing = 0;
+    togetherSyncTimer = 0;
+    if (togetherWS) {
+      try { togetherWS.onclose = null; togetherWS.close(); } catch (e) {}
+      togetherWS = null;
+    }
+    togetherVideo = null;
+    togetherState = null;
+    togetherLoadedItem = '';
+  }
+
+  async function startTogether(it) {
+    try {
+      const r = await api('/web/api/together/rooms', { method: 'POST', body: JSON.stringify({ itemId: it.Id }) });
+      location.hash = '#/together/' + encodeURIComponent(r.Code);
+    } catch (e) {
+      toast(e.message || '创建观影室失败', true);
+    }
+  }
+
+  function togetherIsHost() {
+    return !!(togetherState && togetherState.hostId === state.user.Id);
+  }
+
+  function togetherHostSync() {
+    const v = togetherVideo;
+    if (!v || !togetherWS || togetherWS.readyState !== 1 || !togetherIsHost()) return;
+    togetherWS.send(JSON.stringify({
+      type: 'sync',
+      playing: !v.paused,
+      positionTicks: Math.round((v.currentTime || 0) * 10000000),
+    }));
+  }
+
+  // 成员跟随主持人：按房间状态推算当前应播位置，偏差超过 1.5 秒就跳过去。
+  function togetherApplyState(st) {
+    const v = togetherVideo;
+    if (!v || !st) return;
+    if (st.hostId === state.user.Id) return;
+    const target = (st.positionTicks || 0) + (st.playing ? (Date.now() - (st.updatedAt || 0)) * 10000 : 0);
+    const cur = (v.currentTime || 0) * 10000000;
+    if (Math.abs(target - cur) > 1.5e7) {
+      try { v.currentTime = Math.max(0, target / 10000000); } catch (e) {}
+    }
+    if (st.playing) {
+      if (v.paused && v.readyState >= 1) {
+        const p = v.play();
+        if (p && p.catch) p.catch(() => { const hint = $('#tgNeedTap'); if (hint) hint.classList.remove('hidden'); });
+      }
+      const hint = $('#tgNeedTap');
+      if (hint && !v.paused) hint.classList.add('hidden');
+    } else if (!v.paused) {
+      v.pause();
+    }
+  }
+
+  function togetherRenderRoomUI(st) {
+    const members = st.members || [];
+    const hostId = st.hostId || '';
+    const isHost = hostId === state.user.Id;
+    const codeEl = $('#tgCode');
+    if (codeEl && st.code) codeEl.textContent = st.code;
+    const memEl = $('#tgMembers');
+    if (memEl) {
+      memEl.innerHTML = members.map((m) => `<span class="tg-member${m.userId === hostId ? ' host' : ''}">${esc(m.name || '')}${m.userId === hostId ? ' · 主持人' : ''}</span>`).join('') +
+        `<span class="tg-me">${isHost ? '你是主持人，播放/暂停/拖动会同步给所有人' : (st.hostName ? `跟随 ${esc(st.hostName)} 观看` : '等待主持人')}</span>`;
+    }
+    const titleEl = $('#tgTitle');
+    if (titleEl) titleEl.textContent = `${st.itemName || ''}${isHost ? ' · 由你控制播放' : ' · 跟随主持人播放'}`;
+    const statusEl = $('#tgStatus');
+    if (statusEl) statusEl.textContent = st.playing ? '播放中' : '已暂停';
+  }
+
+  function togetherAppendChat(m) {
+    const list = $('#tgChatList');
+    if (!list) return;
+    const row = document.createElement('div');
+    row.className = 'tg-chat-row' + (m.userId === state.user.Id ? ' me' : '');
+    row.innerHTML = `<b>${esc(m.name || '')}</b><span>${esc(m.text || '')}</span>`;
+    list.appendChild(row);
+    list.scrollTop = list.scrollHeight;
+  }
+
+  async function togetherLoadItem(st) {
+    const v = togetherVideo;
+    if (!v || !st) return;
+    if (togetherLoadedItem === st.itemId) return;
+    togetherLoadedItem = st.itemId;
+    const note = $('#tgNote');
+    let it;
+    try {
+      it = await api('/Items/' + encodeURIComponent(st.itemId));
+    } catch (e) {
+      if (note) { note.textContent = '加载片源失败：' + (e.message || ''); note.classList.remove('hidden'); }
+      return;
+    }
+    const src = (it.MediaSources || [])[0];
+    const container = String((src && src.Container) || '').toLowerCase();
+    const playable = src && ['mp4', 'm4v', 'webm'].includes(container);
+    const titleEl = $('#tgTitle');
+    if (titleEl) titleEl.textContent = `${it.Name || st.itemName || ''}`;
+    if (!playable) {
+      if (note) {
+        note.textContent = src
+          ? `浏览器播不了 ${container || '该'} 容器，请改用官方客户端观看《${it.Name}》；房间仍可聊天，进度同步继续。`
+          : `《${it.Name}》没有可用片源`;
+        note.classList.remove('hidden');
+      }
+      v.removeAttribute('src');
+      v.load();
+      return;
+    }
+    if (note) note.classList.add('hidden');
+    v.dataset.itemId = it.Id;
+    v.src = src.DirectStreamUrl || src.Path;
+  }
+
+  function togetherConnect(code) {
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const url = `${proto}${location.host}/web/api/together/ws?room=${encodeURIComponent(code)}&token=${encodeURIComponent(state.token)}`;
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      const conn = $('#tgConn');
+      if (conn) conn.textContent = '无法连接';
+      return;
+    }
+    togetherWS = ws;
+    ws.onopen = () => { const conn = $('#tgConn'); if (conn) conn.textContent = '已连接'; };
+    ws.onmessage = (ev) => {
+      let m = null;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (!m || !m.type) return;
+      if (m.type === 'state') {
+        const prev = togetherState;
+        togetherState = m;
+        togetherRenderRoomUI(m);
+        if (!prev || prev.itemId !== m.itemId) togetherLoadItem(m);
+        if (prev && prev.itemId === m.itemId) togetherApplyState(m);
+        else if (togetherVideo) setTimeout(() => togetherApplyState(m), 60);
+      } else if (m.type === 'chat') {
+        togetherAppendChat(m);
+      } else if (m.type === 'error') {
+        toast(m.message || '房间错误', true);
+      }
+    };
+    ws.onclose = () => {
+      if (togetherWS !== ws) return;
+      const conn = $('#tgConn');
+      if (conn) conn.textContent = '连接已断开';
+    };
+    clearInterval(togetherPing);
+    togetherPing = setInterval(() => {
+      if (togetherWS && togetherWS.readyState === 1) togetherWS.send(JSON.stringify({ type: 'ping' }));
+    }, 20000);
+  }
+
+  async function renderTogether(code, seq) {
+    code = String(code || '').trim().toUpperCase();
+    closeTogether();
+    if (!code) {
+      view.innerHTML = '<div class="empty">缺少房间号</div>';
+      return;
+    }
+    let room;
+    try {
+      room = await api('/web/api/together/rooms/' + encodeURIComponent(code), { cache: 'no-store' });
+    } catch (e) {
+      view.innerHTML = '<div class="empty">房间不存在或已结束<br><br><a class="btn" href="#/">回首页</a></div>';
+      return;
+    }
+    if (seq !== undefined && seq !== routeSeq) return;
+    view.innerHTML = `<div class="page together-page">
+      <div class="page-head">
+        <h1>一起看 <span class="tg-code" id="tgCode">${esc(code)}</span></h1>
+        <span class="muted" id="tgConn">连接中…</span>
+        <button class="btn" id="tgCopy" type="button">复制房间号</button>
+        <button class="btn" id="tgLeave" type="button">离开房间</button>
+      </div>
+      <div class="tg-layout">
+        <div class="tg-main">
+          <div class="tg-video-wrap">
+            <video id="tgVideo" playsinline controls preload="metadata"></video>
+            <div class="tg-video-note hidden" id="tgNote"></div>
+            <button class="btn primary hidden" id="tgNeedTap" type="button">点我一键同步播放</button>
+          </div>
+          <div class="tg-bar">
+            <span id="tgStatus" class="badge">等待同步</span>
+            <span id="tgTitle" class="tg-title"></span>
+            <button class="btn" id="tgResync" type="button">同步到主持人进度</button>
+          </div>
+          <div class="tg-members" id="tgMembers"></div>
+          <p class="muted tg-tip">主持人：播放、暂停、拖动进度都会同步给所有人；成员可以聊天，点「同步到主持人进度」立刻跟上。网页播放器只支持 mp4 / webm，其它格式请用官方客户端观看；房间与聊天仍然可用。</p>
+        </div>
+        <aside class="tg-chat">
+          <div class="tg-chat-list" id="tgChatList"></div>
+          <form class="tg-chat-form" id="tgChatForm">
+            <input id="tgChatInput" maxlength="300" placeholder="说点什么…" autocomplete="off">
+            <button class="btn primary" type="submit">发送</button>
+          </form>
+        </aside>
+      </div>
+    </div>`;
+
+    togetherState = room;
+    togetherVideo = $('#tgVideo');
+    togetherRenderRoomUI(room);
+    const v = togetherVideo;
+    v.addEventListener('play', () => { if (togetherIsHost()) togetherHostSync(); });
+    v.addEventListener('pause', () => { if (togetherIsHost()) togetherHostSync(); });
+    v.addEventListener('seeked', () => {
+      if (togetherIsHost()) togetherHostSync();
+      else if (togetherState) setTimeout(() => togetherApplyState(togetherState), 0);
+    });
+    v.addEventListener('loadedmetadata', () => {
+      const st = togetherState;
+      if (!st) return;
+      if (togetherIsHost()) {
+        const t = (st.positionTicks || 0) / 1e7;
+        if (t > 0.5) { try { v.currentTime = t; } catch (e) {} }
+        if (st.playing) { const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+      } else {
+        setTimeout(() => togetherState && togetherApplyState(togetherState), 50);
+      }
+    });
+    // 成员未经主持人允许的播放/暂停/拖动会被拉回房间进度。
+    ['play', 'pause'].forEach((evName) => v.addEventListener(evName, () => {
+      if (togetherIsHost() || !togetherState) return;
+      setTimeout(() => togetherState && togetherApplyState(togetherState), 0);
+    }));
+
+    const copyBtn = $('#tgCopy');
+    if (copyBtn) copyBtn.onclick = () => copyWithToast(code, '房间号已复制，发给好友一起来看');
+    const leaveBtn = $('#tgLeave');
+    if (leaveBtn) leaveBtn.onclick = () => { closeTogether(); location.hash = '#/'; };
+    const resync = $('#tgResync');
+    if (resync) resync.onclick = () => {
+      if (togetherWS && togetherWS.readyState === 1) togetherWS.send(JSON.stringify({ type: 'resync' }));
+      else if (togetherState) togetherApplyState(togetherState);
+    };
+    const needTap = $('#tgNeedTap');
+    if (needTap) needTap.onclick = () => { needTap.classList.add('hidden'); if (togetherState) togetherApplyState(togetherState); };
+    const chatForm = $('#tgChatForm');
+    if (chatForm) chatForm.onsubmit = (e) => {
+      e.preventDefault();
+      const input = $('#tgChatInput');
+      const text = (input.value || '').trim();
+      if (!text || !togetherWS || togetherWS.readyState !== 1) return;
+      togetherWS.send(JSON.stringify({ type: 'chat', text }));
+      input.value = '';
+    };
+
+    togetherLoadItem(room);
+    togetherConnect(code);
+    clearInterval(togetherSyncTimer);
+    togetherSyncTimer = setInterval(() => {
+      if (togetherVideo && togetherIsHost() && !togetherVideo.paused) togetherHostSync();
+    }, 3000);
+  }
+
   // ---------- 事件 ----------
   window.addEventListener('hashchange', () => {
     // hash 已经变了，先记下「离开的页面」当时的滚动位置。
@@ -2768,6 +3661,11 @@
     input.focus();
     input.select();
   });
+
+  // PWA：注册 Service Worker（只用于「添加到主屏幕」，不做离线缓存）。
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
 
   (async () => {
     if (!state.token) return showLogin();

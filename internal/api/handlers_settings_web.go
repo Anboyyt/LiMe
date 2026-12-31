@@ -48,6 +48,7 @@ func (h *Handler) webSettingsView() map[string]any {
 	h.fillBackupSettingsView(out)
 	h.fillNotifySettingsView(out)
 	h.fillCollectionSettingsView(out)
+	h.fillAISettingsView(out)
 	out["ScheduleHints"] = scheduleHints(out)
 	return out
 }
@@ -415,6 +416,13 @@ type webSettingsPayload struct {
 	CollectionsEnabled        *bool `json:"CollectionsEnabled"`
 	CollectionsAutoEnabled    *bool `json:"CollectionsAutoEnabled"`
 	CollectionsGroupInLibrary *bool `json:"CollectionsGroupInLibrary"`
+
+	// AI 找片：OpenAI 兼容接口配置，默认关闭；API Key 留空表示不修改。
+	AISearchEnabled     *bool   `json:"AISearchEnabled"`
+	AISearchBaseURL     *string `json:"AISearchBaseURL"`
+	AISearchModel       *string `json:"AISearchModel"`
+	AISearchAPIKey      *string `json:"AISearchAPIKey"`
+	ClearAISearchAPIKey *bool   `json:"ClearAISearchAPIKey"`
 }
 
 // settingsError 携带 HTTP 状态码的设置校验/保存错误，由 writeSettingsError 统一输出。
@@ -474,6 +482,10 @@ func (h *Handler) updateWebSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.applyCollectionSettings(&p); err != nil {
+		writeSettingsError(w, err)
+		return
+	}
+	if err := h.applyAISettings(&p); err != nil {
 		writeSettingsError(w, err)
 		return
 	}

@@ -330,6 +330,14 @@ export async function handleAction(action, el) {
         const hookToken = ($('#webhookToken').value || '').trim();
         if (hookToken) body.WebhookToken = hookToken;
       }
+      const aiEnabledEl = $('#aiSearchEnabled');
+      if (want('ai') && aiEnabledEl) {
+        body.AISearchEnabled = aiEnabledEl.checked;
+        body.AISearchBaseURL = ($('#aiSearchBaseURL').value || '').trim();
+        body.AISearchModel = ($('#aiSearchModel').value || '').trim();
+        const aiKey = ($('#aiSearchAPIKey').value || '').trim();
+        if (aiKey && aiKey !== SECRET_MASK) body.AISearchAPIKey = aiKey;
+      }
       if (key) body.ApiKey = key;
       // 保存后 route() 会整页重绘；长页面（系统 → 播放）在底部点保存时
       // 不能把滚动位置弹回顶部，否则每改一项都要重新滚一遍。

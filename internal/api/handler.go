@@ -203,6 +203,14 @@ type Handler struct {
 	backupQueued atomic.Bool
 
 	loginLimiter *loginLimiter
+
+	// 追剧日历后台刷新：同一时间只跑一轮，避免打开页面反复打 TMDB。
+	calendarMu      sync.Mutex
+	calendarRunning bool
+
+	// 一起看（网页观影室）的房间中心；只存内存。
+	together     *togetherHub
+	togetherOnce sync.Once
 }
 
 type personDownload struct {
@@ -281,6 +289,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		prober:     probe.New(cfg, db, log),
 		limiter:    limiter,
 		sessions:   newSessionHub(),
+		together:   newTogetherHub(),
 		serverID:   serverID,
 		startedAt:  time.Now(),
 

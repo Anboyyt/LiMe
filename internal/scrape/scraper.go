@@ -1796,6 +1796,8 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	}); err != nil {
 		return err
 	}
+	// 播出信息（下一集 / 最新一集）是追剧日历的数据源，未补全的条目也照常写。
+	s.saveSeriesAir(ctx, it.ID, tv)
 	if incomplete {
 		// 同电影：TMDB 新条目资料未补全时留到次日自动重刮。
 		s.log.Info("scrape deferred: tmdb metadata incomplete", "event", "scrape.deferred",

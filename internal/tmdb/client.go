@@ -254,6 +254,20 @@ type TV struct {
 	Credits        Credits    `json:"credits"`
 	ContentRatings RatingList `json:"content_ratings"`
 	Images         ImageSet   `json:"images"`
+	// NextEpisodeToAir / LastEpisodeToAir 是剧集详情自带的相邻两集，
+	// 追剧日历靠它们算「下次更新」和「已到货」。
+	NextEpisodeToAir *EpisodeAir `json:"next_episode_to_air"`
+	LastEpisodeToAir *EpisodeAir `json:"last_episode_to_air"`
+}
+
+// EpisodeAir 是 next_episode_to_air / last_episode_to_air 的字段子集。
+type EpisodeAir struct {
+	AirDate       string `json:"air_date"`
+	EpisodeNumber int    `json:"episode_number"`
+	SeasonNumber  int    `json:"season_number"`
+	Name          string `json:"name"`
+	Overview      string `json:"overview"`
+	StillPath     string `json:"still_path"`
 }
 
 // Image 是 TMDB images 接口返回的图片条目，目前只用到透明标题图（logo）。
@@ -429,6 +443,16 @@ func (c *Client) TVShow(ctx context.Context, id string) (*TV, error) {
 		return nil, err
 	}
 	c.fillTV(ctx, id, &out)
+	return &out, nil
+}
+
+// TVEpisodeAir 只拉剧集详情的播出状态与相邻两集，不追加 credits/images，
+// 比 TVShow 轻，供追剧日历刷新已关注剧集用。
+func (c *Client) TVEpisodeAir(ctx context.Context, id string) (*TV, error) {
+	var out TV
+	if err := c.get(ctx, "/tv/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 

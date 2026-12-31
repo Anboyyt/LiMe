@@ -184,6 +184,22 @@ export async function renderSystem() {
       </div>
       <p class="muted" style="margin:8px 0 0">总开关关闭后，客户端不再显示合集入口，已有数据保留；重新开启即恢复。「电影库内分组显示合集」开启后，Jellyfin / Emby 客户端浏览电影媒体库时会把合集内影片折叠成合集封面（相当于 Jellyfin 的「Group movies into collections」/ Emby 的「Group items into collections」，客户端显式传 false 时以客户端为准）；关闭后电影库始终显示全部单部影片。自动合集依赖 TMDB：存量电影不用重新刮削，在「合集管理」运行一次合集回填即可补齐，之后新刮削的电影会自动归入合集。手动合集也在「合集管理」里创建和编辑。</p>
     </div>
+    <div class="panel" data-sys="basic"><h3>AI 找片</h3>
+      <div class="kv">
+        <div><b>AI 找片</b><span>${settings.AISearchEnabled ? '已启用' : '已关闭'}</span></div>
+        <div><b>接口地址</b><span>${esc(settings.AISearchBaseURL || '未配置')}</span></div>
+        <div><b>模型</b><span>${esc(settings.AISearchModel || '未配置')}</span></div>
+        <div><b>API Key</b><span>${settings.AISearchAPIKeySet ? '已设置' : '未设置'}</span></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label class="check-field"><input type="checkbox" id="aiSearchEnabled" ${settings.AISearchEnabled ? 'checked' : ''}><span>启用 AI 找片</span></label>
+        <input id="aiSearchBaseURL" placeholder="接口地址，如 https://api.deepseek.com/v1" style="min-width:280px" value="${esc(settings.AISearchBaseURL || '')}">
+        <input id="aiSearchModel" placeholder="模型，如 deepseek-chat" style="max-width:200px" value="${esc(settings.AISearchModel || '')}">
+        <input id="aiSearchAPIKey" type="password" autocomplete="off" placeholder="${settings.AISearchAPIKeySet ? esc(settings.AISearchAPIKeyHint || '已设置，留空不改') : 'API Key'}" style="max-width:260px">
+        <button class="primary" data-action="save-settings" data-save-group="ai">保存 AI 设置</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">在媒体端搜索页输入一句话（例如「2010 年后 8 分以上的韩国犯罪片」），由这里配置的 OpenAI 兼容接口解析成筛选条件再查本地库。Key 只存本机数据库、不回显明文；不启用时媒体端不显示入口，不影响其它功能。</p>
+    </div>
     <div class="panel" data-sys="basic"><h3>定时任务</h3>
       <div class="kv">
         <div><b>每日增量扫描</b><span>${settings.ScanDailyAt ? esc(settings.ScanDailyAt) : '未启用'}</span></div>

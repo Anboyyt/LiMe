@@ -947,6 +947,8 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		// it 已经在上面查过一次，直接用它的时长，避免每次心跳再查一次 items。
 		played = store.IsPlayed(position, it.RunTimeTicks)
 	}
+	// 观影统计：在写库覆盖旧位置之前，用新位置和上次位置的差累计观看时长。
+	h.recordWatchTime(r.Context(), user.ID, itemID, sessionID, event, position, played)
 
 	if event == playbackStop {
 		h.log.Info("playback stopped", "user", user.Name, "item", itemID,

@@ -36,5 +36,7 @@ func (h *Handler) webUIConfig(w http.ResponseWriter, r *http.Request) {
 		"SeriesView":             h.seriesViewValue(),
 		"CollectionsEnabled":     h.collectionsEnabled(),
 		"CollectionsAutoEnabled": h.collectionsAutoEnabled(),
+		// AI 找片是否可用（管理员已启用且接口配置完整）：决定搜索页是否显示入口。
+		"AISearchEnabled": h.aiConfigReady(),
 	})
 }
