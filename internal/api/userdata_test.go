@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,11 +11,11 @@ import (
 
 func seedMovie(t *testing.T, env *testEnv, id string) {
 	t.Helper()
-	lib, err := env.db.UpsertLibrary("M", "/strm/m", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "M", "/strm/m", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: id, LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: id, SortName: id,
 	}); err != nil {
@@ -26,15 +27,15 @@ func seedMovie(t *testing.T, env *testEnv, id string) {
 func TestPlayedItemsUsesPathUser(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	victim, err := env.db.CreateUser("victim", hash, false)
+	victim, err := env.db.CreateUser(context.Background(), "victim", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "dev")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +49,8 @@ func TestPlayedItemsUsesPathUser(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 
-	adminStates, _ := env.db.Playstates(admin.ID, []string{"mv1"})
-	victimStates, _ := env.db.Playstates(victim.ID, []string{"mv1"})
+	adminStates, _ := env.db.Playstates(context.Background(), admin.ID, []string{"mv1"})
+	victimStates, _ := env.db.Playstates(context.Background(), victim.ID, []string{"mv1"})
 	if adminStates["mv1"].Played {
 		t.Fatal("admin should not be marked played")
 	}
@@ -62,7 +63,7 @@ func TestPlayedItemsUsesPathUser(t *testing.T) {
 func TestPlayedItemsRejectsOtherUser(t *testing.T) {
 	env, caller, tok := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	other, err := env.db.CreateUser("other", hash, false)
+	other, err := env.db.CreateUser(context.Background(), "other", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +77,8 @@ func TestPlayedItemsRejectsOtherUser(t *testing.T) {
 		t.Fatalf("status = %d, want 403", rr.Code)
 	}
 
-	callerStates, _ := env.db.Playstates(caller.ID, []string{"mv2"})
-	otherStates, _ := env.db.Playstates(other.ID, []string{"mv2"})
+	callerStates, _ := env.db.Playstates(context.Background(), caller.ID, []string{"mv2"})
+	otherStates, _ := env.db.Playstates(context.Background(), other.ID, []string{"mv2"})
 	if callerStates["mv2"].Played || otherStates["mv2"].Played {
 		t.Fatal("no one should be marked played")
 	}

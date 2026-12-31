@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"testing"
 )
@@ -14,11 +15,11 @@ func TestMediaStreamsBySources(t *testing.T) {
 		srcIDs = append(srcIDs, fmt.Sprintf("src-%03d", i))
 	}
 
-	lib, err := db.UpsertLibrary("测试", "/strm", "mixed")
+	lib, err := db.UpsertLibrary(context.Background(), "测试", "/strm", "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{ID: "item", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "片", SortName: "片"}); err != nil {
+	if err := db.UpsertItem(context.Background(), &Item{ID: "item", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "片", SortName: "片"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -48,7 +49,7 @@ func TestMediaStreamsBySources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := db.MediaStreamsBySources(srcIDs)
+	got, err := db.MediaStreamsBySources(context.Background(), srcIDs)
 	if err != nil {
 		t.Fatalf("MediaStreamsBySources: %v", err)
 	}
@@ -64,37 +65,37 @@ func TestMediaStreamsBySources(t *testing.T) {
 	}
 
 	// 没有轨道的片源不出现在 map 里，调用方按 nil 处理。
-	empty, err := db.MediaStreamsBySources([]string{"nope"})
+	empty, err := db.MediaStreamsBySources(context.Background(), []string{"nope"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(empty) != 0 {
 		t.Fatalf("空结果 = %v", empty)
 	}
-	if _, err := db.MediaStreamsBySources(nil); err != nil {
+	if _, err := db.MediaStreamsBySources(context.Background(), nil); err != nil {
 		t.Fatalf("nil ids: %v", err)
 	}
 }
 
 func TestSaveProbeSuccessWritesInOneTransaction(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.UpsertLibrary("测试", "/strm", "mixed")
+	lib, err := db.UpsertLibrary(context.Background(), "测试", "/strm", "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "item", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie,
 		Name: "片", SortName: "片",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src", ItemID: "item", StrmPath: "/strm/x.strm", URL: "http://x",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	ticks := int64(100 * 10_000_000)
-	if err := db.SaveProbeSuccess("src", "item", []MediaStream{
+	if err := db.SaveProbeSuccess(context.Background(), "src", "item", []MediaStream{
 		{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160},
 		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2},
 	}, ticks); err != nil {
@@ -116,11 +117,11 @@ func TestSaveProbeSuccessWritesInOneTransaction(t *testing.T) {
 	if runtime != ticks {
 		t.Fatalf("item runtime = %d, want %d", runtime, ticks)
 	}
-	if got, err := db.MediaStreamsBySources([]string{"src"}); err != nil || len(got["src"]) != 2 {
+	if got, err := db.MediaStreamsBySources(context.Background(), []string{"src"}); err != nil || len(got["src"]) != 2 {
 		t.Fatalf("streams = %v err=%v", got, err)
 	}
 	// 探测成功要刷新 items.probed_at，供客户端 DateModified 判断是否重新拉取详情。
-	it, err := db.GetItem("item")
+	it, err := db.GetItem(context.Background(), "item")
 	if err != nil {
 		t.Fatal(err)
 	}

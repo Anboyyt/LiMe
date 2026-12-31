@@ -1,6 +1,9 @@
 package store
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 // EnsureLibraryPersonsIndex 创建维护 library_persons 的触发器。
 // 表本身由迁移 0053 建好并回填；这里只负责增量同步：
@@ -8,7 +11,7 @@ import "strings"
 //   - items 换库时，把该条目的演员映射从旧库搬到新库。
 //
 // 触发器每次启动都重建，方便后续版本更新定义。
-func (d *DB) EnsureLibraryPersonsIndex() error {
+func (d *DB) EnsureLibraryPersonsIndex(ctx context.Context) error {
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS library_persons_ip_ai`,
 		`CREATE TRIGGER library_persons_ip_ai AFTER INSERT ON item_persons
@@ -83,7 +86,7 @@ BEGIN
 END`,
 	}
 	for _, s := range stmts {
-		if _, err := d.Exec(s); err != nil {
+		if _, err := d.ExecContext(ctx, s); err != nil {
 			return err
 		}
 	}
@@ -92,7 +95,7 @@ END`,
 
 // ListLibraryPersons 返回单个媒体库的演员，供 /Persons?ParentId= 使用。
 // 走 library_persons 的 (library_id, name) 索引，不再对全站 persons 做相关子查询。
-func (d *DB) ListLibraryPersons(libraryID, search string, start, limit int) ([]PersonImage, int, error) {
+func (d *DB) ListLibraryPersons(ctx context.Context, libraryID, search string, start, limit int) ([]PersonImage, int, error) {
 	if libraryID == "" {
 		return nil, 0, nil
 	}
@@ -105,7 +108,7 @@ func (d *DB) ListLibraryPersons(libraryID, search string, start, limit int) ([]P
 	}
 
 	var total int
-	if err := d.QueryRow(`
+	if err := d.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM library_persons lp
 JOIN persons p ON p.name = lp.name COLLATE NOCASE
@@ -135,7 +138,7 @@ ORDER BY ` + order
 		pageArgs = append(pageArgs, max0(start))
 	}
 
-	rows, err := d.Query(sqlText, pageArgs...)
+	rows, err := d.QueryContext(ctx, sqlText, pageArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -1,5 +1,7 @@
 package store
 
+import "context"
+
 // AttentionItem 是「待处理」列表里的一行，只带面板需要的最小字段。
 type AttentionItem struct {
 	ID              string `json:"Id"`
@@ -43,11 +45,11 @@ func scanAttentionItem(row interface {
 // 本地 .nfo 解析成功时 applyLocalMeta 会写 scraped_at>0，这类条目
 // 使用本地元数据即可，不算「待识别」，否则艺术库这类无 TMDB 的库
 // 会把整库都当成待处理。
-func (d *DB) ItemsMissingTmdbID(limit int) ([]AttentionItem, error) {
+func (d *DB) ItemsMissingTmdbID(ctx context.Context, limit int) ([]AttentionItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT `+attentionColumns+`
 FROM items i
 WHERE i.type IN (?, ?) AND (i.tmdb_id IS NULL OR i.tmdb_id = '')
@@ -71,11 +73,11 @@ LIMIT ?`, TypeMovie, TypeSeries, limit)
 
 // ItemsMissingArtwork 返回缺海报或缺背景图的电影/剧集。
 // 已经确认 TMDB 本身没有图的条目不列出，避免每次点重试都白跑。
-func (d *DB) ItemsMissingArtwork(limit int) ([]AttentionItem, error) {
+func (d *DB) ItemsMissingArtwork(ctx context.Context, limit int) ([]AttentionItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT `+attentionColumns+`
 FROM items i
 WHERE i.type IN (?, ?)
@@ -101,11 +103,11 @@ LIMIT ?`, TypeMovie, TypeSeries, limit)
 
 // DuplicateTmdbGroups 找出同一个 TMDB ID 对应多个条目的情况。
 // 多版本目录在入库时会合并成一个条目，所以这里通常是真正的重复或误识别。
-func (d *DB) DuplicateTmdbGroups(limit int) ([]DuplicateGroup, error) {
+func (d *DB) DuplicateTmdbGroups(ctx context.Context, limit int) ([]DuplicateGroup, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT tmdb_id, type, COUNT(*) AS n
 FROM items
 WHERE tmdb_id IS NOT NULL AND tmdb_id <> '' AND type IN (?, ?)
@@ -134,7 +136,7 @@ LIMIT ?`, TypeMovie, TypeSeries, limit)
 
 	out := make([]DuplicateGroup, 0, len(keys))
 	for _, k := range keys {
-		items, err := d.itemsByTmdb(k.id, k.typ, 50)
+		items, err := d.itemsByTmdb(ctx, k.id, k.typ, 50)
 		if err != nil {
 			return nil, err
 		}
@@ -143,8 +145,8 @@ LIMIT ?`, TypeMovie, TypeSeries, limit)
 	return out, nil
 }
 
-func (d *DB) itemsByTmdb(tmdbID, typ string, limit int) ([]AttentionItem, error) {
-	rows, err := d.Query(`
+func (d *DB) itemsByTmdb(ctx context.Context, tmdbID, typ string, limit int) ([]AttentionItem, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+attentionColumns+`
 FROM items i
 WHERE i.tmdb_id = ? AND i.type = ?
@@ -166,9 +168,9 @@ LIMIT ?`, tmdbID, typ, limit)
 }
 
 // DuplicateTmdbCount 只数重复组数量，首页计数用，不展开每组条目。
-func (d *DB) DuplicateTmdbCount() (int, error) {
+func (d *DB) DuplicateTmdbCount(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM (
   SELECT tmdb_id, type FROM items
   WHERE tmdb_id IS NOT NULL AND tmdb_id <> '' AND type IN (?, ?)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
@@ -13,23 +14,23 @@ import (
 func TestCollectionGroupedLibraryListing(t *testing.T) {
 	env, viewer, vtok := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("groupadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "groupadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	atok, err := env.db.CreateToken(admin.ID, "dev")
+	atok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	libA, err := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	libB, err := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libTV, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	libTV, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,19 +43,19 @@ func TestCollectionGroupedLibraryListing(t *testing.T) {
 		{ID: "b2", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "Beta Two", SortName: "Beta Two", PremiereDate: "2012-01-01"},
 		{ID: "t1", LibraryID: libTV.ID, ParentID: libTV.ID, Type: store.TypeSeries, Name: "Show T1", SortName: "Show T1"},
 	} {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	colAlpha, err := env.db.CreateManualCollection("Alpha合集", "", []string{"a1", "a2"})
+	colAlpha, err := env.db.CreateManualCollection(context.Background(), "Alpha合集", "", []string{"a1", "a2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 只有 1 部成员的合集对客户端不可见，不参与折叠。
-	if _, err := env.db.CreateManualCollection("Zeta单部", "", []string{"a3"}); err != nil {
+	if _, err := env.db.CreateManualCollection(context.Background(), "Zeta单部", "", []string{"a3"}); err != nil {
 		t.Fatal(err)
 	}
-	colBeta, err := env.db.CreateManualCollection("Beta合集", "", []string{"b1", "b2"})
+	colBeta, err := env.db.CreateManualCollection(context.Background(), "Beta合集", "", []string{"b1", "b2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,17 +155,17 @@ func TestCollectionGroupedLibraryListing(t *testing.T) {
 	check("setting re-enabled", got, total, wantGrouped, 3)
 
 	// 隐藏合集不参与折叠。
-	if err := env.db.SetCollectionHidden(colAlpha.ID, true); err != nil {
+	if err := env.db.SetCollectionHidden(context.Background(), colAlpha.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	got, total = list(baseA, atok)
 	check("hidden collection", got, total, wantRaw, 4)
-	if err := env.db.SetCollectionHidden(colAlpha.ID, false); err != nil {
+	if err := env.db.SetCollectionHidden(context.Background(), colAlpha.ID, false); err != nil {
 		t.Fatal(err)
 	}
 
 	// 受限账号：只看得到有权限库里的合集；按库 B 折叠出 Beta合集。
-	if err := env.db.SetLibraryAccess(viewer.ID, []string{libB.ID}); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, []string{libB.ID}); err != nil {
 		t.Fatal(err)
 	}
 	got, total = list("/Items?ParentId="+libB.ID+"&Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Ascending", vtok)

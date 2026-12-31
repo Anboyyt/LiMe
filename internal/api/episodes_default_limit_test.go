@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 func TestShowEpisodesWithoutLimitReturnsAll(t *testing.T) {
 	f := newUserFixture(t)
 
-	lib, err := f.env.db.UpsertLibrary("动漫", "/strm/动漫", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "动漫", "/strm/动漫", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestShowEpisodesWithoutLimitReturnsAll(t *testing.T) {
 		})
 	}
 	for _, it := range items {
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -43,23 +43,23 @@ func TestDailyCollectionAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !dailyCollectionAllowed(db) {
+	if !dailyCollectionAllowed(context.Background(), db) {
 		t.Fatal("default should allow daily collections")
 	}
-	_ = db.SetSetting("collections_auto_enabled", "false")
-	if dailyCollectionAllowed(db) {
+	_ = db.SetSetting(context.Background(), "collections_auto_enabled", "false")
+	if dailyCollectionAllowed(context.Background(), db) {
 		t.Fatal("auto collections off should skip")
 	}
-	_ = db.SetSetting("collections_auto_enabled", "true")
-	_ = db.SetSetting("collections_enabled", "false")
-	if dailyCollectionAllowed(db) {
+	_ = db.SetSetting(context.Background(), "collections_auto_enabled", "true")
+	_ = db.SetSetting(context.Background(), "collections_enabled", "false")
+	if dailyCollectionAllowed(context.Background(), db) {
 		t.Fatal("collections master off should skip")
 	}
-	_ = db.SetSetting("collections_enabled", "1")
-	if !dailyCollectionAllowed(db) {
+	_ = db.SetSetting(context.Background(), "collections_enabled", "1")
+	if !dailyCollectionAllowed(context.Background(), db) {
 		t.Fatal("re-enabled should allow")
 	}
 }
@@ -91,12 +91,12 @@ func TestRunNightlyChainCoversOncePerDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	_ = db.SetSetting("cover_daily_at", "00:00")
-	_ = db.SetSetting("collection_daily_at", "00:00")
-	_ = db.SetSetting("library_cover_style", "latest")
+	_ = db.SetSetting(context.Background(), "cover_daily_at", "00:00")
+	_ = db.SetSetting(context.Background(), "collection_daily_at", "00:00")
+	_ = db.SetSetting(context.Background(), "library_cover_style", "latest")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := config.Config{DataDir: dir, Version: config.DefaultVersion}
 	scraper := scrape.New(cfg, db, log)
@@ -104,15 +104,15 @@ func TestRunNightlyChainCoversOncePerDay(t *testing.T) {
 
 	runNightlyChain(context.Background(), db, scraper, coverGen, log, log, log)
 	key := dailyKey(time.Now(), "00:00")
-	if v, _ := db.GetSetting("daily_last_covers"); v != key {
+	if v, _ := db.GetSetting(context.Background(), "daily_last_covers"); v != key {
 		t.Fatalf("daily_last_covers = %q, want %q", v, key)
 	}
 	// 没配 TMDB key：合集链跳过，不写 daily_last_collections。
-	if v, _ := db.GetSetting("daily_last_collections"); v != "" {
+	if v, _ := db.GetSetting(context.Background(), "daily_last_collections"); v != "" {
 		t.Fatalf("daily_last_collections = %q, want empty", v)
 	}
 	runNightlyChain(context.Background(), db, scraper, coverGen, log, log, log)
-	runs, err := db.TaskRuns(20)
+	runs, err := db.TaskRuns(context.Background(), 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,13 +135,13 @@ func TestRunBackupOnceGzip(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	backupDir := filepath.Join(dir, "backups")
 
-	_ = db.SetSetting("backup_compress", "1")
+	_ = db.SetSetting(context.Background(), "backup_compress", "1")
 	if err := runBackupOnce(context.Background(), backupDir, db, 3, log); err != nil {
 		t.Fatalf("compressed backup: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestRunBackupOnceGzip(t *testing.T) {
 		t.Fatalf("backup is not gzip: %x", raw[:min(2, len(raw))])
 	}
 
-	_ = db.SetSetting("backup_compress", "0")
+	_ = db.SetSetting(context.Background(), "backup_compress", "0")
 	if err := runBackupOnce(context.Background(), backupDir, db, 3, log); err != nil {
 		t.Fatalf("plain backup: %v", err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -63,7 +64,7 @@ func (h *Handler) webPlayTarget(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "不支持的播放器")
 			return
 		}
-		if err := h.db.SetSetting("local_player", p.Player); err != nil {
+		if err := h.db.SetSetting(r.Context(), "local_player", p.Player); err != nil {
 			writeError(w, http.StatusInternalServerError, "save setting failed")
 			return
 		}
@@ -86,18 +87,18 @@ func (h *Handler) webPlayTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	it, err := h.db.GetItem(itemID)
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	if !h.canAccessLibrary(u, it.LibraryID) || !ratingAllowed(u, it) {
+	if !h.canAccessLibrary(r.Context(), u, it.LibraryID) || !ratingAllowed(u, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
 
 	sourceID := strings.TrimSpace(q.Get("sourceId"))
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "load sources failed")
 		return
@@ -178,12 +179,12 @@ func (h *Handler) webPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "itemId and sourceId are required")
 		return
 	}
-	it, err := h.db.GetItem(itemID)
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "load sources failed")
 		return
@@ -213,7 +214,7 @@ func (h *Handler) webPlaylist(w http.ResponseWriter, r *http.Request) {
 
 // defaultPlayer 读取管理员在设置里选的默认播放器，没配时用 PotPlayer。
 func (h *Handler) defaultPlayer() string {
-	if v, err := h.db.GetSetting("local_player"); err == nil {
+	if v, err := h.db.GetSetting(context.Background(), "local_player"); err == nil {
 		if _, ok := playerByKey(strings.TrimSpace(v)); ok {
 			return strings.TrimSpace(v)
 		}

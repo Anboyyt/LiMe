@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,7 +15,7 @@ const searchIndexVersion = "3"
 // 3 个字符以上的子串匹配，中文和英文都能用；2 个字符的短词仍走 LIKE。
 //
 // 返回值 rebuilt 表示这次执行了全量重建（首次部署或版本变化）。
-func (d *DB) EnsureSearchIndex() (bool, error) {
+func (d *DB) EnsureSearchIndex(ctx context.Context) (bool, error) {
 	// 触发器必须用单独的 Exec 执行：迁移文件切割器按分号切分，
 	// BEGIN...END 里的分号会被切坏。
 	stmts := []string{
@@ -89,14 +90,14 @@ func (d *DB) EnsureSearchIndex() (bool, error) {
 	stmts = append(stmts, unigramTriggers...)
 
 	for _, s := range stmts {
-		if _, err := d.Exec(s); err != nil {
+		if _, err := d.ExecContext(ctx, s); err != nil {
 			return false, fmt.Errorf("search index: %w", err)
 		}
 	}
 
 	// 外部内容 FTS 表的 SELECT 实际读的是 items，COUNT 无法判断索引是否已建，
 	// 因此用 settings 里的版本标记决定是否需要全量重建。
-	version, err := d.GetSetting("search_index_version")
+	version, err := d.GetSetting(ctx, "search_index_version")
 	if err != nil {
 		return false, fmt.Errorf("search index version: %w", err)
 	}
@@ -104,25 +105,25 @@ func (d *DB) EnsureSearchIndex() (bool, error) {
 	rebuilt := false
 	if version != searchIndexVersion {
 		start := time.Now()
-		if _, err := d.Exec(`INSERT INTO items_fts(items_fts) VALUES('rebuild')`); err != nil {
+		if _, err := d.ExecContext(ctx, `INSERT INTO items_fts(items_fts) VALUES('rebuild')`); err != nil {
 			return false, fmt.Errorf("search index rebuild: %w", err)
 		}
 		// 重建 bigram 索引：先清空（contentless 表用 delete-all），再从 items 灌入。
-		if _, err := d.Exec(`INSERT INTO items_bigram(items_bigram) VALUES('delete-all')`); err != nil {
+		if _, err := d.ExecContext(ctx, `INSERT INTO items_bigram(items_bigram) VALUES('delete-all')`); err != nil {
 			return false, fmt.Errorf("bigram clear: %w", err)
 		}
-		if _, err := d.Exec(`INSERT INTO items_bigram(rowid, bigrams) SELECT rowid, ` + bigramExpr("") + ` FROM items`); err != nil {
+		if _, err := d.ExecContext(ctx, `INSERT INTO items_bigram(rowid, bigrams) SELECT rowid, `+bigramExpr("")+` FROM items`); err != nil {
 			return false, fmt.Errorf("bigram rebuild: %w", err)
 		}
 		// 1 字索引同样整体重建；这一步在 29 万条上会跑几十秒到几分钟，
 		// 启动阶段同步执行，期间 HTTP 还没开始监听。
-		if _, err := d.Exec(`INSERT INTO items_unigram(items_unigram) VALUES('delete-all')`); err != nil {
+		if _, err := d.ExecContext(ctx, `INSERT INTO items_unigram(items_unigram) VALUES('delete-all')`); err != nil {
 			return false, fmt.Errorf("unigram clear: %w", err)
 		}
-		if _, err := d.Exec(`INSERT INTO items_unigram(rowid, unigrams) SELECT rowid, ` + unigramExpr("") + ` FROM items`); err != nil {
+		if _, err := d.ExecContext(ctx, `INSERT INTO items_unigram(rowid, unigrams) SELECT rowid, `+unigramExpr("")+` FROM items`); err != nil {
 			return false, fmt.Errorf("unigram rebuild: %w", err)
 		}
-		if err := d.SetSetting("search_index_version", searchIndexVersion); err != nil {
+		if err := d.SetSetting(ctx, "search_index_version", searchIndexVersion); err != nil {
 			return false, fmt.Errorf("search index version save: %w", err)
 		}
 		slog.Info("search index rebuilt", "event", "search.rebuild",

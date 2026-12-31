@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,16 +14,16 @@ import (
 func TestMediaSegmentsEndpoint(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	user, err := env.db.CreateUser("seguser", hash, false)
+	user, err := env.db.CreateUser(context.Background(), "seguser", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(user.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), user.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = env.db.ReplaceMediaSegments("ep1", []store.MediaSegment{
+	err = env.db.ReplaceMediaSegments(context.Background(), "ep1", []store.MediaSegment{
 		{ItemID: "ep1", Type: store.SegmentIntro, StartTicks: 16350_000000, EndTicks: 16710_000000},
 		{ItemID: "ep1", Type: store.SegmentOutro, StartTicks: 165745_000000, EndTicks: 168627_200000},
 	}, "chapter", "")
@@ -73,11 +74,11 @@ func TestMediaSegmentsEndpoint(t *testing.T) {
 func TestManualSegmentsEndpoint(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("segadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "segadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,8 +127,8 @@ func TestManualSegmentsEndpoint(t *testing.T) {
 
 	// 非管理员不能写。
 	hash2, _ := store.HashPassword("pw")
-	normal, _ := env.db.CreateUser("segnormal", hash2, false)
-	tok2, _ := env.db.CreateToken(normal.ID, "test")
+	normal, _ := env.db.CreateUser(context.Background(), "segnormal", hash2, false)
+	tok2, _ := env.db.CreateToken(context.Background(), normal.ID, "test")
 	req = httptest.NewRequest(http.MethodPost, "/web/api/segments",
 		strings.NewReader(`{"ItemId":"ep9","Segments":[]}`))
 	req.Header.Set("X-Emby-Token", tok2)
@@ -141,23 +142,23 @@ func TestManualSegmentsEndpoint(t *testing.T) {
 func TestEmbyChaptersFromSegments(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("chadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "chadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lib, err := env.db.CreateLibrary("测试", []string{"/strm/test"}, "mixed")
+	lib, err := env.db.CreateLibrary(context.Background(), "测试", []string{"/strm/test"}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
 	it := &store.Item{ID: "ep-ch", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeEpisode, Name: "E1"}
-	if err := env.db.UpsertItem(it); err != nil {
+	if err := env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.ReplaceMediaSegments("ep-ch", []store.MediaSegment{
+	if err := env.db.ReplaceMediaSegments(context.Background(), "ep-ch", []store.MediaSegment{
 		{ItemID: "ep-ch", Type: store.SegmentIntro, StartTicks: 780_000000, EndTicks: 1680_000000},
 		{ItemID: "ep-ch", Type: store.SegmentOutro, StartTicks: 13240_000000, EndTicks: 14210_000000},
 	}, "manual", ""); err != nil {

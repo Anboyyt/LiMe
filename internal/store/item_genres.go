@@ -1,12 +1,14 @@
 package store
 
+import "context"
+
 const itemGenresBackfillKey = "item_genres_backfill"
 
 // EnsureItemGenresIndex 创建 items.genres -> item_genres 的同步触发器。
 // 和 item_persons 一样每次启动重建，并按 genre 去重：UPSERT 触发的
 // INSERT OR IGNORE ... SELECT 遇到同一条 SELECT 里的重复行仍可能报
 // UNIQUE 错误。
-func (d *DB) EnsureItemGenresIndex() error {
+func (d *DB) EnsureItemGenresIndex(ctx context.Context) error {
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS item_genres_ai`,
 		`CREATE TRIGGER item_genres_ai AFTER INSERT ON items
@@ -36,7 +38,7 @@ BEGIN
 END`,
 	}
 	for _, s := range stmts {
-		if _, err := d.Exec(s); err != nil {
+		if _, err := d.ExecContext(ctx, s); err != nil {
 			return err
 		}
 	}
@@ -44,14 +46,14 @@ END`,
 }
 
 // BackfillItemGenres 把已有条目的 genres JSON 展开进 item_genres。
-func (d *DB) BackfillItemGenres() (int, error) {
-	if v, err := d.GetSetting(itemGenresBackfillKey); err == nil && v == "done" {
+func (d *DB) BackfillItemGenres(ctx context.Context) (int, error) {
+	if v, err := d.GetSetting(ctx, itemGenresBackfillKey); err == nil && v == "done" {
 		return 0, nil
 	}
 	total := 0
 	lastID := ""
 	for {
-		ids, err := d.itemIDsWithGenresAfter(lastID, 400)
+		ids, err := d.itemIDsWithGenresAfter(ctx, lastID, 400)
 		if err != nil {
 			return total, err
 		}
@@ -63,7 +65,7 @@ func (d *DB) BackfillItemGenres() (int, error) {
 		for _, id := range ids {
 			args = append(args, id)
 		}
-		res, err := d.Exec(`
+		res, err := d.ExecContext(ctx, `
 INSERT OR IGNORE INTO item_genres (item_id, genre)
 SELECT i.id, TRIM(CAST(g.value AS TEXT))
 FROM items i, json_each(CASE WHEN json_valid(i.genres) THEN i.genres ELSE '[]' END) g
@@ -76,14 +78,14 @@ WHERE i.id IN (`+placeholders(len(ids))+`)
 			total += int(n)
 		}
 	}
-	if err := d.SetSetting(itemGenresBackfillKey, "done"); err != nil {
+	if err := d.SetSetting(ctx, itemGenresBackfillKey, "done"); err != nil {
 		return total, err
 	}
 	return total, nil
 }
 
-func (d *DB) itemIDsWithGenresAfter(after string, limit int) ([]string, error) {
-	rows, err := d.Query(`
+func (d *DB) itemIDsWithGenresAfter(ctx context.Context, after string, limit int) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT id FROM items
 WHERE genres <> '' AND id > ?
 ORDER BY id LIMIT ?`, after, limit)

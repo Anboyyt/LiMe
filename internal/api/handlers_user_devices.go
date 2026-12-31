@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -17,7 +18,7 @@ func (h *Handler) webUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	users, err := h.db.UserSummaries()
+	users, err := h.db.UserSummaries(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -72,12 +73,12 @@ func (h *Handler) webUserDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := r.PathValue("userId")
-	if _, err := h.db.GetUserByID(userID); err != nil {
+	if _, err := h.db.GetUserByID(r.Context(), userID); err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
 
-	devices, err := h.db.ListDevices(userID)
+	devices, err := h.db.ListDevices(r.Context(), userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -123,12 +124,12 @@ func (h *Handler) webUserDeviceDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.db.GetUserByID(userID)
+	user, err := h.db.GetUserByID(r.Context(), userID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
-	if err := h.db.DeleteDevice(userID, deviceID); err != nil {
+	if err := h.db.DeleteDevice(r.Context(), userID, deviceID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -142,13 +143,13 @@ func (h *Handler) webUserDeviceDelete(w http.ResponseWriter, r *http.Request) {
 
 // dropDeviceSessions 删除某个设备遗留的播放会话。
 func (h *Handler) dropDeviceSessions(userID, deviceID string) {
-	sessions, err := h.db.ListPlaybackSessions()
+	sessions, err := h.db.ListPlaybackSessions(context.Background())
 	if err != nil {
 		return
 	}
 	for _, s := range sessions {
 		if s.UserID == userID && s.DeviceID == deviceID {
-			if err := h.db.DeletePlaybackSession(s.ID); err != nil {
+			if err := h.db.DeletePlaybackSession(context.Background(), s.ID); err != nil {
 				h.log.Warn("drop session after sign out", "id", s.ID, "err", err)
 			}
 		}
@@ -159,7 +160,7 @@ func (h *Handler) dropDeviceSessions(userID, deviceID string) {
 // activeSessionCount 统计用户当前「正在播放」的会话数，排除同一台设备。
 // 同一设备切集时旧会话还没过期，不排除会把用户自己算成两个人。
 func (h *Handler) activeSessionCount(userID, deviceID string) int {
-	n, err := h.db.ActiveSessionCountExcluding(userID, deviceID,
+	n, err := h.db.ActiveSessionCountExcluding(context.Background(), userID, deviceID,
 		time.Now().Add(-store.PlaybackSessionTTL))
 	if err != nil {
 		return 0

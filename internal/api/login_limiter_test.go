@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -46,7 +47,7 @@ func TestLoginLimiterWindowAndReset(t *testing.T) {
 func TestLoginRateLimitHTTP(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	if _, err := env.db.CreateUser("viewer", hash, false); err != nil {
+	if _, err := env.db.CreateUser(context.Background(), "viewer", hash, false); err != nil {
 		t.Fatal(err)
 	}
 

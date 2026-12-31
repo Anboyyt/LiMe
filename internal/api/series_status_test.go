@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -28,11 +29,11 @@ func TestJellyfinSeriesStatus(t *testing.T) {
 func TestSeriesStatusReturnedInDTO(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
 
-	lib, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeSeries, Name: "剧", SeriesStatus: "Ended",
 	}); err != nil {

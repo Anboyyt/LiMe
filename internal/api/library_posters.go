@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"image"
 	"image/color"
@@ -74,7 +75,7 @@ func (h *Handler) libraryArtwork(lib *store.Library) (primaryRel, primaryTag, ba
 
 // latestArtworkSource 选库内最新条目的详情背景图（16:9）；没有背景图再退回海报。
 func (h *Handler) latestArtworkSource(libID string) (string, bool) {
-	items, err := h.db.LibraryPosterCandidates(libID, 5)
+	items, err := h.db.LibraryPosterCandidates(context.Background(), libID, 5)
 	if err != nil {
 		return "", false
 	}

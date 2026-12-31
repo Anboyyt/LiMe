@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -71,7 +72,9 @@ type MediaStream struct {
 	Hdr10PlusPresent          bool
 }
 
-func (d *DB) UpsertMediaSource(src *MediaSource) error { return upsertMediaSource(d.DB, src) }
+func (d *DB) UpsertMediaSource(ctx context.Context, src *MediaSource) error {
+	return upsertMediaSource(ctx, d, src)
+}
 
 // ItemIDByCloudFile 查同一个云盘文件已经挂在哪个条目上。
 //
@@ -80,26 +83,26 @@ func (d *DB) UpsertMediaSource(src *MediaSource) error { return upsertMediaSourc
 // 不出来时按目录归并），upsertMediaSource 的去重会删掉其中一条片源，
 // 另一个条目就变成「有卡片、有海报、没片源」的空壳。扫描时先按云盘
 // 文件找已有条目，让两份 STRM 复用同一个条目 ID，就不会再互相顶掉。
-func (d *DB) ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error) {
-	return itemIDByCloudFile(d.DB, libraryID, driveID, fileID, itemType)
+func (d *DB) ItemIDByCloudFile(ctx context.Context, libraryID, driveID, fileID, itemType string) (string, error) {
+	return itemIDByCloudFile(ctx, d, libraryID, driveID, fileID, itemType)
 }
 
-func (b *Batch) ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error) {
-	return itemIDByCloudFile(b.tx, libraryID, driveID, fileID, itemType)
+func (b *Batch) ItemIDByCloudFile(ctx context.Context, libraryID, driveID, fileID, itemType string) (string, error) {
+	return itemIDByCloudFile(ctx, b.tx, libraryID, driveID, fileID, itemType)
 }
 
 type rowQuerier interface {
-	QueryRow(query string, args ...any) *sql.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func itemIDByCloudFile(q rowQuerier, libraryID, driveID, fileID, itemType string) (string, error) {
+func itemIDByCloudFile(ctx context.Context, q rowQuerier, libraryID, driveID, fileID, itemType string) (string, error) {
 	if fileID == "" {
 		return "", nil
 	}
 	var id string
 	// `cloud_file_id <> ''` 不能省：部分索引 idx_media_sources_cloud 要求查询
 	// 显式带这个条件，否则会退化成扫本库该类型全部条目逐条探查。
-	err := q.QueryRow(`
+	err := q.QueryRowContext(ctx, `
 SELECT ms.item_id FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
 WHERE i.library_id = ? AND i.type = ? AND ms.drive_id = ? AND ms.cloud_file_id = ? AND ms.cloud_file_id <> ''
@@ -110,7 +113,7 @@ LIMIT 1`, libraryID, itemType, driveID, fileID).Scan(&id)
 	return id, err
 }
 
-func upsertMediaSource(e execer, src *MediaSource) error {
+func upsertMediaSource(ctx context.Context, e execer, src *MediaSource) error {
 	now := time.Now().Unix()
 
 	// 重入库可能给同一路径算出新的 source ID（条目 ID 变化、目录改名等）。
@@ -118,14 +121,14 @@ func upsertMediaSource(e execer, src *MediaSource) error {
 	// 同一个文件会再次进入入库通知队列——容器每次重启都会重发一批。
 	// 先按路径（其次云盘文件 ID）取旧值，跨 ID 保留。
 	ingestedAt, notifiedAt := now, int64(0)
-	if prev, ok := previousNotifyState(e, src); ok {
+	if prev, ok := previousNotifyState(ctx, e, src); ok {
 		ingestedAt, notifiedAt = prev[0], prev[1]
 	}
 
 	// 同一路径最多只能有一条片源：STRM 被重新生成（file_id 变化）时，
 	// 旧行必须先删掉，否则客户端会看到重复/失效的版本。
 	if src.StrmPath != "" {
-		if _, err := e.Exec(
+		if _, err := e.ExecContext(ctx,
 			`DELETE FROM media_sources WHERE strm_path = ? AND id <> ?`,
 			src.StrmPath, src.ID,
 		); err != nil {
@@ -139,7 +142,7 @@ func upsertMediaSource(e execer, src *MediaSource) error {
 	// `cloud_file_id <> ''` 不能省：idx_media_sources_cloud 是部分索引，
 	// 少了这个条件 SQLite 用不上它，每条片源都要全表扫 29 万行，全量扫描会退化成 O(n²)。
 	if src.CloudFileID != "" {
-		if _, err := e.Exec(
+		if _, err := e.ExecContext(ctx,
 			`DELETE FROM media_sources
 WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`,
 			src.DriveID, src.CloudFileID, src.ID,
@@ -148,7 +151,7 @@ WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`,
 		}
 	}
 
-	_, err := e.Exec(`
+	_, err := e.ExecContext(ctx, `
 INSERT INTO media_sources (
   id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
   size, container, file_name, version_name, sort_rank,
@@ -188,10 +191,10 @@ ON CONFLICT(id) DO UPDATE SET
 
 // previousNotifyState 在覆盖/删除旧片源前，按路径或云盘文件 ID 找到
 // 同一文件的历史入库/通知状态。找不到返回 ok=false。
-func previousNotifyState(e execer, src *MediaSource) ([2]int64, bool) {
+func previousNotifyState(ctx context.Context, e execer, src *MediaSource) ([2]int64, bool) {
 	var ingested, notified int64
 	if src.StrmPath != "" {
-		err := e.QueryRow(`
+		err := e.QueryRowContext(ctx, `
 SELECT ingested_at, notified_at FROM media_sources
 WHERE strm_path = ? AND id <> ? LIMIT 1`, src.StrmPath, src.ID).Scan(&ingested, &notified)
 		if err == nil {
@@ -199,7 +202,7 @@ WHERE strm_path = ? AND id <> ? LIMIT 1`, src.StrmPath, src.ID).Scan(&ingested, 
 		}
 	}
 	if src.CloudFileID != "" {
-		err := e.QueryRow(`
+		err := e.QueryRowContext(ctx, `
 SELECT ingested_at, notified_at FROM media_sources
 WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ? LIMIT 1`,
 			src.DriveID, src.CloudFileID, src.ID).Scan(&ingested, &notified)
@@ -210,23 +213,23 @@ WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ? LIM
 	return [2]int64{}, false
 }
 
-func (d *DB) ReplaceMediaStreams(sourceID string, streams []MediaStream) error {
-	tx, err := d.Begin()
+func (d *DB) ReplaceMediaStreams(ctx context.Context, sourceID string, streams []MediaStream) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := replaceMediaStreams(tx, sourceID, streams); err != nil {
+	if err := replaceMediaStreams(ctx, tx, sourceID, streams); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 // SetProbeResult 记录探测状态和真实时长。
-func (d *DB) SetProbeResult(sourceID, status string, durationTicks int64) error {
+func (d *DB) SetProbeResult(ctx context.Context, sourceID, status string, durationTicks int64) error {
 	return retryBusy(func() error {
-		_, err := d.Exec(`
+		_, err := d.ExecContext(ctx, `
 UPDATE media_sources SET probe_status = ?,
   duration_ticks = CASE WHEN ? > 0 THEN ? ELSE duration_ticks END,
   updated_at = ?
@@ -239,12 +242,12 @@ WHERE id = ?`, status, durationTicks, durationTicks, time.Now().Unix(), sourceID
 // items.run_time_ticks 是客户端画进度条、以及 95% 完成判定用的；
 // 只补空值，不覆盖刮削出来的值，避免和 TMDB 数据来回打架。
 // 多版本（1080p/2160p）取最大值，保证先后探测不会让时长来回跳。
-func (d *DB) FillItemRuntimeFromSources(itemID string) error {
-	return fillItemRuntimeFromSources(d.DB, itemID)
+func (d *DB) FillItemRuntimeFromSources(ctx context.Context, itemID string) error {
+	return fillItemRuntimeFromSources(ctx, d, itemID)
 }
 
-func fillItemRuntimeFromSources(e execer, itemID string) error {
-	_, err := e.Exec(`
+func fillItemRuntimeFromSources(ctx context.Context, e execer, itemID string) error {
+	_, err := e.ExecContext(ctx, `
 UPDATE items SET run_time_ticks = (
   SELECT MAX(ms.duration_ticks) FROM media_sources ms
   WHERE ms.item_id = items.id AND ms.probe_status = 'done' AND ms.duration_ticks > 0
@@ -259,23 +262,23 @@ WHERE id = ? AND run_time_ticks = 0
 
 // SaveProbeSuccess 把一次成功探测的轨道、状态和条目时长放在同一个事务里写。
 // 8 个探测 worker 并发时，分开提交会频繁争 SQLite 写锁。
-func (d *DB) SaveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
+func (d *DB) SaveProbeSuccess(ctx context.Context, sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
 	return retryBusy(func() error {
-		return d.saveProbeSuccess(sourceID, itemID, streams, durationTicks)
+		return d.saveProbeSuccess(ctx, sourceID, itemID, streams, durationTicks)
 	})
 }
 
-func (d *DB) saveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
-	tx, err := d.Begin()
+func (d *DB) saveProbeSuccess(ctx context.Context, sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := replaceMediaStreams(tx, sourceID, streams); err != nil {
+	if err := replaceMediaStreams(ctx, tx, sourceID, streams); err != nil {
 		return err
 	}
 	now := time.Now().Unix()
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 UPDATE media_sources SET probe_status = 'done',
   duration_ticks = CASE WHEN ? > 0 THEN ? ELSE duration_ticks END,
   updated_at = ?
@@ -284,23 +287,23 @@ WHERE id = ?`, durationTicks, durationTicks, now, sourceID); err != nil {
 	}
 	// 轨道/时长有更新时刷新条目探测时间，让 DateModified 变化，
 	// 客户端（SenPlayer 等）缓存失效后重新拉取完整媒体信息。
-	if _, err := tx.Exec(`UPDATE items SET probed_at = ? WHERE id = ?`, now, itemID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE items SET probed_at = ? WHERE id = ?`, now, itemID); err != nil {
 		return err
 	}
 	if durationTicks > 0 {
-		if err := fillItemRuntimeFromSources(tx, itemID); err != nil {
+		if err := fillItemRuntimeFromSources(ctx, tx, itemID); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func replaceMediaStreams(e execer, sourceID string, streams []MediaStream) error {
-	if _, err := e.Exec(`DELETE FROM media_streams WHERE source_id = ?`, sourceID); err != nil {
+func replaceMediaStreams(ctx context.Context, e execer, sourceID string, streams []MediaStream) error {
+	if _, err := e.ExecContext(ctx, `DELETE FROM media_streams WHERE source_id = ?`, sourceID); err != nil {
 		return err
 	}
 	for _, s := range streams {
-		if _, err := e.Exec(`
+		if _, err := e.ExecContext(ctx, `
 INSERT INTO media_streams (
   source_id, stream_index, type, codec, width, height, bit_rate, bit_depth, channels,
   frame_rate, language, title, video_range, profile, level, aspect_ratio, is_interlaced,
@@ -322,8 +325,8 @@ INSERT INTO media_streams (
 	return nil
 }
 
-func (d *DB) MediaSourcesByItem(itemID string) ([]*MediaSource, error) {
-	rows, err := d.Query(`
+func (d *DB) MediaSourcesByItem(ctx context.Context, itemID string) ([]*MediaSource, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
        duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig, updated_at
@@ -354,7 +357,7 @@ FROM media_sources WHERE item_id = ? ORDER BY sort_rank, size DESC, id`, itemID)
 
 // MediaSourcesByItems 批量查询片源，按 item_id 分组，用于列表接口
 // 一次性补齐 MediaSources / MediaSourceCount。
-func (d *DB) MediaSourcesByItems(itemIDs []string) (map[string][]*MediaSource, error) {
+func (d *DB) MediaSourcesByItems(ctx context.Context, itemIDs []string) (map[string][]*MediaSource, error) {
 	out := make(map[string][]*MediaSource, len(itemIDs))
 	if len(itemIDs) == 0 {
 		return out, nil
@@ -372,7 +375,7 @@ func (d *DB) MediaSourcesByItems(itemIDs []string) (map[string][]*MediaSource, e
 		for _, id := range part {
 			args = append(args, id)
 		}
-		rows, err := d.Query(`
+		rows, err := d.QueryContext(ctx, `
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
        duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig, updated_at
@@ -405,12 +408,12 @@ ORDER BY item_id, sort_rank, size DESC, id`, args...)
 	return out, nil
 }
 
-func (d *DB) GetMediaSource(id string) (*MediaSource, error) {
+func (d *DB) GetMediaSource(ctx context.Context, id string) (*MediaSource, error) {
 	var (
 		s   MediaSource
 		upd int64
 	)
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT id, item_id, strm_path, url, cloud, drive_id, cloud_file_id, sha1_etag,
        size, container, file_name, version_name, sort_rank,
        duration_ticks, probe_status, strm_mtime, strm_size, strm_ctime, meta_sig, updated_at
@@ -429,8 +432,8 @@ FROM media_sources WHERE id = ?`, id).Scan(
 	return &s, nil
 }
 
-func (d *DB) MediaStreamsBySource(sourceID string) ([]*MediaStream, error) {
-	rows, err := d.Query(`
+func (d *DB) MediaStreamsBySource(ctx context.Context, sourceID string) ([]*MediaStream, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT source_id, stream_index, type, codec, width, height, bit_rate, bit_depth, channels,
        frame_rate, language, title, video_range, profile, level, aspect_ratio, is_interlaced,
        color_primaries, color_transfer, color_space, pixel_format, sample_rate, channel_layout,
@@ -456,7 +459,7 @@ FROM media_streams WHERE source_id = ? ORDER BY stream_index`, sourceID)
 
 // MediaStreamsBySources 批量取多个片源的轨道，按 source_id 分组。
 // 列表响应靠它一次查出全部轨道，避免逐条片源各发一条 SQL。
-func (d *DB) MediaStreamsBySources(sourceIDs []string) (map[string][]*MediaStream, error) {
+func (d *DB) MediaStreamsBySources(ctx context.Context, sourceIDs []string) (map[string][]*MediaStream, error) {
 	out := make(map[string][]*MediaStream, len(sourceIDs))
 	const chunk = 400 // 分块，避免一条 SQL 里绑上千个变量
 	for start := 0; start < len(sourceIDs); start += chunk {
@@ -471,7 +474,7 @@ func (d *DB) MediaStreamsBySources(sourceIDs []string) (map[string][]*MediaStrea
 			marks[i] = "?"
 			args[i] = id
 		}
-		rows, err := d.Query(`
+		rows, err := d.QueryContext(ctx, `
 SELECT source_id, stream_index, type, codec, width, height, bit_rate, bit_depth, channels,
        frame_rate, language, title, video_range, profile, level, aspect_ratio, is_interlaced,
        color_primaries, color_transfer, color_space, pixel_format, sample_rate, channel_layout,
@@ -533,8 +536,8 @@ type SourceStub struct {
 
 // SourceSnapshot 返回某库已有片源的 strm_path -> mtime/size。
 // 快速扫描用它跳过未变化的 .strm，避免重新解析和写库。
-func (d *DB) SourceSnapshot(libraryID string) (map[string]SourceStub, error) {
-	rows, err := d.Query(`
+func (d *DB) SourceSnapshot(ctx context.Context, libraryID string) (map[string]SourceStub, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.strm_ctime, 0), COALESCE(ms.meta_sig, '')
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
@@ -573,8 +576,8 @@ func PathHash(s string) uint64 {
 
 // SourceSnapshotHashed 和 SourceSnapshot 一样，但 key 是路径哈希。
 // 100 万条时字符串 map 约 100–200MB，哈希 map 约 40–50MB。
-func (d *DB) SourceSnapshotHashed(libraryID string) (map[uint64]SourceStub, error) {
-	rows, err := d.Query(`
+func (d *DB) SourceSnapshotHashed(ctx context.Context, libraryID string) (map[uint64]SourceStub, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.strm_path, ms.strm_mtime, ms.strm_size, COALESCE(ms.strm_ctime, 0), COALESCE(ms.meta_sig, '')
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
@@ -605,7 +608,7 @@ type SourceCTime struct {
 // BackfillSourceCTimes 把旧库里 strm_ctime = 0 的片源补上当前 ctime。
 // 只更新仍为 0 的行，正常扫描写过的片源不会被覆盖。
 // 分块提交，避免 29 万条旧片源一次性持有写锁。
-func (d *DB) BackfillSourceCTimes(pairs []SourceCTime) (int64, error) {
+func (d *DB) BackfillSourceCTimes(ctx context.Context, pairs []SourceCTime) (int64, error) {
 	const chunk = 2000
 	var total int64
 	for start := 0; start < len(pairs); start += chunk {
@@ -613,7 +616,7 @@ func (d *DB) BackfillSourceCTimes(pairs []SourceCTime) (int64, error) {
 		if end > len(pairs) {
 			end = len(pairs)
 		}
-		n, err := d.backfillSourceCTimeChunk(pairs[start:end])
+		n, err := d.backfillSourceCTimeChunk(ctx, pairs[start:end])
 		total += n
 		if err != nil {
 			return total, err
@@ -623,20 +626,20 @@ func (d *DB) BackfillSourceCTimes(pairs []SourceCTime) (int64, error) {
 }
 
 // backfillSourceCTimeChunk 更新单批片源的 ctime，事务与语句都在本函数内关闭。
-func (d *DB) backfillSourceCTimeChunk(pairs []SourceCTime) (int64, error) {
-	tx, err := d.Begin()
+func (d *DB) backfillSourceCTimeChunk(ctx context.Context, pairs []SourceCTime) (int64, error) {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`UPDATE media_sources SET strm_ctime = ? WHERE strm_path = ? AND strm_ctime = 0`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE media_sources SET strm_ctime = ? WHERE strm_path = ? AND strm_ctime = 0`)
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 	var n int64
 	for _, p := range pairs {
-		res, err := stmt.Exec(p.CTime, p.Path)
+		res, err := stmt.ExecContext(ctx, p.CTime, p.Path)
 		if err != nil {
 			return 0, err
 		}
@@ -651,8 +654,8 @@ func (d *DB) backfillSourceCTimeChunk(pairs []SourceCTime) (int64, error) {
 }
 
 // ForEachSourcePath 流式遍历某个库的片源路径，避免一次性加载全部路径。
-func (d *DB) ForEachSourcePath(libraryID string, fn func(string) error) error {
-	rows, err := d.Query(`
+func (d *DB) ForEachSourcePath(ctx context.Context, libraryID string, fn func(string) error) error {
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.strm_path
 FROM media_sources ms
 JOIN items i ON i.id = ms.item_id
@@ -683,7 +686,7 @@ WHERE i.library_id = ?`, libraryID)
 // mode: favorites（收藏）/ watching（收藏+在追）/ watching_recent（收藏+在追+最近入库，since 有效）/ recent（最近新增）/ all（全库）。
 // MediaStreamLanguages 聚合库内出现过的音轨/字幕语言，供 /Items/Filters2。
 // libraryIDs 为空表示全部库。
-func (d *DB) MediaStreamLanguages(libraryIDs []string) (audio, subtitle []string, err error) {
+func (d *DB) MediaStreamLanguages(ctx context.Context, libraryIDs []string) (audio, subtitle []string, err error) {
 	join := `FROM media_streams ms
 JOIN media_sources src ON src.id = ms.source_id
 JOIN items i ON i.id = src.item_id`
@@ -694,7 +697,7 @@ JOIN items i ON i.id = src.item_id`
 		args = toAnyArgs(libraryIDs)
 	}
 	for _, typ := range []string{"Audio", "Subtitle"} {
-		out, qerr := d.mediaStreamLanguagesForType(join, where, args, typ)
+		out, qerr := d.mediaStreamLanguagesForType(ctx, join, where, args, typ)
 		if qerr != nil {
 			return nil, nil, qerr
 		}
@@ -708,9 +711,9 @@ JOIN items i ON i.id = src.item_id`
 }
 
 // mediaStreamLanguagesForType 查询单种轨道类型出现过的语言。
-func (d *DB) mediaStreamLanguagesForType(join, where string, args []any, typ string) ([]string, error) {
+func (d *DB) mediaStreamLanguagesForType(ctx context.Context, join, where string, args []any, typ string) ([]string, error) {
 	queryArgs := append(append([]any{}, args...), typ)
-	rows, err := d.Query(`SELECT DISTINCT lower(ms.language) AS lang `+join+where+
+	rows, err := d.QueryContext(ctx, `SELECT DISTINCT lower(ms.language) AS lang `+join+where+
 		` AND ms.type = ? ORDER BY lang`, queryArgs...)
 	if err != nil {
 		return nil, err
@@ -733,7 +736,7 @@ func (d *DB) mediaStreamLanguagesForType(join, where string, args []any, typ str
 // SourcesMissingRuntime 取「条目没有时长、片源还没探测成功」的片源，
 // 供后台低速补齐用。冷门老剧从来没人点开，warmup 的 scope 覆盖不到，
 // 它们的时长会一直是 0，已看判定和进度条都受影响。
-func (d *DB) SourcesMissingRuntime(limit int) ([]*MediaSource, error) {
+func (d *DB) SourcesMissingRuntime(ctx context.Context, limit int) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 5
 	}
@@ -750,7 +753,7 @@ WHERE (i.run_time_ticks IS NULL OR i.run_time_ticks = 0)
        OR (ms.duration_ticks = 0 AND ms.updated_at < strftime('%s','now') - 7*86400))
 ORDER BY i.created_at DESC
 LIMIT ?`
-	rows, err := d.Query(q, limit)
+	rows, err := d.QueryContext(ctx, q, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -779,7 +782,7 @@ LIMIT ?`
 // 失败超过 24 小时可以再试一次的（失败时间记在 updated_at）。
 const probeRetryableSQL = `((ms.probe_status = 'none' OR (ms.probe_status = 'failed' AND ms.updated_at < strftime('%s','now') - 86400)) AND ms.url <> '')`
 
-func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*MediaSource, error) {
+func (d *DB) SourcesForProbeWarmup(ctx context.Context, since int64, limit int, mode string) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -797,7 +800,7 @@ func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*Medi
 			args = append(args, since)
 		}
 	default: // favorites / watching / watching_recent
-		union, unionArgs := d.probeScopeUnion(mode, since)
+		union, unionArgs := d.probeScopeUnion(ctx, mode, since)
 		if union == "" {
 			return []*MediaSource{}, nil
 		}
@@ -816,7 +819,7 @@ ORDER BY i.created_at DESC
 LIMIT ?`
 	args = append(args, limit)
 
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -844,11 +847,11 @@ LIMIT ?`
 // SourcesDoViReprobe 取「已经探测过、但杜比视界元数据还是旧格式」的片源
 // （dv_profile = 0），供后台低速重探一次，拿到 DOVI 配置记录里的 profile/flag，
 // 这样 VideoRangeType / VideoDoViTitle 才能按 Jellyfin 的细分类型返回。
-func (d *DB) SourcesDoViReprobe(limit int) ([]*MediaSource, error) {
+func (d *DB) SourcesDoViReprobe(ctx context.Context, limit int) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 25
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
        ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at
@@ -887,9 +890,9 @@ LIMIT ?`, limit)
 
 // ProbePendingTotal 只统计待探测片源总数。
 // 全量探测进度轮询/完成判断只需要总数，不再顺带跑收藏/在追的聚合查询。
-func (d *DB) ProbePendingTotal() int {
+func (d *DB) ProbePendingTotal(ctx context.Context) int {
 	var total int
-	_ = d.QueryRow(
+	_ = d.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM media_sources WHERE probe_status = 'none' AND url <> ''`,
 	).Scan(&total)
 	return total
@@ -897,26 +900,26 @@ func (d *DB) ProbePendingTotal() int {
 
 // ProbePendingCounts 返回待探测片源总数，以及收藏、收藏+在追、收藏+在追+最近入库范围的数量。
 // since 是「最近入库」的起始时间；<=0 时该范围退化为收藏+在追。
-func (d *DB) ProbePendingCounts(since int64) (total, favorites, watching, watchingRecent int) {
-	_ = d.QueryRow(
+func (d *DB) ProbePendingCounts(ctx context.Context, since int64) (total, favorites, watching, watchingRecent int) {
+	_ = d.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM media_sources WHERE probe_status = 'none' AND url <> ''`,
 	).Scan(&total)
 
-	if u, args := d.probeScopeUnion("favorites", 0); u != "" {
-		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&favorites)
+	if u, args := d.probeScopeUnion(ctx, "favorites", 0); u != "" {
+		_ = d.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&favorites)
 	}
-	if u, args := d.probeScopeUnion("watching", 0); u != "" {
-		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watching)
+	if u, args := d.probeScopeUnion(ctx, "watching", 0); u != "" {
+		_ = d.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watching)
 	}
-	if u, args := d.probeScopeUnion("watching_recent", since); u != "" {
-		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watchingRecent)
+	if u, args := d.probeScopeUnion(ctx, "watching_recent", since); u != "" {
+		_ = d.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watchingRecent)
 	}
 	return total, favorites, watching, watchingRecent
 }
 
 // favoriteIDs 返回收藏的条目 ID 和收藏的剧集 ID（收藏数据量很小）。
-func (d *DB) favoriteIDs() (items, series []string, err error) {
-	rows, err := d.Query(`
+func (d *DB) favoriteIDs(ctx context.Context) (items, series []string, err error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT p.item_id, i.type FROM playstates p
 JOIN items i ON i.id = p.item_id
 WHERE p.is_favorite = 1`)
@@ -940,14 +943,14 @@ WHERE p.is_favorite = 1`)
 
 // activeSeriesIDs 返回最近在看的剧集：任一单集有未看完进度且最近更新过。
 // 「一直在看一个剧」就把整部剧的剩余单集都加入预热。
-func (d *DB) activeSeriesIDs(since int64) ([]string, error) {
-	return d.activeSeriesIDsSince(since, 0)
+func (d *DB) activeSeriesIDs(ctx context.Context, since int64) ([]string, error) {
+	return d.activeSeriesIDsSince(ctx, since, 0)
 }
 
 // activeSeriesIDsSince 只返回最近看到指定进度的剧。
 // 片头片尾回填用它实现「老剧先看 10 分钟才提取」。
-func (d *DB) activeSeriesIDsSince(since, minPositionTicks int64) ([]string, error) {
-	rows, err := d.Query(`
+func (d *DB) activeSeriesIDsSince(ctx context.Context, since, minPositionTicks int64) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT e.series_id FROM playstates p
 JOIN items e ON e.id = p.item_id
 WHERE e.type = 'Episode' AND e.series_id <> ''
@@ -971,8 +974,8 @@ WHERE e.type = 'Episode' AND e.series_id <> ''
 // 所有分支都从很小的收藏/在追/最近入库集合出发走索引，避免扫描 29 万片源。
 // mode: favorites / watching / watching_recent；since 用于 watching_recent 的
 // 最近入库时间下限。
-func (d *DB) probeScopeUnion(mode string, since int64) (string, []any) {
-	items, series, err := d.favoriteIDs()
+func (d *DB) probeScopeUnion(ctx context.Context, mode string, since int64) (string, []any) {
+	items, series, err := d.favoriteIDs(ctx)
 	var parts []string
 	var args []any
 	if err == nil {
@@ -996,7 +999,7 @@ WHERE `+probeRetryableSQL+`
 	}
 
 	if strings.EqualFold(mode, "watching") || strings.EqualFold(mode, "watching_recent") {
-		active, aerr := d.activeSeriesIDs(time.Now().Add(-14 * 24 * time.Hour).Unix())
+		active, aerr := d.activeSeriesIDs(ctx, time.Now().Add(-14*24*time.Hour).Unix())
 		if aerr == nil && len(active) > 0 {
 			parts = append(parts, `SELECT ms.id FROM media_sources ms
 JOIN items e ON e.id = ms.item_id
@@ -1021,11 +1024,11 @@ WHERE ms.probe_status = 'none' AND ms.ingested_at > 0 AND ms.ingested_at >= ? AN
 
 // SourcesRecentIngest 取最近入库且还没探测过的片源，供入库探测兜底扫描。
 // 只取 probe_status='none'，走部分索引 idx_media_sources_ingested_pending。
-func (d *DB) SourcesRecentIngest(since int64, limit int) ([]*MediaSource, error) {
+func (d *DB) SourcesRecentIngest(ctx context.Context, since int64, limit int) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.id, ms.item_id, ms.url, ms.duration_ticks, ms.probe_status, ms.updated_at
 FROM media_sources ms INDEXED BY idx_media_sources_ingested_pending
 WHERE ms.probe_status = 'none' AND ms.ingested_at > 0 AND ms.ingested_at >= ? AND ms.url <> ''
@@ -1053,8 +1056,8 @@ LIMIT ?`, since, limit)
 
 // MediaSourcesForItemTree 返回条目本身及其子树（季/单集）的片源。
 // 刷新剧集或季时，片源实际挂在单集上，需要一次性取回来。
-func (d *DB) MediaSourcesForItemTree(itemID string) ([]*MediaSource, error) {
-	rows, err := d.Query(`
+func (d *DB) MediaSourcesForItemTree(ctx context.Context, itemID string) ([]*MediaSource, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
        ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at

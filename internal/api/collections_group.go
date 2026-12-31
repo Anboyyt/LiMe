@@ -90,7 +90,7 @@ func (h *Handler) groupLibraryCollections(r *http.Request, q store.ItemQuery) bo
 	} else if !h.collectionsGroupInLibrary() {
 		return false
 	}
-	lib, err := h.db.GetLibrary(q.ParentID)
+	lib, err := h.db.GetLibrary(r.Context(), q.ParentID)
 	return err == nil && lib != nil && lib.Kind == "movies"
 }
 
@@ -98,7 +98,7 @@ func (h *Handler) groupLibraryCollections(r *http.Request, q store.ItemQuery) bo
 // 没有可折叠的合集或查询异常，调用方继续按原逻辑普通查询。
 func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.Request, user *store.User, q store.ItemQuery, allowed []string, all bool) bool {
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
-	cols, _, err := h.db.ListCollections(store.CollectionFilter{
+	cols, _, err := h.db.ListCollections(r.Context(), store.CollectionFilter{
 		LibraryIDs:    libIDs,
 		MaxRating:     maxRating,
 		UserID:        user.ID,
@@ -123,7 +123,7 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 		colOrder[c.ID] = i
 		colIDs = append(colIDs, c.ID)
 	}
-	links, err := h.db.CollectionItemLinks(colIDs)
+	links, err := h.db.CollectionItemLinks(r.Context(), colIDs)
 	if err != nil {
 		h.log.Warn("load collection links for grouping", "err", err)
 		return false
@@ -131,8 +131,11 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 	if len(links) == 0 {
 		return false
 	}
-	ids, err := h.db.QueryItemIDs(q)
+	ids, err := h.db.QueryItemIDs(r.Context(), q)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return true
+		}
 		h.log.Error("query item ids for grouping", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return true
@@ -208,7 +211,7 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 			movieIDs = append(movieIDs, ref.id)
 		}
 	}
-	movies, err := h.db.ItemsByIDs(movieIDs)
+	movies, err := h.db.ItemsByIDs(r.Context(), movieIDs)
 	if err != nil {
 		h.log.Error("load grouped items", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -225,7 +228,7 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 		movieDtos[d.Id] = d
 	}
 	colDtos := make(map[string]*dto.BaseItemDto, len(pageCols))
-	for _, d := range h.collectionsToDto(pageCols, libIDs, maxRating, fields) {
+	for _, d := range h.collectionsToDto(r.Context(), pageCols, libIDs, maxRating, fields) {
 		colDtos[d.Id] = d
 	}
 	items := make([]*dto.BaseItemDto, 0, len(page))

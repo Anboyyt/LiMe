@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -8,28 +9,28 @@ import (
 func TestItemGenresIndexAndFilter(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	if err := db.EnsureItemGenresIndex(); err != nil {
+	if err := db.EnsureItemGenresIndex(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m1", SortName: "m1", Genres: `["动作","动画"]`, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, total, err := db.QueryItems(ItemQuery{Genres: []string{"动作"}}); err != nil || total != 1 {
+	if _, total, err := db.QueryItems(context.Background(), ItemQuery{Genres: []string{"动作"}}); err != nil || total != 1 {
 		t.Fatalf("genre filter total=%d err=%v", total, err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m1", SortName: "m1", Genres: `["喜剧"]`, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, total, _ := db.QueryItems(ItemQuery{Genres: []string{"动作"}}); total != 0 {
+	if _, total, _ := db.QueryItems(context.Background(), ItemQuery{Genres: []string{"动作"}}); total != 0 {
 		t.Fatalf("old genre still matches: %d", total)
 	}
-	if _, total, _ := db.QueryItems(ItemQuery{Genres: []string{"喜剧"}}); total != 1 {
+	if _, total, _ := db.QueryItems(context.Background(), ItemQuery{Genres: []string{"喜剧"}}); total != 1 {
 		t.Fatalf("new genre not indexed: %d", total)
 	}
 }
@@ -37,7 +38,7 @@ func TestItemGenresIndexAndFilter(t *testing.T) {
 func TestItemGenresIndexDedupes(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	if err := db.EnsureItemGenresIndex(); err != nil {
+	if err := db.EnsureItemGenresIndex(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for i, genres := range []string{
@@ -45,7 +46,7 @@ func TestItemGenresIndexDedupes(t *testing.T) {
 		`["动作","动画"]`,
 		`["动作","动作"]`,
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: "m1", SortName: "m1", Genres: genres, CreatedAt: time.Now(),
 		}); err != nil {
@@ -64,7 +65,7 @@ func TestItemGenresIndexDedupes(t *testing.T) {
 func TestBackfillItemGenres(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m1", SortName: "m1", Genres: `["动作"]`, CreatedAt: time.Now(),
 	}); err != nil {
@@ -73,7 +74,7 @@ func TestBackfillItemGenres(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM item_genres`); err != nil {
 		t.Fatal(err)
 	}
-	n, err := db.BackfillItemGenres()
+	n, err := db.BackfillItemGenres(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

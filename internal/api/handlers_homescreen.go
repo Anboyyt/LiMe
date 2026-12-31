@@ -69,7 +69,7 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed, all, err := h.allowedLibraries(user)
+	allowed, all, err := h.allowedLibraries(r.Context(), user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -91,7 +91,7 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 			Limit:      20,
 		}
 		applyRatingLimit(user, &q)
-		rows, _, err := h.db.QueryItems(q)
+		rows, _, err := h.db.QueryItems(r.Context(), q)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -99,12 +99,12 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 		items = h.itemsToDto(r, user, filterByRating(user, rows))
 
 	case "ContinueWatching":
-		ids, _, err := h.db.ResumeItemIDs(user.ID, nil, libIDs, maxRatingOf(user), 12, 0, "")
+		ids, _, err := h.db.ResumeItemIDs(r.Context(), user.ID, nil, libIDs, maxRatingOf(user), 12, 0, "")
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		byID, err := h.db.ItemsByIDs(ids)
+		byID, err := h.db.ItemsByIDs(r.Context(), ids)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -130,7 +130,7 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 				cutoff = time.Now().AddDate(0, 0, -days).Unix()
 			}
 		}
-		rows, _, err := h.db.NextUpQuery(store.NextUpOptions{
+		rows, _, err := h.db.NextUpQuery(r.Context(), store.NextUpOptions{
 			UserID:            user.ID,
 			Limit:             12,
 			LibraryIDs:        libIDs,

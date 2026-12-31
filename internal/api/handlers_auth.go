@@ -80,7 +80,7 @@ func (h *Handler) authenticateByName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.db.GetUserByName(username)
+	user, err := h.db.GetUserByName(r.Context(), username)
 	if err != nil {
 		// 用户不存在：没有 userID 可记，只留用户名。
 		h.loginLimiter.fail(limitKeys)
@@ -133,18 +133,18 @@ func (h *Handler) authenticateByName(w http.ResponseWriter, r *http.Request) {
 		deviceName = a.Client
 	}
 
-	if err := h.db.UpsertDevice(user.ID, deviceID, a.Client, deviceName, h.clientIPString(r), a.Version); err != nil {
+	if err := h.db.UpsertDevice(r.Context(), user.ID, deviceID, a.Client, deviceName, h.clientIPString(r), a.Version); err != nil {
 		h.log.Warn("upsert device", "err", err)
 	}
 
-	token, err := h.db.CreateToken(user.ID, deviceID)
+	token, err := h.db.CreateToken(r.Context(), user.ID, deviceID)
 	if err != nil {
 		h.log.Error("create token", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	h.db.TouchLogin(user.ID)
+	h.db.TouchLogin(r.Context(), user.ID)
 	h.recordLogin(r, user.Name, user.ID, true, "")
 
 	sessionID := store.MustRandomHex(16)

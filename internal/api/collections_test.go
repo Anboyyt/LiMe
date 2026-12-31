@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -87,20 +88,20 @@ func colItems(t *testing.T, m map[string]any) []map[string]any {
 func TestCollectionFeatureEndToEnd(t *testing.T) {
 	env, viewer, vtok := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	atok, err := env.db.CreateToken(admin.ID, "dev")
+	atok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	libA, err := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	libB, err := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 		{ID: "m4", LibraryID: libA.ID, ParentID: libA.ID, Type: store.TypeMovie, Name: "第四部", SortName: "第四部", PremiereDate: "2004-01-01"},
 	}
 	for _, m := range movies {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -214,7 +215,7 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 	if img.Code != http.StatusOK || img.Body.String() != "POSTER" {
 		t.Fatalf("fallback poster status = %d body = %q", img.Code, img.Body.String())
 	}
-	if err := env.db.UpdateCollectionDetails(cid, "我的合集", "手动简介", "images/m1.jpg", ""); err != nil {
+	if err := env.db.UpdateCollectionDetails(context.Background(), cid, "我的合集", "手动简介", "images/m1.jpg", ""); err != nil {
 		t.Fatal(err)
 	}
 	img = colDo(t, env, http.MethodGet, "/Items/"+cid+"/Images/Primary", vtok, "")
@@ -226,7 +227,7 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 	}
 
 	// 10. 库权限：受限账号只看到 1 部成员 → 合集隐藏。
-	if err := env.db.SetLibraryAccess(viewer.ID, []string{libB.ID}); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, []string{libB.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got := colDecode(t, colDo(t, env, http.MethodGet, "/Items?IncludeItemTypes=BoxSet", vtok, "")); len(colItems(t, got)) != 0 {
@@ -244,7 +245,7 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 	if got := colDecode(t, colDo(t, env, http.MethodGet, "/Items?IncludeItemTypes=BoxSet", atok, "")); len(colItems(t, got)) != 1 {
 		t.Fatalf("admin should still see collection: %v", got)
 	}
-	if err := env.db.SetLibraryAccess(viewer.ID, nil); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -330,12 +331,12 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 	}
 
 	// 15. 自动合集：自动开关关闭后不出现；自动合集不能删除（只能隐藏）。
-	tc, err := env.db.UpsertTMDBCollection("500", "自动系列", "", "")
+	tc, err := env.db.UpsertTMDBCollection(context.Background(), "500", "自动系列", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m3"} {
-		if err := env.db.LinkItemCollection(id, tc.ID, store.CollectionSourceTMDB); err != nil {
+		if err := env.db.LinkItemCollection(context.Background(), id, tc.ID, store.CollectionSourceTMDB); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -364,20 +365,20 @@ func TestCollectionFeatureEndToEnd(t *testing.T) {
 func TestCollectionScopeFixes(t *testing.T) {
 	env, viewer, vtok := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("coladmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "coladmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	atok, err := env.db.CreateToken(admin.ID, "dev")
+	atok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	libA, err := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	libB, err := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +389,7 @@ func TestCollectionScopeFixes(t *testing.T) {
 		{ID: "b2", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "B2", PremiereDate: "2004-01-01"},
 	}
 	for _, m := range movies {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -448,7 +449,7 @@ func TestCollectionScopeFixes(t *testing.T) {
 	if rr := colDo(t, env, http.MethodGet, "/Items/"+crossID+"/Images/Primary", "", ""); rr.Code != http.StatusOK || rr.Body.String() != "APOSTER" {
 		t.Fatalf("anonymous fallback = %d %q", rr.Code, rr.Body.String())
 	}
-	if err := env.db.SetLibraryAccess(viewer.ID, []string{libB.ID}); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, []string{libB.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if rr := colDo(t, env, http.MethodGet, "/Items/"+crossID+"/Images/Primary", vtok, ""); rr.Code != http.StatusNotFound {
@@ -514,18 +515,18 @@ func TestCollectionScopeFixes(t *testing.T) {
 func TestWebCollectionsPagingAndSearch(t *testing.T) {
 	env, _, _ := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	atok, err := env.db.CreateToken(admin.ID, "dev")
+	atok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"Pager A", "Pager B", "Pager C", "Pager D", "Pager E"} {
 		colDecode(t, colDo(t, env, http.MethodPost, "/web/api/collections", atok, `{"Name":"`+name+`"}`))
 	}
-	if _, err := env.db.UpsertTMDBCollection("999001", "TMDB Special", "", ""); err != nil {
+	if _, err := env.db.UpsertTMDBCollection(context.Background(), "999001", "TMDB Special", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -565,23 +566,23 @@ func TestWebCollectionsPagingAndSearch(t *testing.T) {
 func TestCollectionLibraryScopedQuery(t *testing.T) {
 	env, viewer, vtok := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("libcoladmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "libcoladmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	atok, err := env.db.CreateToken(admin.ID, "dev")
+	atok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	libA, err := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	libB, err := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libTV, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	libTV, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +593,7 @@ func TestCollectionLibraryScopedQuery(t *testing.T) {
 		{ID: "b2", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "B2", PremiereDate: "2004-01-01"},
 		{ID: "t1", LibraryID: libTV.ID, ParentID: libTV.ID, Type: store.TypeSeries, Name: "T1"},
 	} {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -612,12 +613,12 @@ func TestCollectionLibraryScopedQuery(t *testing.T) {
 	colCross := create("跨库合集", `"a1","b1"`)
 	colSingle := create("A单成员", `"a1"`)
 	// 自动合集也遵守同样的库范围过滤。
-	autoCol, err := env.db.UpsertTMDBCollection("700", "A自动系列", "", "")
+	autoCol, err := env.db.UpsertTMDBCollection(context.Background(), "700", "A自动系列", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a1", "a2"} {
-		if err := env.db.LinkItemCollection(id, autoCol.ID, store.CollectionSourceTMDB); err != nil {
+		if err := env.db.LinkItemCollection(context.Background(), id, autoCol.ID, store.CollectionSourceTMDB); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -661,7 +662,7 @@ func TestCollectionLibraryScopedQuery(t *testing.T) {
 	}
 
 	// 受限账号：只能按有权库查合集；查无权库返回空。
-	if err := env.db.SetLibraryAccess(viewer.ID, []string{libB.ID}); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, []string{libB.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got := idsOf("/Items?ParentId="+libA.ID+"&IncludeItemTypes=BoxSet", vtok); len(got) != 0 {

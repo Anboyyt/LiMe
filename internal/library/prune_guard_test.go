@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -18,7 +19,7 @@ func newGuardScanner(t *testing.T) (*Scanner, *store.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -27,7 +28,7 @@ func newGuardScanner(t *testing.T) (*Scanner, *store.DB) {
 
 func guardItemCount(t *testing.T, db *store.DB, libID string) int {
 	t.Helper()
-	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libID, Recursive: true})
+	_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +39,11 @@ func guardItemCount(t *testing.T, db *store.DB, libID string) int {
 func TestPruneSafeRejectsWalkErrors(t *testing.T) {
 	sc, db := newGuardScanner(t)
 	root := t.TempDir()
-	lib, err := db.CreateLibrary("测试库", []string{root}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "测试库", []string{root}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sc.pruneSafe(lib, 10, 1, map[string]int{root: 1}) {
+	if sc.pruneSafe(context.Background(), lib, 10, 1, map[string]int{root: 1}) {
 		t.Fatal("walk errors must disable prune")
 	}
 }
@@ -67,7 +68,7 @@ func TestUnreadableSubdirKeepsItems(t *testing.T) {
 	writeStrm(t, filepath.Join(movieDir, "a.strm"),
 		"http://host/strm/123/drive?drive_id=6&file_id=9&size=1000&file_name=a.mp4")
 
-	lib, err := db.CreateLibrary("测试库", []string{root}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "测试库", []string{root}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestUnreadableSubdirKeepsItems(t *testing.T) {
 	if got := guardItemCount(t, db, lib.ID); got != 1 {
 		t.Fatalf("items after recovery scan = %d, want 1", got)
 	}
-	if n, err := db.CountSources(lib.ID); err != nil || n != 1 {
+	if n, err := db.CountSources(context.Background(), lib.ID); err != nil || n != 1 {
 		t.Fatalf("sources after recovery = %d, %v, want 1", n, err)
 	}
 }
@@ -116,7 +117,7 @@ func TestStatusRecordsLastSkippedAndDuration(t *testing.T) {
 	}
 	writeStrm(t, filepath.Join(dir, "a.strm"),
 		"http://host/strm/123/drive?drive_id=6&file_id=9&size=1000&file_name=a.mp4")
-	if _, err := db.CreateLibrary("测试库", []string{root}, "movies"); err != nil {
+	if _, err := db.CreateLibrary(context.Background(), "测试库", []string{root}, "movies"); err != nil {
 		t.Fatal(err)
 	}
 

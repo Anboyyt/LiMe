@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 )
 
@@ -8,11 +9,11 @@ import (
 // 否则每次容器重启 reconcile 重入库都会再次触发入库通知。
 func TestUpsertMediaSourcePreservesNotifyStateByPath(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.UpsertLibrary("库", "/strm/lib", "mixed")
+	lib, err := db.UpsertLibrary(context.Background(), "库", "/strm/lib", "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "item1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: TypeMovie, Name: "片", SortName: "片",
 	}); err != nil {
@@ -23,7 +24,7 @@ func TestUpsertMediaSourcePreservesNotifyStateByPath(t *testing.T) {
 		ID: "srcA", ItemID: "item1", StrmPath: "/strm/lib/a.strm",
 		URL: "http://host/a", Size: 1,
 	}
-	if err := db.UpsertMediaSource(first); err != nil {
+	if err := db.UpsertMediaSource(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE media_sources SET ingested_at=111, notified_at=222 WHERE id='srcA'`); err != nil {
@@ -35,7 +36,7 @@ func TestUpsertMediaSourcePreservesNotifyStateByPath(t *testing.T) {
 		ID: "srcB", ItemID: "item1", StrmPath: "/strm/lib/a.strm",
 		URL: "http://host/a2", Size: 2,
 	}
-	if err := db.UpsertMediaSource(second); err != nil {
+	if err := db.UpsertMediaSource(context.Background(), second); err != nil {
 		t.Fatal(err)
 	}
 

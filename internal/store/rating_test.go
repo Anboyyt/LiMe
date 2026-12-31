@@ -1,11 +1,14 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // 剧集分级要能继承给季和单集，已有分级不被覆盖。
 func TestPropagateSeriesRatings(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("剧集", []string{"/strm/tv"}, "tvshows")
+	lib, err := db.CreateLibrary(context.Background(), "剧集", []string{"/strm/tv"}, "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,12 +20,12 @@ func TestPropagateSeriesRatings(t *testing.T) {
 		{ID: "e2", LibraryID: lib.ID, Type: TypeEpisode, Name: "E2", SeriesID: "s1", SeasonID: "se1", OfficialRating: "TV-MA"},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
 
-	n, err := db.PropagateSeriesRatings()
+	n, err := db.PropagateSeriesRatings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +34,7 @@ func TestPropagateSeriesRatings(t *testing.T) {
 	}
 
 	for id, want := range map[string]string{"se1": "TV-14", "e1": "TV-14", "e2": "TV-MA"} {
-		got, err := db.GetItem(id)
+		got, err := db.GetItem(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}

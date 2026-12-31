@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,14 +13,14 @@ import (
 func TestAuthedRequestTouchesActivity(t *testing.T) {
 	env := newTestEnv(t)
 
-	u, err := env.db.CreateUser("alice", "x", false)
+	u, err := env.db.CreateUser(context.Background(), "alice", "x", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertDevice(u.ID, "dev1", "SenPlayer", "客厅", "192.168.5.9", "1.0"); err != nil {
+	if err := env.db.UpsertDevice(context.Background(), u.ID, "dev1", "SenPlayer", "客厅", "192.168.5.9", "1.0"); err != nil {
 		t.Fatal(err)
 	}
-	token, err := env.db.CreateToken(u.ID, "dev1")
+	token, err := env.db.CreateToken(context.Background(), u.ID, "dev1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func TestAuthedRequestTouchesActivity(t *testing.T) {
 		t.Fatalf("/Sessions status = %d, want 200 (%s)", rr.Code, rr.Body.String())
 	}
 
-	users, err := env.db.UserSummaries()
+	users, err := env.db.UserSummaries(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestAuthedRequestTouchesActivity(t *testing.T) {
 		t.Fatalf("LastLoginAt = %v, want %d", users[0].LastLoginAt, old)
 	}
 
-	devices, err := env.db.ListDevices(u.ID)
+	devices, err := env.db.ListDevices(context.Background(), u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +74,11 @@ func TestAuthedRequestTouchesActivity(t *testing.T) {
 func TestWebAPIRequestDoesNotTouchActivity(t *testing.T) {
 	env := newTestEnv(t)
 
-	u, err := env.db.CreateUser("admin2", "x", true)
+	u, err := env.db.CreateUser(context.Background(), "admin2", "x", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := env.db.CreateToken(u.ID, "panel")
+	token, err := env.db.CreateToken(context.Background(), u.ID, "panel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestWebAPIRequestDoesNotTouchActivity(t *testing.T) {
 		}
 	}
 
-	users, err := env.db.UserSummaries()
+	users, err := env.db.UserSummaries(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +15,11 @@ func newAuthedEnv(t *testing.T) (*testEnv, *store.User, string) {
 	t.Helper()
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	user, err := env.db.CreateUser("viewer", hash, false)
+	user, err := env.db.CreateUser(context.Background(), "viewer", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(user.ID, "dev")
+	tok, err := env.db.CreateToken(context.Background(), user.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +48,11 @@ func getLatest(t *testing.T, env *testEnv, userID, tok, query string) []map[stri
 func TestLatestItemsScopedToParentAndReturnsArray(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
 
-	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	libA, err := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	libB, err := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestLatestItemsScopedToParentAndReturnsArray(t *testing.T) {
 		{"b1", libB.ID, "B One"},
 	}
 	for _, it := range items {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID:        it.id,
 			LibraryID: it.lib,
 			ParentID:  it.lib,
@@ -90,24 +91,24 @@ func TestLatestItemsScopedToParentAndReturnsArray(t *testing.T) {
 func TestLatestItemsEpisodeIncludesSeriesName(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
 
-	lib, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeSeries, Name: "My Show", SortName: "my show",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "se1", LibraryID: lib.ID, ParentID: "s1",
 		Type: store.TypeSeason, Name: "Season 1", SortName: "season 1",
 		SeriesID: "s1", ParentIndexNumber: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: "se1",
 		Type: store.TypeEpisode, Name: "第 1 集", SortName: "0001",
 		SeriesID: "s1", SeasonID: "se1", ParentIndexNumber: 1, IndexNumber: 1,
@@ -133,14 +134,14 @@ func TestLatestItemsEpisodeIncludesSeriesName(t *testing.T) {
 func TestLatestItemsTVReturnsSeries(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
 
-	lib, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	base := time.Now().Add(-time.Hour)
 	addSeries := func(id, name string) {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID: id, LibraryID: lib.ID, ParentID: lib.ID,
 			Type: store.TypeSeries, Name: name, SortName: name,
 			CreatedAt: base,
@@ -149,7 +150,7 @@ func TestLatestItemsTVReturnsSeries(t *testing.T) {
 		}
 	}
 	addEpisode := func(id, series string, created time.Time) {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID: id, LibraryID: lib.ID, ParentID: series,
 			Type: store.TypeEpisode, Name: id, SortName: id,
 			SeriesID: series, CreatedAt: created,

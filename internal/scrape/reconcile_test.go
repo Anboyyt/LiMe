@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -28,7 +29,7 @@ func TestReconcileImageRefsClearsMissingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
@@ -46,7 +47,7 @@ func TestReconcileImageRefsClearsMissingFiles(t *testing.T) {
 			ImagePath: "local:/strm/x/poster.jpg", BackdropPath: "images/keep-b.jpg"},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,7 +66,7 @@ func TestReconcileImageRefsClearsMissingFiles(t *testing.T) {
 	}
 	check := func(id, image, backdrop, logo string) {
 		t.Helper()
-		it, err := db.GetItem(id)
+		it, err := db.GetItem(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +96,7 @@ func TestReconcileImageRefsClearsMissingFiles(t *testing.T) {
 	}
 
 	// 清理后缺图回填 / logo 补全立即能看到这些条目。
-	cands, err := db.MissingArtworkCandidates(0, 0)
+	cands, err := db.MissingArtworkCandidates(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestReconcileImageRefsClearsMissingFiles(t *testing.T) {
 	if !seen["m1"] || !seen["m2"] || len(cands) != 2 {
 		t.Fatalf("artwork candidates = %v, want m1+m2", seen)
 	}
-	logos, err := db.ItemsMissingLogo(store.TypeMovie)
+	logos, err := db.ItemsMissingLogo(context.Background(), store.TypeMovie)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestTMDBImagePath(t *testing.T) {
 	cases := map[string]bool{
@@ -32,7 +35,7 @@ func TestPosterBackfillItemsIncludesMissing(t *testing.T) {
 		{ID: "m4", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "无 TMDB", SortName: "无 TMDB"},
 	}
 	for _, it := range extra {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
@@ -53,7 +56,7 @@ func TestPosterBackfillItemsIncludesMissing(t *testing.T) {
 		}
 	}
 
-	items, err := db.PosterBackfillItems()
+	items, err := db.PosterBackfillItems(context.Background())
 	if err != nil {
 		t.Fatalf("PosterBackfillItems: %v", err)
 	}
@@ -78,7 +81,7 @@ func TestSetPosterOnlyUpdatesTarget(t *testing.T) {
 	}
 
 	rel := "images/0123456789abcdef01234567.jpg"
-	if err := db.SetPoster("m1", rel); err != nil {
+	if err := db.SetPoster(context.Background(), "m1", rel); err != nil {
 		t.Fatalf("SetPoster: %v", err)
 	}
 

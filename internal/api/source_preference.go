@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -40,17 +41,17 @@ func (h *Handler) webSourcePreference(w http.ResponseWriter, r *http.Request) {
 	var resp sourcePreferenceResponse
 	resp.Scope = store.SourcePreferenceGlobal
 	resp.Default = store.DefaultSourcePreference()
-	if p, ok, err := h.db.GetSourcePreference(store.SourcePreferenceGlobal, ""); err == nil && ok {
+	if p, ok, err := h.db.GetSourcePreference(r.Context(), store.SourcePreferenceGlobal, ""); err == nil && ok {
 		cp := p
 		resp.Global = &cp
 	}
 	if userID != "" {
 		resp.Scope = store.SourcePreferenceUser
-		if u, err := h.db.GetUserByID(userID); err != nil || u == nil {
+		if u, err := h.db.GetUserByID(r.Context(), userID); err != nil || u == nil {
 			writeError(w, http.StatusNotFound, "user not found")
 			return
 		}
-		if p, ok, err := h.db.GetSourcePreference(store.SourcePreferenceUser, userID); err == nil && ok {
+		if p, ok, err := h.db.GetSourcePreference(r.Context(), store.SourcePreferenceUser, userID); err == nil && ok {
 			cp := p
 			resp.User = &cp
 		}
@@ -85,7 +86,7 @@ func (h *Handler) saveSourcePreference(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "UserId is required")
 			return
 		}
-		if u, err := h.db.GetUserByID(req.UserID); err != nil || u == nil {
+		if u, err := h.db.GetUserByID(r.Context(), req.UserID); err != nil || u == nil {
 			writeError(w, http.StatusNotFound, "user not found")
 			return
 		}
@@ -95,13 +96,13 @@ func (h *Handler) saveSourcePreference(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Preference == nil {
-		if err := h.db.DeleteSourcePreference(scope, req.UserID); err != nil {
+		if err := h.db.DeleteSourcePreference(r.Context(), scope, req.UserID); err != nil {
 			h.log.Error("delete source preference", "scope", scope, "user", req.UserID, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	} else {
-		if err := h.db.SetSourcePreference(scope, req.UserID, *req.Preference); err != nil {
+		if err := h.db.SetSourcePreference(r.Context(), scope, req.UserID, *req.Preference); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -122,7 +123,7 @@ func (h *Handler) saveSourcePreference(w http.ResponseWriter, r *http.Request) {
 
 // sourcePreferenceFor 取用户生效规则；读库失败也不影响播放。
 func (h *Handler) sourcePreferenceFor(userID string) store.SourcePreference {
-	return h.db.EffectiveSourcePreference(userID)
+	return h.db.EffectiveSourcePreference(context.Background(), userID)
 }
 
 // orderSources 按用户/全局规则重排片源，优先用 ffprobe 探测出的真实
@@ -144,7 +145,7 @@ func (h *Handler) orderSourcesWith(pref store.SourcePreference, sources []*store
 		for _, s := range sources {
 			ids = append(ids, s.ID)
 		}
-		if got, err := h.db.MediaStreamsBySources(ids); err == nil {
+		if got, err := h.db.MediaStreamsBySources(context.Background(), ids); err == nil {
 			streamsBy = got
 		}
 	}

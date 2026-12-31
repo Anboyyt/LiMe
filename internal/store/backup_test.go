@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ func TestBackupAndPrune(t *testing.T) {
 	dir := t.TempDir()
 	for i := 0; i < 4; i++ {
 		name := "lime.db.bak-" + time.Now().Add(time.Duration(i)*time.Second).Format("20060102-150405")
-		if err := db.BackupTo(filepath.Join(dir, name)); err != nil {
+		if err := db.BackupTo(context.Background(), filepath.Join(dir, name)); err != nil {
 			t.Fatalf("backup %d: %v", i, err)
 		}
 		// 确保文件名时间戳递增（同一秒内 Format 会相同）
@@ -30,7 +31,7 @@ func TestBackupAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open backup: %v", err)
 	}
-	it, err := backup.GetItem("s1")
+	it, err := backup.GetItem(context.Background(), "s1")
 	backup.Close()
 	if err != nil || it.Name != "剧" {
 		t.Fatalf("backup data = %v, %v", it, err)

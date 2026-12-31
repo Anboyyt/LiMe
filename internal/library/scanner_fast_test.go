@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -22,10 +23,10 @@ func TestFastScanSkipsUnchangedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -59,10 +60,10 @@ func TestFastScanPicksUpLatePoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -102,10 +103,10 @@ func TestFastScanPicksUpLateNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -137,10 +138,10 @@ func TestFastScanPicksUpSeriesPoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "tvshows"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))

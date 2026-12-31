@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -16,14 +17,14 @@ func TestWebUsersRequiresAdmin(t *testing.T) {
 func TestWebUsersReportsDeviceCount(t *testing.T) {
 	f := newUserFixture(t)
 
-	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5", "1.0"); err != nil {
+	if err := f.env.db.UpsertDevice(context.Background(), f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5", "1.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-tv", "AndroidTV", "客厅电视", "", "1.0"); err != nil {
+	if err := f.env.db.UpsertDevice(context.Background(), f.bob.ID, "bob-tv", "AndroidTV", "客厅电视", "", "1.0"); err != nil {
 		t.Fatal(err)
 	}
 	// bob-dev 在 fixture 里已有有效 token；bob-tv 再登录一次。
-	if _, err := f.env.db.CreateToken(f.bob.ID, "bob-tv"); err != nil {
+	if _, err := f.env.db.CreateToken(context.Background(), f.bob.ID, "bob-tv"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -68,7 +69,7 @@ func TestWebUsersReportsDeviceCount(t *testing.T) {
 	}
 
 	// 改密码/开关无密码会吊销旧 token，设备记录还留着但不再算设备数。
-	if err := f.env.db.DeleteTokensForUserExcept(f.bob.ID, f.bobTok); err != nil {
+	if err := f.env.db.DeleteTokensForUserExcept(context.Background(), f.bob.ID, f.bobTok); err != nil {
 		t.Fatal(err)
 	}
 	rr = f.do(http.MethodGet, "/web/api/users", nil, f.adminTok)
@@ -89,7 +90,7 @@ func TestWebUsersReportsDeviceCount(t *testing.T) {
 	if bob.DeviceCount != 1 {
 		t.Fatalf("DeviceCount after revoke = %d, want 1", bob.DeviceCount)
 	}
-	devices, err := f.env.db.ListDevices(f.bob.ID)
+	devices, err := f.env.db.ListDevices(context.Background(), f.bob.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestWebUsersReportsDeviceCount(t *testing.T) {
 // 踢下线要同时吊销 token，否则客户端还能继续用旧凭据。
 func TestKickDeviceRevokesToken(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.UpsertDevice(f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5", "1.0"); err != nil {
+	if err := f.env.db.UpsertDevice(context.Background(), f.bob.ID, "bob-dev", "Android", "手机", "203.0.113.5", "1.0"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,7 +122,7 @@ func TestKickDeviceRevokesToken(t *testing.T) {
 	}
 
 	// 设备记录也没了。
-	devices, err := f.env.db.ListDevices(f.bob.ID)
+	devices, err := f.env.db.ListDevices(context.Background(), f.bob.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +144,7 @@ func TestUpdateUserPolicyLimits(t *testing.T) {
 		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	updated, err := f.env.db.GetUserByID(f.bob.ID)
+	updated, err := f.env.db.GetUserByID(context.Background(), f.bob.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestUpdateUserPolicyLimits(t *testing.T) {
 // 关闭播放权限后，PlaybackInfo 必须直接拒绝。
 func TestPlaybackInfoRejectedWhenPlaybackDisabled(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.SetUserAllowPlayback(f.bob.ID, false); err != nil {
+	if err := f.env.db.SetUserAllowPlayback(context.Background(), f.bob.ID, false); err != nil {
 		t.Fatal(err)
 	}
 

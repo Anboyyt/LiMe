@@ -55,7 +55,7 @@ func (s *Scraper) StopStillBackfill() bool {
 }
 
 func (s *Scraper) runStillBackfill(ctx context.Context) {
-	total, err := s.db.CountSeriesSeasonsForStills()
+	total, err := s.db.CountSeriesSeasonsForStills(ctx)
 	if err != nil {
 		s.finishStill(err)
 		return
@@ -101,7 +101,7 @@ func (s *Scraper) runStillBackfill(ctx context.Context) {
 	var feedErr error
 feed:
 	for {
-		seasons, qerr := s.db.SeriesSeasonsForStillsPage(afterID, 200)
+		seasons, qerr := s.db.SeriesSeasonsForStillsPage(ctx, afterID, 200)
 		if qerr != nil {
 			feedErr = qerr
 			break
@@ -161,7 +161,7 @@ func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason
 		if ep.StillPath == "" {
 			continue
 		}
-		item, err := s.db.EpisodeByNumber(ss.SeriesID, ss.Season, ep.EpisodeNumber)
+		item, err := s.db.EpisodeByNumber(ctx, ss.SeriesID, ss.Season, ep.EpisodeNumber)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -177,14 +177,14 @@ func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason
 			continue
 		}
 		old := item.ImagePath
-		if err := s.db.UpdateItemImage(item.ID, still); err != nil {
+		if err := s.db.UpdateItemImage(ctx, item.ID, still); err != nil {
 			s.log.Warn("update episode still failed", "item", item.ID, "err", err)
 			continue
 		}
 		s.removeReplacedStill(old, still)
 	}
 	if ss.SeasonID != "" {
-		_ = s.db.MarkSeasonStillsChecked(ss.SeasonID)
+		_ = s.db.MarkSeasonStillsChecked(ctx, ss.SeasonID)
 	}
 	s.advance()
 	s.pace()
@@ -196,7 +196,7 @@ func (s *Scraper) removeReplacedStill(old, current string) {
 	if old == "" || old == current || !store.TMDBImagePath(old) || strings.Contains(old, "..") {
 		return
 	}
-	n, err := s.db.CountPosterRefs(old)
+	n, err := s.db.CountPosterRefs(s.baseCtx(), old)
 	if err != nil || n > 0 {
 		return
 	}
@@ -212,11 +212,11 @@ func (s *Scraper) CleanupEpisodeStills() (int, error) {
 		return 0, errors.New("刮削或图片任务进行中")
 	}
 
-	paths, err := s.db.EpisodeStillPaths()
+	paths, err := s.db.EpisodeStillPaths(context.Background())
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.db.RepointEpisodeImagesToSeriesPoster(); err != nil {
+	if _, err := s.db.RepointEpisodeImagesToSeriesPoster(context.Background()); err != nil {
 		return 0, err
 	}
 
@@ -225,7 +225,7 @@ func (s *Scraper) CleanupEpisodeStills() (int, error) {
 		if !store.TMDBImagePath(rel) || strings.Contains(rel, "..") {
 			continue
 		}
-		refs, err := s.db.CountPosterRefs(rel)
+		refs, err := s.db.CountPosterRefs(s.baseCtx(), rel)
 		if err != nil || refs > 0 {
 			continue
 		}

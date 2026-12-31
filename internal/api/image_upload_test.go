@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"image"
 	"image/color"
@@ -33,11 +34,11 @@ func newUploadAdminEnv(t *testing.T) (*testEnv, string) {
 	t.Helper()
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin-img", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin-img", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "admin-img-dev")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "admin-img-dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,11 +58,11 @@ func uploadImage(t *testing.T, env *testEnv, tok, path string, body []byte) *htt
 // 封面生成器通过 POST /Items/{id}/Images/Primary 写回，必须返回 204 且能读回。
 func TestUploadItemImage(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -74,7 +75,7 @@ func TestUploadItemImage(t *testing.T) {
 		t.Fatalf("upload status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 
-	it, err := env.db.GetItem("m1")
+	it, err := env.db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestUploadItemImage(t *testing.T) {
 // 库封面：库 ID 不是条目，也要接受上传，并覆盖自动生成的库封面。
 func TestUploadLibraryImage(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("国漫", "/strm/anime", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "国漫", "/strm/anime", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,11 +123,11 @@ func TestUploadLibraryImage(t *testing.T) {
 
 func TestDeleteUploadedItemImage(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -157,11 +158,11 @@ func TestDeleteUploadedItemImage(t *testing.T) {
 // TgtoDrive 会把图片 base64 后 POST；必须解码成真实图片再落盘。
 func TestUploadBase64Image(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -177,7 +178,7 @@ func TestUploadBase64Image(t *testing.T) {
 		if rr.Code != http.StatusNoContent {
 			t.Fatalf("upload status = %d, body = %s", rr.Code, rr.Body.String())
 		}
-		it, err := env.db.GetItem("m1")
+		it, err := env.db.GetItem(context.Background(), "m1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,11 +195,11 @@ func TestUploadBase64Image(t *testing.T) {
 // 部分客户端会在类型后面带 index 段。
 func TestUploadItemImageWithIndexSegment(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -214,11 +215,11 @@ func TestUploadItemImageWithIndexSegment(t *testing.T) {
 // 普通用户即使能访问媒体库，也不能改共享图片。
 func TestUploadItemImageRequiresAdmin(t *testing.T) {
 	env, _, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -250,11 +251,11 @@ func TestUploadAPNGReturnsBeforeBackgroundConvert(t *testing.T) {
 	defer func() { convertAPNG = oldConvert }()
 
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -292,7 +293,7 @@ func TestUploadAPNGReturnsBeforeBackgroundConvert(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		it, err := env.db.GetItem("m1")
+		it, err := env.db.GetItem(context.Background(), "m1")
 		if err != nil {
 			t.Fatal(err)
 		}

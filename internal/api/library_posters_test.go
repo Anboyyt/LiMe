@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -17,7 +18,7 @@ import (
 
 func TestLibraryDefaultPoster(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("空库", "/strm/空库", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "空库", "/strm/空库", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestLibraryDefaultPoster(t *testing.T) {
 
 func TestLibraryPosterGenerated(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestLibraryPosterGenerated(t *testing.T) {
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影", ImagePath: imgRel,
 	}
-	if err := f.env.db.UpsertItem(it); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,7 +96,7 @@ func TestLibraryPosterGenerated(t *testing.T) {
 // Infuse 的库封面只认静态图：GIF 要转首帧 JPEG；SenPlayer/VidHub 仍拿 GIF。
 func TestLibraryGIFCoverInfuseStatic(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("动画", "/strm/动画", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "动画", "/strm/动画", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +144,7 @@ func TestLibraryGIFCoverInfuseStatic(t *testing.T) {
 // still=1 仍返回首帧 JPEG 供面板预览。
 func TestLibraryGIFCoverServedAnimated(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("动画2", "/strm/动画2", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "动画2", "/strm/动画2", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}

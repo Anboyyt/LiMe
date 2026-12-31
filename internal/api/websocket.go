@@ -51,7 +51,7 @@ func (h *Handler) socket(w http.ResponseWriter, r *http.Request) {
 	// 订阅会话需要知道是谁，未认证的连接仍然允许保活。
 	var user *store.User
 	if a := parseAuth(r); a.Token != "" {
-		if u, err := h.db.UserByToken(a.Token); err == nil {
+		if u, err := h.db.UserByToken(r.Context(), a.Token); err == nil {
 			user = u
 		}
 	}

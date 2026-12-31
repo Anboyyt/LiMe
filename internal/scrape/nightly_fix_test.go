@@ -25,7 +25,7 @@ func newNightlyTestScraper(t *testing.T, h http.HandlerFunc) (*Scraper, *store.D
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -49,11 +49,11 @@ func TestBackfillRatingsStampsUnratedMovie(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	})
-	lib, err := db.UpsertLibrary("test", "/strm", "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "无分级电影", TmdbID: "101", ScrapedAt: time.Now().Unix(),
 	}); err != nil {
@@ -61,7 +61,7 @@ func TestBackfillRatingsStampsUnratedMovie(t *testing.T) {
 	}
 	now := time.Now()
 	before := now.Add(-recheckInterval).Unix()
-	items, err := db.ItemsMissingOfficialRating(store.TypeMovie, before)
+	items, err := db.ItemsMissingOfficialRating(context.Background(), store.TypeMovie, before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestBackfillRatingsStampsUnratedMovie(t *testing.T) {
 		t.Fatalf("rating_checked_at = %d, want in (0, %d]", checked, now.Unix())
 	}
 	// 错峰时间戳落在 [now-30d, now) 内，刚检查完不应再次被选中。
-	items, err = db.ItemsMissingOfficialRating(store.TypeMovie, before)
+	items, err = db.ItemsMissingOfficialRating(context.Background(), store.TypeMovie, before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestScrapeSeasonEpisodesMarksUnmatched(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	})
-	lib, err := db.UpsertLibrary("test", "/strm", "tvshows")
+	lib, err := db.UpsertLibrary(context.Background(), "test", "/strm", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestScrapeSeasonEpisodesMarksUnmatched(t *testing.T) {
 		{ID: "e1", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 1 集", SortName: "0001", SeriesID: "s1", SeasonID: "se1", IndexNumber: 1, ParentIndexNumber: 1},
 		{ID: "e2", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 2 集", SortName: "0002", SeriesID: "s1", SeasonID: "se1", IndexNumber: 2, ParentIndexNumber: 1},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,18 +115,18 @@ func TestScrapeSeasonEpisodesMarksUnmatched(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET scraped_at = ? WHERE id = 'se1'`, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	season, err := db.GetItem("se1")
+	season, err := db.GetItem(context.Background(), "se1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.scrapeSeasonEpisodes(context.Background(), season, map[string]struct{}{"e1": {}, "e2": {}}); err != nil {
 		t.Fatalf("scrapeSeasonEpisodes: %v", err)
 	}
-	e1, _ := db.GetItem("e1")
+	e1, _ := db.GetItem(context.Background(), "e1")
 	if e1.ScrapedAt == 0 {
 		t.Fatalf("e1 should be scraped")
 	}
-	e2, _ := db.GetItem("e2")
+	e2, _ := db.GetItem(context.Background(), "e2")
 	if e2.ScrapedAt != 0 {
 		t.Fatalf("e2 scraped_at = %d, want 0", e2.ScrapedAt)
 	}
@@ -138,7 +138,7 @@ func TestScrapeSeasonEpisodesMarksUnmatched(t *testing.T) {
 		t.Fatalf("e2 episode_checked_at = %d, want > 0", checkedAt)
 	}
 	// 冷却期内这一季不应再被选中。
-	groups, err := db.SeasonsWithUnscrapedEpisodes()
+	groups, err := db.SeasonsWithUnscrapedEpisodes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

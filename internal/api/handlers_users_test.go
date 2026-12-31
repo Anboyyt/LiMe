@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -29,21 +30,21 @@ func newUserFixtureWithConfig(t *testing.T, mutate func(*config.Config)) *userFi
 	env := newTestEnvWithConfig(t, mutate)
 
 	adminHash, _ := store.HashPassword("admin-pw")
-	admin, err := env.db.CreateUser("admin", adminHash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", adminHash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminTok, err := env.db.CreateToken(admin.ID, "admin-dev")
+	adminTok, err := env.db.CreateToken(context.Background(), admin.ID, "admin-dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	bobHash, _ := store.HashPassword("bob-pw")
-	bob, err := env.db.CreateUser("bob", bobHash, false)
+	bob, err := env.db.CreateUser(context.Background(), "bob", bobHash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobTok, err := env.db.CreateToken(bob.ID, "bob-dev")
+	bobTok, err := env.db.CreateToken(context.Background(), bob.ID, "bob-dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestRenameUser(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("rename self = %d: %s", rr.Code, rr.Body.String())
 	}
-	if u, err := f.env.db.GetUserByID(f.bob.ID); err != nil || u.Name != "bobby" {
+	if u, err := f.env.db.GetUserByID(context.Background(), f.bob.ID); err != nil || u.Name != "bobby" {
 		t.Fatalf("user = %+v, %v", u, err)
 	}
 
@@ -129,7 +130,7 @@ func TestRenameUser(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("admin rename = %d", rr.Code)
 	}
-	if u, _ := f.env.db.GetUserByID(f.bob.ID); u.Name != "robert" {
+	if u, _ := f.env.db.GetUserByID(context.Background(), f.bob.ID); u.Name != "robert" {
 		t.Fatalf("name = %q, want robert", u.Name)
 	}
 }
@@ -137,7 +138,7 @@ func TestRenameUser(t *testing.T) {
 func TestUpdatePasswordAndRevoke(t *testing.T) {
 	f := newUserFixture(t)
 
-	otherTok, err := f.env.db.CreateToken(f.bob.ID, "bob-other")
+	otherTok, err := f.env.db.CreateToken(context.Background(), f.bob.ID, "bob-other")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,10 +158,10 @@ func TestUpdatePasswordAndRevoke(t *testing.T) {
 	}
 
 	// 当前 token 保留，其他设备 token 失效
-	if _, err := f.env.db.UserByToken(f.bobTok); err != nil {
+	if _, err := f.env.db.UserByToken(context.Background(), f.bobTok); err != nil {
 		t.Fatal("current token should survive password change")
 	}
-	if _, err := f.env.db.UserByToken(otherTok); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.env.db.UserByToken(context.Background(), otherTok); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("other tokens should be revoked")
 	}
 
@@ -211,7 +212,7 @@ func TestDeleteUser(t *testing.T) {
 	if rr := f.do(http.MethodDelete, "/Users/"+f.bob.ID, nil, f.adminTok); rr.Code != http.StatusNoContent {
 		t.Fatalf("delete bob = %d", rr.Code)
 	}
-	if _, err := f.env.db.GetUserByID(f.bob.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.env.db.GetUserByID(context.Background(), f.bob.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("bob still exists: %v", err)
 	}
 }

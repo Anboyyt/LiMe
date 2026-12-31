@@ -48,11 +48,11 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		imageType = "primary"
 	}
 
-	it, itemErr := h.db.GetItem(id)
+	it, itemErr := h.db.GetItem(r.Context(), id)
 	var lib *store.Library
 	var col *store.Collection
 	if itemErr != nil {
-		l, err := h.db.GetLibrary(id)
+		l, err := h.db.GetLibrary(r.Context(), id)
 		switch {
 		case err == nil:
 			lib = l
@@ -61,13 +61,13 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 			lib = &store.Library{ID: collectionsViewID, Name: "合集", Kind: "boxsets"}
 		default:
 			// 合集（BoxSet）不是 items 行，封面写回 collections 表并加锁。
-			if c, cerr := h.db.GetCollection(id); cerr == nil && c != nil {
+			if c, cerr := h.db.GetCollection(r.Context(), id); cerr == nil && c != nil {
 				col = c
 			} else {
 				// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
-				p, perr := h.db.PersonImageByID(id)
+				p, perr := h.db.PersonImageByID(r.Context(), id)
 				if perr != nil {
-					p, perr = h.db.PersonImageByName(id)
+					p, perr = h.db.PersonImageByName(r.Context(), id)
 				}
 				if perr == nil && p != nil {
 					h.savePersonImage(w, r, user, p, imageType)
@@ -86,7 +86,7 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		libID = lib.ID
 	}
 	// 合集跨库，没有单一 library_id；能走到这里的只有管理员（requireAdmin）。
-	if col == nil && !h.canAccessLibrary(user, libID) {
+	if col == nil && !h.canAccessLibrary(r.Context(), user, libID) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -126,7 +126,7 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if col != nil {
-		h.saveCollectionImage(w, absData, col, imageType, ext, apng, body)
+		h.saveCollectionImage(r.Context(), w, absData, col, imageType, ext, apng, body)
 		return
 	}
 
@@ -187,7 +187,7 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
 		}
-		if err := h.setUploadedItemImage(it, imageType, rel); err != nil {
+		if err := h.setUploadedItemImage(r.Context(), it, imageType, rel); err != nil {
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
 		}
@@ -196,11 +196,12 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 			h.log.Info("animated cover transcoded", "apng_bytes", apngLen, "gif_bytes", gifLen)
 			// 转换是后台串行跑的：期间可能又上传了新图，只有条目仍指向这张 APNG
 			// 才替换成转换后的 GIF，避免旧任务把新图覆盖回去。
-			cur, err := h.db.GetItem(it.ID)
+			// 回调在后台队列里异步执行，不能用 r.Context()（请求早已结束、ctx 已取消）。
+			cur, err := h.db.GetItem(context.Background(), it.ID)
 			if err != nil || itemArtworkPath(cur, imageType) != rel {
 				return nil
 			}
-			if err := h.setUploadedItemImage(cur, imageType, gifRel); err != nil {
+			if err := h.setUploadedItemImage(r.Context(), cur, imageType, gifRel); err != nil {
 				h.log.Warn("update image path after apng convert failed", "item", it.ID, "err", err)
 				return err
 			}
@@ -220,7 +221,7 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
-	if err := h.setUploadedItemImage(it, imageType, rel); err != nil {
+	if err := h.setUploadedItemImage(r.Context(), it, imageType, rel); err != nil {
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
@@ -231,19 +232,19 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 // setUploadedItemImage 保存管理员手工上传的条目图片：
 // 电影/剧集的海报、背景图置锁（防刮削/回填覆盖）并级联剧集的季/单集继承图；
 // logo 以及季/单集维持原逻辑（不置锁），避免影响客户端写回单集剧照的旧行为。
-func (h *Handler) setUploadedItemImage(it *store.Item, imageType, rel string) error {
+func (h *Handler) setUploadedItemImage(ctx context.Context, it *store.Item, imageType, rel string) error {
 	if imageType != "logo" && (it.Type == store.TypeMovie || it.Type == store.TypeSeries) {
-		oldRel, err := h.db.ReplaceArtwork(it.ID, imageType, rel, true)
+		oldRel, err := h.db.ReplaceArtwork(ctx, it.ID, imageType, rel, true)
 		if err != nil {
 			return err
 		}
 		// 换图/APNG 转 GIF 后旧文件没人引用就及时回收（被其它条目或合集共用则保留）。
 		if absData, aerr := filepath.Abs(h.cfg.DataDir); aerr == nil {
-			h.removeUnreferencedImage(absData, imageType, oldRel)
+			h.removeUnreferencedImage(ctx, absData, imageType, oldRel)
 		}
 		return nil
 	}
-	return h.db.SetItemImage(it.ID, imageType, rel)
+	return h.db.SetItemImage(ctx, it.ID, imageType, rel)
 }
 
 // itemArtworkPath 返回条目当前某类图片的路径。
@@ -272,24 +273,24 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 		imageType = "primary"
 	}
 
-	it, itemErr := h.db.GetItem(id)
+	it, itemErr := h.db.GetItem(r.Context(), id)
 	var lib *store.Library
 	var col *store.Collection
 	if itemErr != nil {
-		l, err := h.db.GetLibrary(id)
+		l, err := h.db.GetLibrary(r.Context(), id)
 		switch {
 		case err == nil:
 			lib = l
 		case id == collectionsViewID:
 			lib = &store.Library{ID: collectionsViewID, Name: "合集", Kind: "boxsets"}
 		default:
-			if c, cerr := h.db.GetCollection(id); cerr == nil && c != nil {
+			if c, cerr := h.db.GetCollection(r.Context(), id); cerr == nil && c != nil {
 				col = c
 			} else {
 				// 演员头像写回：mdc_ng 等刮削器按 Emby 习惯用人物 ID 调这里。
-				p, perr := h.db.PersonImageByID(id)
+				p, perr := h.db.PersonImageByID(r.Context(), id)
 				if perr != nil {
-					p, perr = h.db.PersonImageByName(id)
+					p, perr = h.db.PersonImageByName(r.Context(), id)
 				}
 				if perr == nil && p != nil {
 					h.savePersonImage(w, r, user, p, imageType)
@@ -307,7 +308,7 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 	if lib != nil {
 		libID = lib.ID
 	}
-	if col == nil && !h.canAccessLibrary(user, libID) {
+	if col == nil && !h.canAccessLibrary(r.Context(), user, libID) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -328,7 +329,7 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 		if field == "backdrop" {
 			oldRel = col.BackdropPath
 		}
-		if err := h.db.SetCollectionImage(col.ID, field, ""); err != nil {
+		if err := h.db.SetCollectionImage(r.Context(), col.ID, field, ""); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -355,14 +356,14 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 	var rel string
 	switch imageType {
 	case "primary", "backdrop":
-		oldRel, err := h.db.ReplaceArtwork(it.ID, imageType, "", false)
+		oldRel, err := h.db.ReplaceArtwork(r.Context(), it.ID, imageType, "", false)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		// 删除/换图后及时回收旧文件；仍被其它条目或合集引用时保留，
 		// 无人引用的 TMDB 图留给图片清理任务统一处理。
-		h.removeUnreferencedImage(absData, imageType, oldRel)
+		h.removeUnreferencedImage(r.Context(), absData, imageType, oldRel)
 	case "logo":
 		rel = it.LogoPath
 		if rel != "" {
@@ -371,7 +372,7 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 				_ = os.Remove(full)
 			}
 		}
-		if err := h.db.SetItemImage(it.ID, imageType, ""); err != nil {
+		if err := h.db.SetItemImage(r.Context(), it.ID, imageType, ""); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -384,11 +385,11 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 
 // removeUnreferencedImage 删除 images/ 下已无任何条目/合集引用的旧图（手工上传的
 // 自定义图在替换/删除后由这里及时回收；TMDB 图若仍被其它条目引用则保留）。
-func (h *Handler) removeUnreferencedImage(absData, imageType, rel string) {
+func (h *Handler) removeUnreferencedImage(ctx context.Context, absData, imageType, rel string) {
 	if rel == "" || !strings.HasPrefix(rel, "images/") {
 		return
 	}
-	n, err := h.db.CountArtworkRefs(imageType, rel)
+	n, err := h.db.CountArtworkRefs(ctx, imageType, rel)
 	if err != nil || n > 0 {
 		return
 	}
@@ -414,7 +415,7 @@ func collectionImageField(imageType string) (string, bool) {
 // saveCollectionImage 保存客户端（封面生成器）上传的合集自定义封面。
 // 图落 data/collection-images，路径写回 collections.poster_path / backdrop_path 并加锁，
 // 防止 TMDB 回填/重刮覆盖上传的封面。成功按 Emby 约定返回 204。
-func (h *Handler) saveCollectionImage(w http.ResponseWriter, absData string, col *store.Collection, imageType, ext string, apng bool, body []byte) {
+func (h *Handler) saveCollectionImage(ctx context.Context, w http.ResponseWriter, absData string, col *store.Collection, imageType, ext string, apng bool, body []byte) {
 	field, ok := collectionImageField(imageType)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unsupported image type")
@@ -433,14 +434,14 @@ func (h *Handler) saveCollectionImage(w http.ResponseWriter, absData string, col
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
 		}
-		if err := h.db.SetCollectionImage(col.ID, field, rel); err != nil {
+		if err := h.db.SetCollectionImage(ctx, col.ID, field, rel); err != nil {
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
 		}
 		gifRel := filepath.ToSlash(filepath.Join("collection-images", base+".gif"))
 		if h.enqueueAPNGConvert(absData, "collection-images", base, rel, func(apngLen, gifLen int) error {
 			h.log.Info("collection cover transcoded", "apng_bytes", apngLen, "gif_bytes", gifLen)
-			if err := h.db.SetCollectionImage(col.ID, field, gifRel); err != nil {
+			if err := h.db.SetCollectionImage(ctx, col.ID, field, gifRel); err != nil {
 				h.log.Warn("update collection cover path after apng convert failed", "collection", col.ID, "err", err)
 				return err
 			}
@@ -462,7 +463,7 @@ func (h *Handler) saveCollectionImage(w http.ResponseWriter, absData string, col
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
-	if err := h.db.SetCollectionImage(col.ID, field, rel); err != nil {
+	if err := h.db.SetCollectionImage(ctx, col.ID, field, rel); err != nil {
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
@@ -491,7 +492,7 @@ func (h *Handler) uploadPersonImage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.lookupPerson(r.PathValue("name"))
+	p, err := h.lookupPerson(r.Context(), r.PathValue("name"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "person not found")
 		return
@@ -536,7 +537,7 @@ func (h *Handler) savePersonImage(w http.ResponseWriter, r *http.Request, user *
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
-	if err := h.db.SetPersonImage(p.ID, "uploaded:"+p.ID); err != nil {
+	if err := h.db.SetPersonImage(r.Context(), p.ID, "uploaded:"+p.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "save person failed")
 		return
 	}

@@ -22,10 +22,10 @@ func TestRealtimeWatcherIngestsNewSTRM(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,11 +59,11 @@ func TestRealtimeWatcherIngestsNewSTRM(t *testing.T) {
 		t.Fatal("watcher did not ingest new strm")
 	}
 
-	libs, err := db.ListLibraries()
+	libs, err := db.ListLibraries(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,10 +80,10 @@ func TestRealtimeWatcherDefersDuringScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestRealtimeWatcherDefersDuringScan(t *testing.T) {
 		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=777&size=1000&file_name=a.mp4")
 
 	time.Sleep(time.Second)
-	if n, _ := db.CountSources(lib.ID); n != 0 {
+	if n, _ := db.CountSources(context.Background(), lib.ID); n != 0 {
 		t.Fatalf("ingested during scan: %d sources", n)
 	}
 
@@ -117,7 +117,7 @@ func TestRealtimeWatcherDefersDuringScan(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if n, _ := db.CountSources(lib.ID); n > 0 {
+		if n, _ := db.CountSources(context.Background(), lib.ID); n > 0 {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -135,10 +135,10 @@ func TestRealtimeWatcherRemovesDeletedSTRM(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestRealtimeWatcherRemovesDeletedSTRM(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if n, _ := db.CountSources(lib.ID); n > 0 {
+		if n, _ := db.CountSources(context.Background(), lib.ID); n > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -171,7 +171,7 @@ func TestRealtimeWatcherRemovesDeletedSTRM(t *testing.T) {
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
-		n, _ := db.CountSources(lib.ID)
+		n, _ := db.CountSources(context.Background(), lib.ID)
 		if n == 0 {
 			return
 		}
@@ -190,10 +190,10 @@ func TestRealtimeReconcileAppliesOfflineChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestRealtimeReconcileAppliesOfflineChanges(t *testing.T) {
 	gone := filepath.Join(root, "电影", "旧片 Old (2020) {tmdb-2}", "old.2020.1080p.strm")
 	writeStrm(t, gone,
 		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=101&size=1000&file_name=old.mp4")
-	if _, _, err := sc.RefreshFilesWithIDs([]string{gone}); err != nil {
+	if _, _, err := sc.RefreshFilesWithIDs(context.Background(), []string{gone}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -219,14 +219,14 @@ func TestRealtimeReconcileAppliesOfflineChanges(t *testing.T) {
 
 	w.reconcile(context.Background())
 
-	paths, err := db.SourcePathsUnder(root)
+	paths, err := db.SourcePathsUnder(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) != 1 || paths[0] != fresh {
 		t.Fatalf("sources after reconcile = %v, want only %s", paths, fresh)
 	}
-	if n, _ := db.CountSources(lib.ID); n != 1 {
+	if n, _ := db.CountSources(context.Background(), lib.ID); n != 1 {
 		t.Fatalf("source count = %d, want 1", n)
 	}
 }
@@ -241,10 +241,10 @@ func TestRealtimeReconcileSkipsExtraDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -255,7 +255,7 @@ func TestRealtimeReconcileSkipsExtraDirs(t *testing.T) {
 	normal := filepath.Join(root, "电影", "正片 Movie (2026) {tmdb-1}", "movie.2026.strm")
 	writeStrm(t, normal,
 		"http://host/strm/1?drive_id=6&file_id=1&size=100&file_name=movie.mp4")
-	if _, _, err := sc.RefreshFilesWithIDs([]string{normal}); err != nil {
+	if _, _, err := sc.RefreshFilesWithIDs(context.Background(), []string{normal}); err != nil {
 		t.Fatal(err)
 	}
 	extra := filepath.Join(root, "电影", "正片 Movie (2026) {tmdb-1}", "extras", "trailer.strm")
@@ -264,7 +264,7 @@ func TestRealtimeReconcileSkipsExtraDirs(t *testing.T) {
 
 	w.reconcile(context.Background())
 
-	paths, err := db.SourcePathsUnder(root)
+	paths, err := db.SourcePathsUnder(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,10 +284,10 @@ func TestRealtimeReconcileSkipsUnavailableRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestRealtimeReconcileSkipsUnavailableRoot(t *testing.T) {
 	path := filepath.Join(root, "电影", "测试片 Test (2026) {tmdb-1}", "测试片.2026.1080p.strm")
 	writeStrm(t, path,
 		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=999&size=1000&file_name=a.mp4")
-	if _, _, err := sc.RefreshFilesWithIDs([]string{path}); err != nil {
+	if _, _, err := sc.RefreshFilesWithIDs(context.Background(), []string{path}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -309,7 +309,7 @@ func TestRealtimeReconcileSkipsUnavailableRoot(t *testing.T) {
 	}
 	w.reconcile(context.Background())
 
-	if n, _ := db.CountSources(lib.ID); n != 1 {
+	if n, _ := db.CountSources(context.Background(), lib.ID); n != 1 {
 		t.Fatalf("unavailable root cleared sources: %d, want 1", n)
 	}
 }
@@ -323,10 +323,10 @@ func TestRealtimeWatcherPicksUpLibraryRootCreatedLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestRealtimeWatcherPicksUpLibraryRootCreatedLater(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if n, _ := db.CountSources(lib.ID); n > 0 {
+		if n, _ := db.CountSources(context.Background(), lib.ID); n > 0 {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -383,10 +383,10 @@ func TestRealtimeWatcherPicksUpLatePoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -453,10 +453,10 @@ func TestRealtimeReconcileSkipsIncompleteWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func TestRealtimeReconcileSkipsIncompleteWalk(t *testing.T) {
 	sc := New(db, logger)
 	w := NewWatcher(db, sc, logger, 100*time.Millisecond, nil)
 
-	if _, _, err := sc.RefreshFilesWithIDs([]string{path}); err != nil {
+	if _, _, err := sc.RefreshFilesWithIDs(context.Background(), []string{path}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(category, 0o000); err != nil {
@@ -475,7 +475,7 @@ func TestRealtimeReconcileSkipsIncompleteWalk(t *testing.T) {
 
 	w.reconcile(context.Background())
 
-	if n, err := db.CountSources(lib.ID); err != nil || n != 1 {
+	if n, err := db.CountSources(context.Background(), lib.ID); err != nil || n != 1 {
 		t.Fatalf("sources after incomplete reconcile = %d, %v, want 1", n, err)
 	}
 }

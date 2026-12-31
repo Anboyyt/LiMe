@@ -111,17 +111,17 @@ func TestStreamAutoFallsBackOnUpstreamError(t *testing.T) {
 		c.ResolveRedirect = true
 		c.ResolveRedirectAuto = true
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", URL: upstream.URL, Container: "mkv",
 	}); err != nil {
 		t.Fatal(err)
@@ -148,17 +148,17 @@ func TestStreamStrictFallsBackToUpstream(t *testing.T) {
 		c.ResolveRedirect = true
 		c.ResolveRedirectAuto = false
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", URL: upstream.URL, Container: "mkv",
 	}); err != nil {
 		t.Fatal(err)

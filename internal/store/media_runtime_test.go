@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -24,7 +25,7 @@ func TestFillItemRuntimeFromSources(t *testing.T) {
 		{ID: "e3", LibraryID: "lib", ParentID: "lib", Type: TypeEpisode, Name: "第 3 集", SortName: "第 3 集", CreatedAt: now},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert item %s: %v", it.ID, err)
 		}
 	}
@@ -37,13 +38,13 @@ func TestFillItemRuntimeFromSources(t *testing.T) {
 		{ID: "s5", ItemID: "e3", URL: "http://example/5", ProbeStatus: "none"},
 	}
 	for _, s := range sources {
-		if err := db.UpsertMediaSource(s); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), s); err != nil {
 			t.Fatalf("upsert source %s: %v", s.ID, err)
 		}
 	}
 
 	for _, id := range []string{"e1", "e2", "e3"} {
-		if err := db.FillItemRuntimeFromSources(id); err != nil {
+		if err := db.FillItemRuntimeFromSources(context.Background(), id); err != nil {
 			t.Fatalf("fill %s: %v", id, err)
 		}
 	}
@@ -54,7 +55,7 @@ func TestFillItemRuntimeFromSources(t *testing.T) {
 		"e3": 0,                 // 没有探测成功的片源
 	}
 	for id, ticks := range want {
-		it, err := db.GetItem(id)
+		it, err := db.GetItem(context.Background(), id)
 		if err != nil {
 			t.Fatalf("get %s: %v", id, err)
 		}

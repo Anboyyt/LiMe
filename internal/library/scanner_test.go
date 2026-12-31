@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -123,10 +124,10 @@ func TestScanSmallLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -140,8 +141,8 @@ func TestScanSmallLibrary(t *testing.T) {
 		t.Fatalf("scanned %d, want 3", count)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +156,7 @@ func TestScanSmallLibrary(t *testing.T) {
 
 	for _, it := range items {
 		if it.Type == store.TypeMovie {
-			sources, err := db.MediaSourcesByItem(it.ID)
+			sources, err := db.MediaSourcesByItem(context.Background(), it.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,10 +200,10 @@ func TestScanFlatYearDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "mixed"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "mixed"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -211,8 +212,8 @@ func TestScanFlatYearDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,10 +259,10 @@ func TestScanSeriesUsesTVShowNFOPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "tvshows"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -270,8 +271,8 @@ func TestScanSeriesUsesTVShowNFOPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestScanSeriesUsesTVShowNFOPeople(t *testing.T) {
 		t.Fatalf("series people = %q", series.People)
 	}
 
-	matches, total, err := db.QueryItems(store.ItemQuery{
+	matches, total, err := db.QueryItems(context.Background(), store.ItemQuery{
 		Persons: []string{"本地演员"}, Types: []string{store.TypeSeries},
 	})
 	if err != nil {
@@ -317,10 +318,10 @@ func TestScanUsesSTRMMtimeForCreatedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -329,8 +330,8 @@ func TestScanUsesSTRMMtimeForCreatedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,10 +385,10 @@ func TestScanUsesLocalNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -396,8 +397,8 @@ func TestScanUsesLocalNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,10 +498,10 @@ func TestScanLocalMetaSeriesSeasonsMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "tvshows"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -509,8 +510,8 @@ func TestScanLocalMetaSeriesSeasonsMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,18 +568,18 @@ func TestScanLocalMetaEpisodeYearDoesNotSplitSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "tvshows"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
 	if _, err := sc.ScanAll(); err != nil {
 		t.Fatal(err)
 	}
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,10 +619,10 @@ func TestScanLocalImagesWithoutNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -629,8 +630,8 @@ func TestScanLocalImagesWithoutNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,10 +665,10 @@ func TestScanMergesSameFolderSTRMs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -676,8 +677,8 @@ func TestScanMergesSameFolderSTRMs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +691,7 @@ func TestScanMergesSameFolderSTRMs(t *testing.T) {
 	if len(movies) != 1 {
 		t.Fatalf("movies = %d, want 1", len(movies))
 	}
-	n, err := db.CountSourcesForItem(movies[0].ID)
+	n, err := db.CountSourcesForItem(context.Background(), movies[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,10 +732,10 @@ func TestScanLocalVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("本地", root, "movies"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "本地", root, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -742,8 +743,8 @@ func TestScanLocalVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	libs, _ := db.ListLibraries()
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	libs, _ := db.ListLibraries(context.Background())
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +754,7 @@ func TestScanLocalVideo(t *testing.T) {
 	if items[0].Name != "测试本地片" {
 		t.Fatalf("name = %q", items[0].Name)
 	}
-	srcs, err := db.MediaSourcesByItem(items[0].ID)
+	srcs, err := db.MediaSourcesByItem(context.Background(), items[0].ID)
 	if err != nil || len(srcs) != 1 {
 		t.Fatalf("sources = %v, %v", srcs, err)
 	}
@@ -779,18 +780,18 @@ func TestScanFollowsSymlinkedDirs(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		if err := db.Migrate(); err != nil {
+		if err := db.Migrate(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.UpsertLibrary("链接库", root, "movies"); err != nil {
+		if _, err := db.UpsertLibrary(context.Background(), "链接库", root, "movies"); err != nil {
 			t.Fatal(err)
 		}
 		sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
 		if _, err := sc.ScanAll(); err != nil {
 			t.Fatal(err)
 		}
-		libs, _ := db.ListLibraries()
-		_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+		libs, _ := db.ListLibraries(context.Background())
+		_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -840,10 +841,10 @@ func TestScanSkipsExtrasDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("extras", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "extras", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -851,7 +852,7 @@ func TestScanSkipsExtrasDirs(t *testing.T) {
 	if _, err := sc.ScanAll(); err != nil {
 		t.Fatal(err)
 	}
-	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,10 +876,10 @@ func TestScanMergesSameCloudFileAcrossDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -888,7 +889,7 @@ func TestScanMergesSameCloudFileAcrossDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +899,7 @@ func TestScanMergesSameCloudFileAcrossDirs(t *testing.T) {
 	if items[0].Type != store.TypeMovie {
 		t.Fatalf("type = %s, want Movie", items[0].Type)
 	}
-	sources, err := db.MediaSourcesByItem(items[0].ID)
+	sources, err := db.MediaSourcesByItem(context.Background(), items[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -918,14 +919,14 @@ func TestScanPurgesExistingOrphanMovie(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "orphan", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "旧空壳", SortName: "旧空壳", CreatedAt: time.Now(),
 	}); err != nil {
@@ -936,7 +937,7 @@ func TestScanPurgesExistingOrphanMovie(t *testing.T) {
 	if _, err := sc.ScanAll(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.GetItem("orphan"); err == nil {
+	if _, err := db.GetItem(context.Background(), "orphan"); err == nil {
 		t.Fatal("orphan movie should be purged after scan")
 	}
 }

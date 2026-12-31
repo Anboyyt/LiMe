@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestQueryItemsMultiTypeDateCreatedUsesIndex(t *testing.T) {
 		{"s2", TypeSeries, 200},
 	}
 	for _, r := range rows {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: r.id, LibraryID: "lib", ParentID: "lib", Type: r.typ,
 			Name: r.id, SortName: r.id, CreatedAt: base.Add(time.Duration(r.at) * time.Second),
 		}); err != nil {
@@ -59,7 +60,7 @@ WHERE type IN (?, ?) ORDER BY created_at DESC LIMIT 2`, TypeMovie, TypeSeries)
 	}
 
 	ids := func(q ItemQuery) []string {
-		items, total, err := db.QueryItems(q)
+		items, total, err := db.QueryItems(context.Background(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +120,7 @@ func TestLatestSeriesOrderAndLimit(t *testing.T) {
 	base := time.Unix(1700000000, 0)
 	add := func(id, typ, series string, at int64) {
 		t.Helper()
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib", Type: typ, Name: id, SortName: id,
 			SeriesID: series, CreatedAt: base.Add(time.Duration(at) * time.Second),
 		}); err != nil {
@@ -135,14 +136,14 @@ func TestLatestSeriesOrderAndLimit(t *testing.T) {
 	add("e2a", TypeEpisode, "s2", 30)
 	add("e3a", TypeEpisode, "s3", 20)
 
-	got, err := db.LatestSeries("lib", 2)
+	got, err := db.LatestSeries(context.Background(), "lib", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || got[0].ID != "s1" || got[1].ID != "s2" {
 		t.Fatalf("LatestSeries = %v, want [s1 s2]", testItemIDs(got))
 	}
-	got, err = db.LatestSeries("lib", 10)
+	got, err = db.LatestSeries(context.Background(), "lib", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestHeroCandidatesFiltersBackdropAndRotates(t *testing.T) {
 	base := time.Unix(1700000000, 0)
 	add := func(id, lib, typ, backdrop string, at int64) {
 		t.Helper()
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: lib, ParentID: lib, Type: typ, Name: id, SortName: id,
 			BackdropPath: backdrop, CreatedAt: base.Add(time.Duration(at) * time.Second),
 		}); err != nil {
@@ -173,7 +174,7 @@ func TestHeroCandidatesFiltersBackdropAndRotates(t *testing.T) {
 	add("no-bg", "a", TypeMovie, "", 40)
 	add("ep", "a", TypeEpisode, "images/ep.jpg", 50)
 
-	got, err := db.HeroCandidates(2)
+	got, err := db.HeroCandidates(context.Background(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}

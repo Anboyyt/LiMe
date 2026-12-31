@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -21,21 +22,21 @@ import (
 func TestWebTasksActive(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("taskadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "taskadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.SetSetting("scan_daily_at", "03:00"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "scan_daily_at", "03:00"); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.SetSetting("backup_daily_at", "off"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "backup_daily_at", "off"); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.RecordTaskRun("backup", 100, 200, "ok", "自动备份 test.db"); err != nil {
+	if err := env.db.RecordTaskRun(context.Background(), "backup", 100, 200, "ok", "自动备份 test.db"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -107,7 +108,7 @@ func TestWebTasksActiveScanProgressFields(t *testing.T) {
 	if err := os.WriteFile(p, []byte("http://host/strm/1?drive_id=6&file_id=a&size=1&file_name=a.mp4"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := env.db.UpsertLibrary("progress", root, "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "progress", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +117,11 @@ func TestWebTasksActiveScanProgressFields(t *testing.T) {
 	}
 
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("progressadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "progressadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,15 +167,15 @@ func TestWebTasksActiveScanProgressFields(t *testing.T) {
 func TestWebTaskActionBackupToggle(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("taskctrl", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "taskctrl", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.SetSetting("backup_daily_at", "01:40"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "backup_daily_at", "01:40"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,17 +191,17 @@ func TestWebTaskActionBackupToggle(t *testing.T) {
 	if rr := do("backup", "disable"); rr.Code != http.StatusOK {
 		t.Fatalf("disable = %d: %s", rr.Code, rr.Body.String())
 	}
-	if v, _ := env.db.GetSetting("backup_daily_at"); v != "off" {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_daily_at"); v != "off" {
 		t.Fatalf("backup_daily_at = %q, want off", v)
 	}
-	if v, _ := env.db.GetSetting(backupAtPrevKey); v != "01:40" {
+	if v, _ := env.db.GetSetting(context.Background(), backupAtPrevKey); v != "01:40" {
 		t.Fatalf("prev = %q, want 01:40", v)
 	}
 
 	if rr := do("backup", "enable"); rr.Code != http.StatusOK {
 		t.Fatalf("enable = %d: %s", rr.Code, rr.Body.String())
 	}
-	if v, _ := env.db.GetSetting("backup_daily_at"); v != "01:40" {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_daily_at"); v != "01:40" {
 		t.Fatalf("restored backup_daily_at = %q, want 01:40", v)
 	}
 
@@ -213,11 +214,11 @@ func TestWebTaskActionBackupToggle(t *testing.T) {
 func TestWebTasksSegmentVisibleAndToggle(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("segadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "segadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestWebTasksSegmentVisibleAndToggle(t *testing.T) {
 	if rr := action("enable"); rr.Code != http.StatusOK {
 		t.Fatalf("enable = %d: %s", rr.Code, rr.Body.String())
 	}
-	if v, _ := env.db.GetSetting("segment_extract"); v != "true" {
+	if v, _ := env.db.GetSetting(context.Background(), "segment_extract"); v != "true" {
 		t.Fatalf("segment_extract = %q, want true", v)
 	}
 	task, ok = getTask()
@@ -296,7 +297,7 @@ func TestWebTasksSegmentVisibleAndToggle(t *testing.T) {
 	if rr := action("disable"); rr.Code != http.StatusOK {
 		t.Fatalf("disable = %d: %s", rr.Code, rr.Body.String())
 	}
-	if v, _ := env.db.GetSetting("segment_extract"); v != "false" {
+	if v, _ := env.db.GetSetting(context.Background(), "segment_extract"); v != "false" {
 		t.Fatalf("segment_extract = %q, want false", v)
 	}
 	task, _ = getTask()
@@ -313,15 +314,15 @@ func TestWebTasksSegmentVisibleAndToggle(t *testing.T) {
 func TestWebTasksSegmentIgnoresProbePause(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("segpause", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "segpause", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.SetSetting("segment_extract", "true"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "segment_extract", "true"); err != nil {
 		t.Fatal(err)
 	}
 	env.api.prober.SetPaused(true)
@@ -359,11 +360,11 @@ func TestWebTasksSegmentIgnoresProbePause(t *testing.T) {
 func TestWebTasksActiveIdleActions(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("taskadmin2", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "taskadmin2", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,11 +448,11 @@ func TestCollectionBackfillTaskAlwaysVisible(t *testing.T) {
 func TestCollectionDailyScheduleSettings(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("coladmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "coladmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +517,7 @@ func TestCollectionDailyScheduleSettings(t *testing.T) {
 	if !action("disable") {
 		t.Fatal("disable returned false")
 	}
-	if v, _ := env.db.GetSetting("collection_daily_at"); v != "off" {
+	if v, _ := env.db.GetSetting(context.Background(), "collection_daily_at"); v != "off" {
 		t.Fatalf("collection_daily_at = %q, want off", v)
 	}
 	task = collectionTask()
@@ -536,7 +537,7 @@ func TestCollectionDailyScheduleSettings(t *testing.T) {
 	if !action("enable") {
 		t.Fatal("enable returned false")
 	}
-	if v, _ := env.db.GetSetting("collection_daily_at"); v != "04:15" {
+	if v, _ := env.db.GetSetting(context.Background(), "collection_daily_at"); v != "04:15" {
 		t.Fatalf("re-enabled collection_daily_at = %q, want 04:15", v)
 	}
 	// 设置页填 off 也能关闭，非法时间拒绝。

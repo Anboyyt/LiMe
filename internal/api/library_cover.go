@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	_ "embed"
 	"encoding/hex"
@@ -78,7 +79,7 @@ func (h *Handler) coverTitles() map[string]coverTitle {
 	for k, v := range defaultCoverTitles {
 		out[k] = v
 	}
-	raw, err := h.db.GetSetting("library_cover_titles")
+	raw, err := h.db.GetSetting(context.Background(), "library_cover_titles")
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return out
 	}
@@ -105,7 +106,7 @@ func (h *Handler) coverTitles() map[string]coverTitle {
 // coverTextEnabled 控制是否把库名烧进封面图。默认关闭：
 // 官方客户端和网页本身都会显示库名，图里再写一遍只会重复。
 func (h *Handler) coverTextEnabled() bool {
-	v, err := h.db.GetSetting("library_cover_text")
+	v, err := h.db.GetSetting(context.Background(), "library_cover_text")
 	if err != nil {
 		return false
 	}
@@ -189,7 +190,7 @@ func coverFont() (*opentype.Font, error) {
 // libraryCoverStyle 读库封面样式，默认 collage（斜角海报墙）。
 // minimal=单张模糊，latest=回退到库内最新背景图（无背景图时用海报）。
 func (h *Handler) libraryCoverStyle() string {
-	v, err := h.db.GetSetting("library_cover_style")
+	v, err := h.db.GetSetting(context.Background(), "library_cover_style")
 	if err != nil {
 		return "collage"
 	}
@@ -243,7 +244,7 @@ func (h *Handler) preGenerateCovers(record bool, source string) {
 	if h.libraryCoverStyle() == "latest" {
 		if record {
 			now := time.Now()
-			_ = h.db.RecordTaskRun("covers", now.Unix(), now.Unix(), "ok", "当前封面样式无需预生成")
+			_ = h.db.RecordTaskRun(context.Background(), "covers", now.Unix(), now.Unix(), "ok", "当前封面样式无需预生成")
 		}
 		return
 	}
@@ -256,11 +257,11 @@ func (h *Handler) preGenerateCovers(record bool, source string) {
 	coverRunning.Store(true)
 	defer coverRunning.Store(false)
 
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(context.Background())
 	if err != nil {
 		h.log.Warn("pre-generate covers: list libraries failed", "err", err)
 		if record {
-			_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), "error", "读取媒体库失败："+err.Error())
+			_ = h.db.RecordTaskRun(context.Background(), "covers", start.Unix(), time.Now().Unix(), "error", "读取媒体库失败："+err.Error())
 		}
 		return
 	}
@@ -287,18 +288,17 @@ func (h *Handler) preGenerateCovers(record bool, source string) {
 		} else if failed > 0 {
 			status = "partial"
 		}
-		_ = h.db.RecordTaskRun("covers", start.Unix(), time.Now().Unix(), status, detail)
+		_ = h.db.RecordTaskRun(context.Background(), "covers", start.Unix(), time.Now().Unix(), status, detail)
 	}
 	h.log.Info("pre-generate covers done", "source", source, "libraries", len(libs),
 		"done", done, "failed", failed, "dur", time.Since(start).Round(time.Millisecond).String())
 }
 
 // minimalLibraryPoster 生成/复用简约库封面，返回相对 data 的路径和 tag。
+// 只把真正的解码/渲染/写文件放进 coverGenMu：查候选、算签名、stat 已有
+// 封面的读路径不加锁，否则多个客户端同时拉 /Views 会被串行化。
 func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, item *store.Item, err error) {
-	coverGenMu.Lock()
-	defer coverGenMu.Unlock()
-
-	items, err := h.db.LibraryPosterCandidates(lib.ID, 1)
+	items, err := h.db.LibraryPosterCandidates(context.Background(), lib.ID, 1)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -323,6 +323,12 @@ func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, ite
 		return rel, sig[:12], it, nil
 	}
 
+	coverGenMu.Lock()
+	defer coverGenMu.Unlock()
+	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
+		return rel, sig[:12], it, nil
+	}
+
 	start := time.Now()
 	src, err := decodeCoverSource(full)
 	if err != nil {
@@ -343,10 +349,7 @@ func (h *Handler) minimalLibraryPoster(lib *store.Library) (rel, tag string, ite
 // collageLibraryPoster 生成/复用「斜角海报墙」封面：最新 9 张海报排三列，
 // 整体旋转后压在右侧。新条目入库会改变签名，下次请求自动重建。
 func (h *Handler) collageLibraryPoster(lib *store.Library) (rel, tag string, item *store.Item, err error) {
-	coverGenMu.Lock()
-	defer coverGenMu.Unlock()
-
-	items, err := h.db.LibraryPosterCandidates(lib.ID, 9)
+	items, err := h.db.LibraryPosterCandidates(context.Background(), lib.ID, 9)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -372,6 +375,12 @@ func (h *Handler) collageLibraryPoster(lib *store.Library) (rel, tag string, ite
 		return "", "", first, err
 	}
 	dst := filepath.Join(absData, filepath.FromSlash(rel))
+	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
+		return rel, sig[:12], first, nil
+	}
+
+	coverGenMu.Lock()
+	defer coverGenMu.Unlock()
 	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
 		return rel, sig[:12], first, nil
 	}

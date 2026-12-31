@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -50,11 +51,11 @@ func TestPersonImageDownloadAndServe(t *testing.T) {
 // 大库超过 NGi 的 10 万分页上限就会报“分页结果不完整”。
 func TestPersonsScopedByParentId(t *testing.T) {
 	f := newUserFixture(t)
-	libA, err := f.env.db.CreateLibrary("库A", []string{t.TempDir()}, "movies")
+	libA, err := f.env.db.CreateLibrary(context.Background(), "库A", []string{t.TempDir()}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := f.env.db.CreateLibrary("库B", []string{t.TempDir()}, "movies")
+	libB, err := f.env.db.CreateLibrary(context.Background(), "库B", []string{t.TempDir()}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,12 +67,12 @@ func TestPersonsScopedByParentId(t *testing.T) {
 		{libA.ID, "parent-a", "演员A"},
 		{libB.ID, "parent-b", "演员B"},
 	} {
-		if err := f.env.db.UpsertPersons([]store.PersonImage{
+		if err := f.env.db.UpsertPersons(context.Background(), []store.PersonImage{
 			{ID: store.PersonID(x.name), Name: x.name},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.env.db.UpsertItem(&store.Item{
+		if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 			ID: x.id, LibraryID: x.lib, ParentID: x.lib, Type: store.TypeMovie,
 			Name: x.name, SortName: x.name,
 			People: `[{"Name":"` + x.name + `","Type":"Actor"}]`,
@@ -98,18 +99,18 @@ func TestPersonsScopedByParentId(t *testing.T) {
 
 func TestPersonsFavoriteReturnsEmpty(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.UpsertPersons([]store.PersonImage{
+	if err := f.env.db.UpsertPersons(context.Background(), []store.PersonImage{
 		{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Name: "Actor A"},
 		{ID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Name: "Actor B"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// /Persons 只列有演员署名的条目，这里补一条带演员的媒体。
-	lib, err := f.env.db.CreateLibrary("person-test", []string{t.TempDir()}, "movies")
+	lib, err := f.env.db.CreateLibrary(context.Background(), "person-test", []string{t.TempDir()}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "person-test-movie", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "person test", SortName: "person test",
 		People: `[{"Name":"Actor A","Type":"Actor"},{"Name":"Actor B","Type":"Actor"}]`,

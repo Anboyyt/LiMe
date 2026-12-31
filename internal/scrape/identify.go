@@ -40,29 +40,29 @@ func (s *Scraper) Reidentify(itemID, tmdbID string) error {
 		return errors.New("TMDB ID 必须是数字")
 	}
 
-	it, err := s.db.GetItem(itemID)
+	it, err := s.db.GetItem(s.baseCtx(), itemID)
 	if err != nil {
 		return err
 	}
 
 	switch it.Type {
 	case store.TypeMovie:
-		if err := s.db.SetItemTmdbID(it.ID, tmdbID); err != nil {
+		if err := s.db.SetItemTmdbID(s.baseCtx(), it.ID, tmdbID); err != nil {
 			return err
 		}
-		if err := s.db.ResetItemScrape(it.ID); err != nil {
+		if err := s.db.ResetItemScrape(s.baseCtx(), it.ID); err != nil {
 			return err
 		}
 		go s.scrapeIdentified([]string{it.ID}, it.Name)
 	case store.TypeSeries:
-		seasons, err := s.db.SeasonIDsForSeries(it.ID)
+		seasons, err := s.db.SeasonIDsForSeries(s.baseCtx(), it.ID)
 		if err != nil {
 			return err
 		}
-		if err := s.db.SetSeriesTmdbID(it.ID, tmdbID); err != nil {
+		if err := s.db.SetSeriesTmdbID(s.baseCtx(), it.ID, tmdbID); err != nil {
 			return err
 		}
-		if err := s.db.ResetSeriesScrape(it.ID); err != nil {
+		if err := s.db.ResetSeriesScrape(s.baseCtx(), it.ID); err != nil {
 			return err
 		}
 		ids := make([]string, 0, len(seasons)+1)

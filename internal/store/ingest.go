@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // PendingIngest 是一条刚写入、还没发过入库通知的片源。
 // 只取通知需要的字段，条目的标题/演员/海报由调用方用 ItemsByIDs 批量补。
@@ -16,9 +19,9 @@ type PendingIngest struct {
 }
 
 // CountPendingIngest 统计在 cutoff 之前入库、还没通知的片源数量。
-func (d *DB) CountPendingIngest(cutoff int64) (int, error) {
+func (d *DB) CountPendingIngest(ctx context.Context, cutoff int64) (int, error) {
 	var n int
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM media_sources
 WHERE notified_at = 0 AND ingested_at > 0 AND ingested_at <= ?`, cutoff).Scan(&n)
 	return n, err
@@ -26,11 +29,11 @@ WHERE notified_at = 0 AND ingested_at > 0 AND ingested_at <= ?`, cutoff).Scan(&n
 
 // PendingIngestSources 返回最多 limit 条待通知片源，按入库时间正序，
 // 让同一批入库的多个文件尽量落在同一次分组里。
-func (d *DB) PendingIngestSources(cutoff int64, limit int) ([]PendingIngest, error) {
+func (d *DB) PendingIngestSources(ctx context.Context, cutoff int64, limit int) ([]PendingIngest, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT id, item_id, strm_path, file_name, version_name, cloud, size, ingested_at
 FROM media_sources
 WHERE notified_at = 0 AND ingested_at > 0 AND ingested_at <= ?
@@ -57,7 +60,7 @@ LIMIT ?`, cutoff, limit)
 
 // MarkIngestNotified 把一批片源标记成已通知。按 500 个一组更新，
 // 避免超过 SQLite 的变量上限。
-func (d *DB) MarkIngestNotified(ids []string, at time.Time) error {
+func (d *DB) MarkIngestNotified(ctx context.Context, ids []string, at time.Time) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -74,7 +77,7 @@ func (d *DB) MarkIngestNotified(ids []string, at time.Time) error {
 			args = append(args, id)
 		}
 		err := retryBusy(func() error {
-			_, err := d.Exec(
+			_, err := d.ExecContext(ctx,
 				`UPDATE media_sources SET notified_at = ? WHERE id IN (`+
 					placeholders(len(part))+`)`,
 				args...,
@@ -90,8 +93,8 @@ func (d *DB) MarkIngestNotified(ids []string, at time.Time) error {
 
 // MarkAllPendingIngestNotified 用于关闭入库通知或大批量扫描时清空队列，
 // 避免下次打开通知后把历史积压一次刷出来。
-func (d *DB) MarkAllPendingIngestNotified(cutoff int64, at time.Time) (int64, error) {
-	res, err := d.Exec(`
+func (d *DB) MarkAllPendingIngestNotified(ctx context.Context, cutoff int64, at time.Time) (int64, error) {
+	res, err := d.ExecContext(ctx, `
 UPDATE media_sources SET notified_at = ?
 WHERE notified_at = 0 AND ingested_at > 0 AND ingested_at <= ?`, at.Unix(), cutoff)
 	if err != nil {

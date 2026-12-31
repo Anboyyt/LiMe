@@ -19,7 +19,7 @@ func (s *Scraper) RestoreArtwork(ctx context.Context, itemID, kind string) (stri
 	if s == nil || !s.Enabled() {
 		return "", errors.New("未配置 TMDB Key，无法恢复默认封面")
 	}
-	it, err := s.db.GetItem(itemID)
+	it, err := s.db.GetItem(ctx, itemID)
 	if err != nil {
 		return "", err
 	}
@@ -69,7 +69,7 @@ func (s *Scraper) RestoreArtwork(ctx context.Context, itemID, kind string) (stri
 	}
 
 	// 下载成功才替换并解锁；剧集换图会级联季/单集的继承图（见 store.ReplaceArtwork）。
-	oldRel, err := s.db.ReplaceArtwork(itemID, col, rel, false)
+	oldRel, err := s.db.ReplaceArtwork(ctx, itemID, col, rel, false)
 	if err != nil {
 		return "", err
 	}
@@ -78,6 +78,6 @@ func (s *Scraper) RestoreArtwork(ctx context.Context, itemID, kind string) (stri
 	} else {
 		s.removeOldBackdrop(oldRel)
 	}
-	_ = s.db.ClearScrapeFailure(itemID, store.FailurePoster, store.FailureBackdrop)
+	_ = s.db.ClearScrapeFailure(ctx, itemID, store.FailurePoster, store.FailureBackdrop)
 	return rel, nil
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -12,10 +13,10 @@ func TestReplaceMediaSegmentsKeepsManual(t *testing.T) {
 		{ItemID: "ep1", Type: SegmentIntro, StartTicks: 100, EndTicks: 200, Source: "chapter"},
 		{ItemID: "ep1", Type: SegmentOutro, StartTicks: 900, EndTicks: 1000, Source: "chapter"},
 	}
-	if err := db.ReplaceMediaSegments("ep1", segs, "chapter", ""); err != nil {
+	if err := db.ReplaceMediaSegments(context.Background(), "ep1", segs, "chapter", ""); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := db.SegmentAnalysisDone("ep1"); err != nil || !done {
+	if done, err := db.SegmentAnalysisDone(context.Background(), "ep1"); err != nil || !done {
 		t.Fatalf("analysis done = %v, err = %v", done, err)
 	}
 
@@ -25,10 +26,10 @@ func TestReplaceMediaSegmentsKeepsManual(t *testing.T) {
         VALUES ('manual1', 'ep1', 'Intro', 300, 400, 'manual', 1, 0, 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReplaceMediaSegments("ep1", segs[:1], "chapter", ""); err != nil {
+	if err := db.ReplaceMediaSegments(context.Background(), "ep1", segs[:1], "chapter", ""); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.MediaSegmentsForItem("ep1", nil)
+	got, err := db.MediaSegmentsForItem(context.Background(), "ep1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func TestReplaceMediaSegmentsKeepsManual(t *testing.T) {
 	}
 
 	// 类型过滤
-	onlyIntro, err := db.MediaSegmentsForItem("ep1", []string{SegmentIntro})
+	onlyIntro, err := db.MediaSegmentsForItem(context.Background(), "ep1", []string{SegmentIntro})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,18 +59,18 @@ func TestReplaceMediaSegmentsKeepsManual(t *testing.T) {
 func TestFingerprintCandidatesSkipAttemptedAndCoveredSeasons(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
-	if err := db.SetFavorite("u1", "s1", true); err != nil {
+	if err := db.SetFavorite(context.Background(), "u1", "s1", true); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"e1", "e2"} {
-		if err := db.UpsertMediaSource(&MediaSource{
+		if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	cands, err := db.FingerprintCandidates("favorites", 0, 0, 10)
+	cands, err := db.FingerprintCandidates(context.Background(), "favorites", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +79,10 @@ func TestFingerprintCandidatesSkipAttemptedAndCoveredSeasons(t *testing.T) {
 	}
 
 	// 记录一次尝试后，7 天重试窗口内不再重复扫。
-	if err := db.MarkFingerprintRun("s1", 1, "done", "saved=0"); err != nil {
+	if err := db.MarkFingerprintRun(context.Background(), "s1", 1, "done", "saved=0"); err != nil {
 		t.Fatal(err)
 	}
-	cands, err = db.FingerprintCandidates("favorites", 0, time.Now().Add(-time.Hour).Unix(), 10)
+	cands, err = db.FingerprintCandidates(context.Background(), "favorites", 0, time.Now().Add(-time.Hour).Unix(), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +94,12 @@ func TestFingerprintCandidatesSkipAttemptedAndCoveredSeasons(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM segment_fingerprint_runs`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReplaceMediaSegments("e1", []MediaSegment{{
+	if err := db.ReplaceMediaSegments(context.Background(), "e1", []MediaSegment{{
 		ItemID: "e1", Type: SegmentIntro, StartTicks: 100, EndTicks: 200, Source: "chapter",
 	}}, "chapter", ""); err != nil {
 		t.Fatal(err)
 	}
-	cands, err = db.FingerprintCandidates("favorites", 0, 0, 10)
+	cands, err = db.FingerprintCandidates(context.Background(), "favorites", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,30 +113,30 @@ func TestFingerprintCandidatesSkipAttemptedAndCoveredSeasons(t *testing.T) {
 func TestClearFingerprintRunAllowsRetry(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
-	if err := db.SetFavorite("u1", "s1", true); err != nil {
+	if err := db.SetFavorite(context.Background(), "u1", "s1", true); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"e1", "e2"} {
-		if err := db.UpsertMediaSource(&MediaSource{
+		if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.MarkFingerprintRun("s1", 1, "running", ""); err != nil {
+	if err := db.MarkFingerprintRun(context.Background(), "s1", 1, "running", ""); err != nil {
 		t.Fatal(err)
 	}
-	cands, err := db.FingerprintCandidates("favorites", 0, 0, 10)
+	cands, err := db.FingerprintCandidates(context.Background(), "favorites", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cands) != 0 {
 		t.Fatalf("candidates with running run = %+v, want none", cands)
 	}
-	if err := db.ClearFingerprintRun("s1", 1); err != nil {
+	if err := db.ClearFingerprintRun(context.Background(), "s1", 1); err != nil {
 		t.Fatal(err)
 	}
-	cands, err = db.FingerprintCandidates("favorites", 0, 0, 10)
+	cands, err = db.FingerprintCandidates(context.Background(), "favorites", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestFingerprintCandidatesActiveNeedsTenMinutes(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 	for _, id := range []string{"e1", "e2"} {
-		if err := db.UpsertMediaSource(&MediaSource{
+		if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
 		}); err != nil {
 			t.Fatal(err)
@@ -156,10 +157,10 @@ func TestFingerprintCandidatesActiveNeedsTenMinutes(t *testing.T) {
 	}
 
 	// 只看了 5 分钟：老剧不进入自动回填。
-	if err := db.UpsertPlaystate("u1", "e1", 5*60*10_000_000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 5*60*10_000_000, false); err != nil {
 		t.Fatal(err)
 	}
-	cands, err := db.FingerprintCandidates("active", 0, 0, 10)
+	cands, err := db.FingerprintCandidates(context.Background(), "active", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +169,10 @@ func TestFingerprintCandidatesActiveNeedsTenMinutes(t *testing.T) {
 	}
 
 	// 看到 10 分钟以上：整季进入回填。
-	if err := db.UpsertPlaystate("u1", "e1", 10*60*10_000_000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 10*60*10_000_000, false); err != nil {
 		t.Fatal(err)
 	}
-	cands, err = db.FingerprintCandidates("active", 0, 0, 10)
+	cands, err = db.FingerprintCandidates(context.Background(), "active", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestFingerprintCandidatesActiveNeedsTenMinutes(t *testing.T) {
 func TestSegmentBackfillOrder(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e3", LibraryID: "lib", ParentID: "se1", Type: TypeEpisode,
 		Name: "第 3 集", SeriesID: "s1", SeasonID: "se1",
 		IndexNumber: 3, ParentIndexNumber: 1,
@@ -192,21 +193,21 @@ func TestSegmentBackfillOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"e1", "e2", "e3"} {
-		if err := db.UpsertMediaSource(&MediaSource{
+		if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// e1 已看完，e3 看到一半，e2 没看过。
-	if err := db.UpsertPlaystate("u1", "e1", 1000, true); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 1000, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "e3", 500, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e3", 500, false); err != nil {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.SourcesForSeriesSegmentBackfill("s1", 10)
+	srcs, err := db.SourcesForSeriesSegmentBackfill(context.Background(), "s1", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,23 +231,23 @@ func TestPrimarySourcesForItems(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-e1-a", ItemID: "e1", URL: "http://example/e1-a", StrmPath: "/e1-a.strm", SortRank: 0, Size: 100,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-e1-b", ItemID: "e1", URL: "http://example/e1-b", StrmPath: "/e1-b.strm", SortRank: 1, Size: 200,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-e2", ItemID: "e2", URL: "http://example/e2", StrmPath: "/e2.strm", SortRank: 0, Size: 100,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.PrimarySourcesForItems([]string{"e1"})
+	srcs, err := db.PrimarySourcesForItems(context.Background(), []string{"e1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,11 +259,11 @@ func TestPrimarySourcesForItems(t *testing.T) {
 func TestLibraryRuleSkipsSegmentBackfill(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
-	if err := db.SetFavorite("u1", "s1", true); err != nil {
+	if err := db.SetFavorite(context.Background(), "u1", "s1", true); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"e1", "e2"} {
-		if err := db.UpsertMediaSource(&MediaSource{
+		if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 			ID: "src-" + id, ItemID: id, URL: "http://example/" + id, ProbeStatus: "done",
 		}); err != nil {
 			t.Fatal(err)
@@ -272,17 +273,17 @@ func TestLibraryRuleSkipsSegmentBackfill(t *testing.T) {
 	rule := DefaultLibrarySegmentRule("lib")
 	off := false
 	rule.ExtractEnabled = &off
-	if err := db.SaveLibrarySegmentRule(rule); err != nil {
+	if err := db.SaveLibrarySegmentRule(context.Background(), rule); err != nil {
 		t.Fatal(err)
 	}
-	cands, err := db.FingerprintCandidates("favorites", 0, 0, 10)
+	cands, err := db.FingerprintCandidates(context.Background(), "favorites", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cands) != 0 {
 		t.Fatalf("disabled library candidates = %+v, want none", cands)
 	}
-	srcs, err := db.SourcesForSegmentWarmup(0, 10, "favorites")
+	srcs, err := db.SourcesForSegmentWarmup(context.Background(), 0, 10, "favorites")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,10 +292,10 @@ func TestLibraryRuleSkipsSegmentBackfill(t *testing.T) {
 	}
 
 	// 恢复默认后重新进入回填范围。
-	if err := db.DeleteLibrarySegmentRule("lib"); err != nil {
+	if err := db.DeleteLibrarySegmentRule(context.Background(), "lib"); err != nil {
 		t.Fatal(err)
 	}
-	cands, err = db.FingerprintCandidates("favorites", 0, 0, 10)
+	cands, err = db.FingerprintCandidates(context.Background(), "favorites", 0, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

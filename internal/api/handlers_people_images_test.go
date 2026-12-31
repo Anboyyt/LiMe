@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,7 +15,7 @@ import (
 func TestFillPeopleImagesFromPersonsTable(t *testing.T) {
 	env := newTestEnv(t)
 	id := store.PersonID("井上もも")
-	if err := env.db.UpsertPersons([]store.PersonImage{{
+	if err := env.db.UpsertPersons(context.Background(), []store.PersonImage{{
 		ID:       id,
 		Name:     "井上もも",
 		ImageURL: "uploaded:" + id,
@@ -23,7 +24,7 @@ func TestFillPeopleImagesFromPersonsTable(t *testing.T) {
 	}
 
 	d := &dto.BaseItemDto{People: []dto.PersonDto{{Name: "井上もも", Id: id}}}
-	env.api.fillPeopleImages([]*dto.BaseItemDto{d})
+	env.api.fillPeopleImages(context.Background(), []*dto.BaseItemDto{d})
 
 	want := imageTag("uploaded:" + id)
 	if got := d.People[0].ImageTags["Primary"]; got != want {
@@ -38,12 +39,12 @@ func TestFillPeopleImagesFromPersonsTable(t *testing.T) {
 func TestFillPeopleImagesSkipsPersonWithoutImage(t *testing.T) {
 	env := newTestEnv(t)
 	id := store.PersonID("无头像")
-	if err := env.db.UpsertPersons([]store.PersonImage{{ID: id, Name: "无头像"}}); err != nil {
+	if err := env.db.UpsertPersons(context.Background(), []store.PersonImage{{ID: id, Name: "无头像"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	d := &dto.BaseItemDto{People: []dto.PersonDto{{Name: "无头像", Id: id, Type: "Actor"}}}
-	env.api.fillPeopleImages([]*dto.BaseItemDto{d})
+	env.api.fillPeopleImages(context.Background(), []*dto.BaseItemDto{d})
 	if d.People[0].ImageTags != nil && d.People[0].ImageTags["Primary"] != "" {
 		t.Fatalf("unexpected image tag: %#v", d.People[0].ImageTags)
 	}
@@ -56,12 +57,12 @@ func TestFillPeopleImagesSkipsPersonWithoutImage(t *testing.T) {
 func TestFillPeopleImagesDirectorPlaceholder(t *testing.T) {
 	env := newTestEnv(t)
 	id := store.PersonID("无图导演")
-	if err := env.db.UpsertPersons([]store.PersonImage{{ID: id, Name: "无图导演"}}); err != nil {
+	if err := env.db.UpsertPersons(context.Background(), []store.PersonImage{{ID: id, Name: "无图导演"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	d := &dto.BaseItemDto{People: []dto.PersonDto{{Name: "无图导演", Id: id, Type: "Director"}}}
-	env.api.fillPeopleImages([]*dto.BaseItemDto{d})
+	env.api.fillPeopleImages(context.Background(), []*dto.BaseItemDto{d})
 	if got := d.People[0].ImageTags["Primary"]; got != "default" {
 		t.Fatalf("ImageTags.Primary = %q, want default", got)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -53,11 +54,11 @@ func (r wsReply) one(t *testing.T) sessionEntry {
 func TestWebSocketPlaybackNotifications(t *testing.T) {
 	f := newUserFixture(t)
 
-	lib, err := f.env.db.CreateLibrary("test", []string{os.TempDir()}, "mixed")
+	lib, err := f.env.db.CreateLibrary(context.Background(), "test", []string{os.TempDir()}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID:        "item1",
 		LibraryID: lib.ID,
 		Type:      store.TypeMovie,
@@ -126,11 +127,11 @@ func TestWebSocketPlaybackNotifications(t *testing.T) {
 func TestWebSocketPlaybackNotificationsWithoutSubscription(t *testing.T) {
 	f := newUserFixture(t)
 
-	lib, err := f.env.db.CreateLibrary("test", []string{os.TempDir()}, "mixed")
+	lib, err := f.env.db.CreateLibrary(context.Background(), "test", []string{os.TempDir()}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID:        "item1",
 		LibraryID: lib.ID,
 		Type:      store.TypeMovie,
@@ -218,7 +219,7 @@ func TestStopWithZeroPositionKeepsResumeProgress(t *testing.T) {
 		"ItemId": "item1", "PlaySessionId": "s1", "PositionTicks": 0,
 	})
 
-	states, err := f.env.db.Playstates(f.bob.ID, []string{"item1"})
+	states, err := f.env.db.Playstates(context.Background(), f.bob.ID, []string{"item1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,11 +287,11 @@ func TestPlaybackHistoryAPI(t *testing.T) {
 
 func createMovie(t *testing.T, f *userFixture, id, name string) {
 	t.Helper()
-	lib, err := f.env.db.CreateLibrary("lib-"+id, []string{os.TempDir()}, "mixed")
+	lib, err := f.env.db.CreateLibrary(context.Background(), "lib-"+id, []string{os.TempDir()}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: id, LibraryID: lib.ID, Type: store.TypeMovie, Name: name,
 	}); err != nil {
 		t.Fatal(err)

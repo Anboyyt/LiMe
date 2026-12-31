@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -123,7 +124,7 @@ func TestSearchHints(t *testing.T) {
 // 必须把 Person 条目拼进同一个结果。
 func TestItemsMixedPersonSearch(t *testing.T) {
 	env, tok := seedPersonsEnv(t)
-	if err := env.db.SetSetting("search_person_fallback", "false"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "search_person_fallback", "false"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -141,7 +142,7 @@ func TestItemsMixedPersonSearch(t *testing.T) {
 	}
 
 	// 兜底默认开启：同一请求会额外带出他的作品（1 人物 + 2 部片）。
-	if err := env.db.SetSetting("search_person_fallback", "true"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "search_person_fallback", "true"); err != nil {
 		t.Fatal(err)
 	}
 	getJSON(t, env, tok, "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Video,Person&Limit=50&SearchTerm="+
@@ -173,7 +174,7 @@ func TestSearchPersonFallback(t *testing.T) {
 		Items            []map[string]any
 		TotalRecordCount int
 	}
-	if err := env.db.SetSetting("search_person_fallback", "false"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "search_person_fallback", "false"); err != nil {
 		t.Fatal(err)
 	}
 	getJSON(t, env, tok, path, &res)
@@ -181,7 +182,7 @@ func TestSearchPersonFallback(t *testing.T) {
 		t.Fatalf("fallback off total=%d, want 0", res.TotalRecordCount)
 	}
 
-	if err := env.db.SetSetting("search_person_fallback", "true"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "search_person_fallback", "true"); err != nil {
 		t.Fatal(err)
 	}
 	getJSON(t, env, tok, path, &res)
@@ -233,7 +234,7 @@ func TestSettingsExposePersonFallback(t *testing.T) {
 // 老实现里演员作品和片名「包含」同档，会被 DateCreated/名称排到前面。
 func TestSearchMatchOrderActorVsTitle(t *testing.T) {
 	env, tok := seedPersonsEnv(t)
-	lib, err := env.db.GetItem("m1")
+	lib, err := env.db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,11 +243,11 @@ func TestSearchMatchOrderActorVsTitle(t *testing.T) {
 		for _, it := range items {
 			it.LibraryID = lib.LibraryID
 			it.ParentID = lib.ParentID
-			if err := env.db.UpsertItem(it); err != nil {
+			if err := env.db.UpsertItem(context.Background(), it); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := env.db.UpsertPersons(persons); err != nil {
+		if err := env.db.UpsertPersons(context.Background(), persons); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -267,7 +268,7 @@ func TestSearchMatchOrderActorVsTitle(t *testing.T) {
 		t.Fatalf("default title-first = %v, want 回忆成龙 first", res.Items)
 	}
 
-	if err := env.db.SetSetting("search_match_order", "person"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "search_match_order", "person"); err != nil {
 		t.Fatal(err)
 	}
 	res.Items = nil
@@ -280,7 +281,7 @@ func TestSearchMatchOrderActorVsTitle(t *testing.T) {
 // 三个字的演员名同样不能靠「同档 + 名称排序」压过片名包含。
 func TestSearchMatchOrderThreeCharActor(t *testing.T) {
 	env, tok := seedPersonsEnv(t)
-	lib, err := env.db.GetItem("m1")
+	lib, err := env.db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,11 +290,11 @@ func TestSearchMatchOrderThreeCharActor(t *testing.T) {
 		{ID: "a2", LibraryID: lib.LibraryID, ParentID: lib.ParentID, Type: store.TypeMovie, Name: "B喜剧之王", SortName: "B喜剧之王",
 			People: `[{"Name":"周星驰","Role":"主演","Type":"Actor"}]`},
 	} {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := env.db.UpsertPersons([]store.PersonImage{{ID: store.PersonID("周星驰"), Name: "周星驰"}}); err != nil {
+	if err := env.db.UpsertPersons(context.Background(), []store.PersonImage{{ID: store.PersonID("周星驰"), Name: "周星驰"}}); err != nil {
 		t.Fatal(err)
 	}
 

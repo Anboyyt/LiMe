@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,7 @@ import (
 
 func TestItemsEmbyCompatFilters(t *testing.T) {
 	env, _, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("库", "/strm/lib", "mixed")
+	lib, err := env.db.UpsertLibrary(context.Background(), "库", "/strm/lib", "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +27,7 @@ func TestItemsEmbyCompatFilters(t *testing.T) {
 			SortName: "电影", TmdbID: "310818"},
 	}
 	for _, it := range items {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -21,13 +22,13 @@ func TestSearchByGenreAndGenreFilters(t *testing.T) {
 			Name: "纪录片甲", SortName: "纪录片甲", Genres: `["纪录片"]`, CreatedAt: now},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
 	query := func(q ItemQuery) []string {
 		t.Helper()
-		got, _, err := db.QueryItems(q)
+		got, _, err := db.QueryItems(context.Background(), q)
 		if err != nil {
 			t.Fatalf("query %+v: %v", q, err)
 		}
@@ -97,14 +98,14 @@ func TestNormalizeItemGenresSkipsLocalNFO(t *testing.T) {
 	db := newTestDB(t)
 	seedSearchLibrary(t, db)
 	now := time.Now()
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "刮削片", SortName: "刮削片", TmdbID: "1",
 		Genres: `["Sci-Fi & Fantasy","纪录","剧情"]`, CreatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m2", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "本地片", SortName: "本地片",
 		Genres: `["Sci-Fi & Fantasy"]`, CreatedAt: now,
@@ -112,14 +113,14 @@ func TestNormalizeItemGenresSkipsLocalNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := db.NormalizeItemGenres()
+	n, err := db.NormalizeItemGenres(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
 		t.Fatalf("normalized = %d, want 1", n)
 	}
-	m1, err := db.GetItem("m1")
+	m1, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestNormalizeItemGenresSkipsLocalNFO(t *testing.T) {
 	if !sameStrings(got, []string{"科幻", "奇幻", "纪录片", "剧情"}) {
 		t.Fatalf("m1 genres = %v", got)
 	}
-	m2, err := db.GetItem("m2")
+	m2, err := db.GetItem(context.Background(), "m2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestNormalizeItemGenresSkipsLocalNFO(t *testing.T) {
 		t.Fatalf("old genre rows = %d, want 0", oldRows)
 	}
 	// 第二次调用不应重复处理。
-	if n, err := db.NormalizeItemGenres(); err != nil || n != 0 {
+	if n, err := db.NormalizeItemGenres(context.Background()); err != nil || n != 0 {
 		t.Fatalf("second normalize = %d, %v; want 0, nil", n, err)
 	}
 }

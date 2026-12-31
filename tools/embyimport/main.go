@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -194,7 +195,7 @@ func main() {
 		if v, ok := overrides[u.Name]; ok {
 			want = v
 		}
-		lu, err := lime.GetUserByName(want)
+		lu, err := lime.GetUserByName(context.Background(), want)
 		if errors.Is(err, store.ErrNotFound) {
 			if *dry {
 				fmt.Printf("user %-12s -> %-12s (新建)\n", u.Name, want)
@@ -205,7 +206,7 @@ func main() {
 			if herr != nil {
 				panic(herr)
 			}
-			lu, err = lime.CreateUser(want, hash, false)
+			lu, err = lime.CreateUser(context.Background(), want, hash, false)
 			if err != nil {
 				panic(err)
 			}

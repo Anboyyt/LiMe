@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.8** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.9** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -1014,10 +1014,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.8**。
+当前版本 **v1.24.9**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.9 | 安全加固、性能优化与运维面板模块化：① 安全与稳定——统一安全响应头（CSP `script-src 'self'`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Referrer-Policy: same-origin`），运维面板内联脚本拆出 `/app/theme.js`、`/app/boot-guard.js`，内联 `onerror`/`onload` 改事件委托；`http.Server` 增加 `IdleTimeout` 90s 回收空闲连接；备份目录 0750、备份文件 0600；② 性能与并发——`/health/deep` 数据库探活改单飞（并发请求共用一次 `SELECT 1`，不再误报 503）；默认探测并发 `LIME_PROBE_WORKERS` 2→4；封面生成锁只包解码/渲染/写文件，查候选与已有文件在锁外并做双重检查；settings 表读内存缓存（写穿透、迁移结束清空）；③ context 全链路取消——store 全部查询/写入/事务/批量写入带 `ctx`（客户端断开、请求取消、停机时 SQLite 查询与写事务立即中止），API 传 `r.Context()`，扫描/探测/刮削/定时任务/备份传进程 ctx，`cmd/lime/main.go` 拆出启动辅助函数与可被 ctx 停止的周期协程；④ 运维面板工程化——6516 行单文件 `app.js` 拆为 `/web/ops/` 下 19 个 ES modules（共享可变状态收进 `core.js` 的 `rt`，入口 `app.js` 只 `import './ops/main.js'`；镜像构建给模块 URL 注入 `?v=` 保持 immutable 缓存），新增 `tools/ops-smoke/smoke.mjs` 无头浏览器冒烟（登录 + 11 个路由 + 系统标签 + 用户详情 + 日志筛选）；⑤ 媒体端与运维体验——搜索防抖 300ms、列表短期缓存、日志服务端筛选（`level`/`component`/`q`/`after`）与导出、任务面板增量更新、日志自动跟随、统一 `confirmDialog` 与设置未保存离开提示；静态资源 `style.css?v=157`、`app.js?v=159`、`/app/app.js?v=40` |
 | v1.24.8 | 首次打开即完整媒体信息：`PlaybackInfo` 等待首选片源首次 ffprobe 的上限由 800ms 放宽到 3s（与默认 `LIME_PROBE_SYNC_WAIT` 一致），详情接口 `GET /Items/{id}` 对未探测片源最多同步等待 2s，探测完成后重新读取条目 / 片源 / 轨道并刷新 `DateModified` / `DateLastSaved`；两者只在片源首次探测时等待一次，已探测过的片源直接返回，不影响后续起播与翻页；修复 115 等云盘片源 ffprobe 约 1~2s 时首次详情与播放响应只有文件名解析的基础轨道、SenPlayer 等客户端缓存后不再重取的问题；新增 `item detail probe wait` 慢等待日志 |
 | v1.24.7 | 自定义封面与媒体信息刷新：① 电影 / 剧集封面自定义——媒体界面详情页「更换封面」、运维面板「封面管理」页或任意条目详情均可上传竖版封面与背景图，上传即加锁（迁移 `0081_item_artwork_lock.sql` 新增 `items.poster_locked` / `backdrop_locked`），之后刮削、手动识别、本地 `poster.jpg` 重扫、海报清晰度回填、背景图回填、缺图清理都不会覆盖；剧集换图自动级联到下属季与单集（单集自有剧照、自有背景图保留）；可按 TMDB 一键「恢复默认」并解锁（仅电影 / 剧集，剧集同样级联，无图时清空并解锁）；删除自定义图会解锁并只回收已无条目/合集引用的旧图，APNG 后台转 GIF 回调校验当前路径防并发覆盖；新增管理员接口 `GET /web/api/covers`、`GET /web/api/covers/{itemId}`、`POST /web/api/covers/{itemId}/reset?kind=poster\|backdrop`，迁移 `0082_item_artwork_index.sql` 加已自定义封面局部索引；② 媒体信息刷新——探测成功写入 `items.probed_at`（迁移 `0083_item_probed_at.sql`，存量已探测条目按片源状态时间回填）并计入 `DateModified` / `DateLastSaved`，SenPlayer 等按条目修改时间缓存元数据的客户端在探测完成后能感知变化并重新拉取完整轨道，不再一直显示扫描时按文件名解析的「视频 + 音频」两条基础轨道；静态资源 `/app/app.css?v=45`、`/app/app.js?v=39`、`style.css?v=156`、`app.js?v=158` |
 | v1.24.6 | 定时任务与夜间链路整体优化：① 全局独占门 `nightly.Gate` 改为 FIFO 排队（等锁任务按先后交接锁、取消自动顺延，不再插队），任务面板显示「排队中」及位次（`GateQueued`/`QueuePosition`）；② 每日刮削结束后按固定顺序串行执行「缺图回填 → 封面预生成 → 合集回填」（各自设定时间只作为「不早于」，调度器不再与刮削抢锁），缺图回填同步执行、合集回填排队启动，两者与封面都在拿到锁后才计时并写入 `task_runs`，启动维护与启动补数据也改为串行；③ 修复两个刮削空转：TMDB 没有分级的电影/剧集写入 `rating_checked_at`（30 天错峰复查，TMDB 不存在同样盖章），TMDB 季详情里找不到的本地单集写入 `episode_checked_at`（迁移 `0080_episode_checked.sql`，新剧 7 天、老剧 30 天冷却，重新匹配后清零），不再每晚重复拉取数千条；④ 探测夜间任务 `MaxRun` 改为累计实际工作时间，等锁时间不计入，进程停机时等锁可被取消；⑤ 备份新增可选 gzip 压缩（设置页开关，默认关闭，`BackupToGzip` 流式压缩、`.gz` 纳入保留份数清理）；⑥ 设置页新增调度提示（夜间链顺序与同一时刻多任务错峰建议）、封面预生成时间行，扫描文案区分全量/增量；静态资源 `style.css?v=155`、`app.js?v=156` |

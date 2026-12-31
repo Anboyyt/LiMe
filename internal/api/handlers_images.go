@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
@@ -24,15 +25,15 @@ import (
 // itemImage 提供海报/背景图。图是刮削时下载到 data/images 的本地文件，
 // 不走网盘也不依赖 TMDB 在线可用性。
 func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
-	it, err := h.db.GetItemImageInfo(r.PathValue("itemId"))
+	it, err := h.db.GetItemImageInfo(r.Context(), r.PathValue("itemId"))
 	if err != nil {
 		// 库本身也有 ID，客户端会请求 /Items/{libraryId}/Images/Primary。
-		if lib, lerr := h.db.GetLibrary(r.PathValue("itemId")); lerr == nil {
+		if lib, lerr := h.db.GetLibrary(r.Context(), r.PathValue("itemId")); lerr == nil {
 			h.serveLibraryImage(w, r, lib)
 			return
 		}
 		// 合集（BoxSet）的图存在 collections 表；没有自己的图时用成员图兜底。
-		if c, cerr := h.db.GetCollection(r.PathValue("itemId")); cerr == nil && c != nil {
+		if c, cerr := h.db.GetCollection(r.Context(), r.PathValue("itemId")); cerr == nil && c != nil {
 			h.serveCollectionImage(w, r, c)
 			return
 		}
@@ -43,7 +44,7 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 		}
 		// 演员不是 media item，用独立的 person_images 表兜底。
 		if strings.EqualFold(r.PathValue("imageType"), "primary") {
-			if p, perr := h.db.PersonImageByID(r.PathValue("itemId")); perr == nil {
+			if p, perr := h.db.PersonImageByID(r.Context(), r.PathValue("itemId")); perr == nil {
 				h.servePersonImageFile(w, r, p)
 				return
 			}
@@ -55,8 +56,8 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	// token 只查一次：同时校验库权限和家长分级，避免图片接口每个海报
 	// 请求重复查 UserByToken / LibraryAccess。
 	if tok := parseAuth(r).Token; tok != "" {
-		u, uerr := h.db.UserByToken(tok)
-		if uerr != nil || !h.canAccessLibrary(u, it.LibraryID) || !ratingAllowed(u, it) {
+		u, uerr := h.db.UserByToken(r.Context(), tok)
+		if uerr != nil || !h.canAccessLibrary(r.Context(), u, it.LibraryID) || !ratingAllowed(u, it) {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
@@ -81,7 +82,7 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	//   没有背景图才退回剧集竖版海报
 	// - 季没有自己的图 → Primary 用剧集海报，Backdrop/Thumb 用剧集背景图
 	if it.Type == "Episode" || it.Type == "Season" {
-		if parent := h.seriesImageInfo(it); parent != nil {
+		if parent := h.seriesImageInfo(r.Context(), it); parent != nil {
 			ownStill := it.ImagePath != "" && it.ImagePath != parent.ImagePath
 			switch imageType {
 			case "primary":
@@ -126,10 +127,10 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 
 // seriesImageInfo 找到单集/季所属剧集的图片信息，用于图片端点的回退。
 // 兼容早期单集只写 ParentID（季）不写 SeriesID 的库。
-func (h *Handler) seriesImageInfo(it *store.Item) *store.Item {
+func (h *Handler) seriesImageInfo(ctx context.Context, it *store.Item) *store.Item {
 	id := it.SeriesID
 	if id == "" && it.Type == "Episode" && it.ParentID != "" {
-		if season, err := h.db.GetItemImageInfo(it.ParentID); err == nil {
+		if season, err := h.db.GetItemImageInfo(ctx, it.ParentID); err == nil {
 			id = season.SeriesID
 			if id == "" {
 				id = season.ParentID
@@ -142,7 +143,7 @@ func (h *Handler) seriesImageInfo(it *store.Item) *store.Item {
 	if id == "" {
 		return nil
 	}
-	parent, err := h.db.GetItemImageInfo(id)
+	parent, err := h.db.GetItemImageInfo(ctx, id)
 	if err != nil {
 		return nil
 	}
@@ -185,7 +186,7 @@ func (h *Handler) localMediaImageAllowed(full string) bool {
 	}
 	roots := h.cfg.LibraryRoots
 	if len(roots) == 0 {
-		libs, err := h.db.ListLibraries()
+		libs, err := h.db.ListLibraries(context.Background())
 		if err != nil {
 			return false
 		}

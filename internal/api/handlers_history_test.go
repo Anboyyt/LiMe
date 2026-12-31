@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -12,7 +13,7 @@ import (
 func TestPlaybackHistoryDelete(t *testing.T) {
 	f := newUserFixture(t)
 	for i := 0; i < 3; i++ {
-		if err := f.env.db.AddPlaybackHistory(&store.PlaybackHistory{
+		if err := f.env.db.AddPlaybackHistory(context.Background(), &store.PlaybackHistory{
 			UserID:     f.admin.ID,
 			UserName:   "admin",
 			DeviceName: "test",

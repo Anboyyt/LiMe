@@ -65,22 +65,67 @@ func (b *Buffer) Append(e Entry) {
 
 // Snapshot 返回从新到旧的日志。level 为空表示全部；否则按最低级别过滤。
 func (b *Buffer) Snapshot(limit int, level string) []Entry {
+	return b.Query(Filter{Limit: limit, Level: level})
+}
+
+// Filter 是面板查看日志的查询条件，零值字段表示不过滤。
+type Filter struct {
+	// Limit 是最多返回的条数，<=0 时取 200。
+	Limit int
+	// Level 是最低级别（DEBUG/INFO/WARN/ERROR），空表示全部。
+	Level string
+	// Component 精确匹配 Attrs["component"]，不区分大小写。
+	Component string
+	// Q 是关键词，在 Message 与 "k=v" 属性串里做不区分大小写的子串匹配。
+	Q string
+	// After 只返回时间严格晚于它的条目，用于面板「自动跟随」增量拉取。
+	After time.Time
+}
+
+// Query 按条件返回从新到旧的日志。
+func (b *Buffer) Query(f Filter) []Entry {
+	limit := f.Limit
 	if limit <= 0 {
 		limit = 200
 	}
-	minLevel := parseLevel(level)
+	minLevel := parseLevel(f.Level)
+	comp := strings.ToLower(strings.TrimSpace(f.Component))
+	q := strings.ToLower(strings.TrimSpace(f.Q))
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := make([]Entry, 0, minInt(limit, len(b.entries)))
 	for i := len(b.entries) - 1; i >= 0 && len(out) < limit; i-- {
 		e := b.entries[i]
+		// 条目按时间递增追加：一旦遇到不晚于 After 的条目，更早的都不必再看。
+		if !f.After.IsZero() && !e.Time.After(f.After) {
+			break
+		}
 		if minLevel != nil && levelValue(e.Level) < *minLevel {
+			continue
+		}
+		if comp != "" && strings.ToLower(strings.TrimSpace(e.Attrs["component"])) != comp {
+			continue
+		}
+		if q != "" && !entryMatches(e, q) {
 			continue
 		}
 		out = append(out, e)
 	}
 	return out
+}
+
+// entryMatches 在消息正文与所有 "key=value" 属性里找关键词。
+func entryMatches(e Entry, q string) bool {
+	if strings.Contains(strings.ToLower(e.Message), q) {
+		return true
+	}
+	for k, v := range e.Attrs {
+		if strings.Contains(strings.ToLower(k+"="+v), q) {
+			return true
+		}
+	}
+	return false
 }
 
 func minInt(a, b int) int {

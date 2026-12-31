@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +16,11 @@ import (
 // -> UserItems/Resume -> Items/Latest -> Items/{id}。
 func TestInfuseCompatibilityFlow(t *testing.T) {
 	env, user, _ := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "沙丘2", SortName: "沙丘2", ProductionYear: 2024,
 		PremiereDate: "2024-03-01",

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -42,16 +43,16 @@ func TestCloudDisplayName(t *testing.T) {
 
 func TestStallSourceLabelCloudName(t *testing.T) {
 	h := newStallTestHandler(t)
-	lib, err := h.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := h.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.UpsertItem(&store.Item{
+	if err := h.db.UpsertItem(context.Background(), &store.Item{
 		ID: "i1", LibraryID: lib.ID, Type: store.TypeMovie, Name: "测试片",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.UpsertMediaSource(&store.MediaSource{
+	if err := h.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "i1", URL: "http://host/strm/guangya/drive?file_id=1",
 		Cloud: "guangya", VersionName: "2160p", Container: "mkv",
 	}); err != nil {
@@ -70,22 +71,22 @@ func TestStallSourceLabelCloudName(t *testing.T) {
 
 func TestPlaybackMessageCloudLine(t *testing.T) {
 	h := newStallTestHandler(t)
-	lib, err := h.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := h.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.UpsertItem(&store.Item{
+	if err := h.db.UpsertItem(context.Background(), &store.Item{
 		ID: "i1", LibraryID: lib.ID, Type: store.TypeMovie, Name: "测试片",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.UpsertMediaSource(&store.MediaSource{
+	if err := h.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src115", ItemID: "i1", URL: "http://host/strm/115/drive?file_id=1",
 		Cloud: "115", VersionName: "2160p",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.UpsertMediaSource(&store.MediaSource{
+	if err := h.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "srcgy", ItemID: "i1", URL: "http://host/strm/guangya/drive?file_id=2",
 		Cloud: "guangya", VersionName: "1080p",
 	}); err != nil {

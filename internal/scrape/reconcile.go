@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,12 +32,12 @@ func (s *Scraper) ReconcileImageRefs() (int64, error) {
 	}
 	// 目录整个缺失时每次都核对（不记签名），避免遗漏后来新增的引用。
 	if sig != "missing" {
-		if last, err := s.db.GetSetting(imageRefsSigKey); err == nil && last == sig {
+		if last, err := s.db.GetSetting(s.baseCtx(), imageRefsSigKey); err == nil && last == sig {
 			return 0, nil
 		}
 	}
 
-	refs, err := s.db.ReferencedImagePaths()
+	refs, err := s.db.ReferencedImagePaths(context.Background())
 	if err != nil {
 		return 0, err
 	}
@@ -59,7 +60,7 @@ func (s *Scraper) ReconcileImageRefs() (int64, error) {
 		return 0, nil
 	}
 	sort.Strings(missing)
-	cleared, err := s.db.ClearImageRefs(missing)
+	cleared, err := s.db.ClearImageRefs(s.baseCtx(), missing)
 	if err != nil {
 		return 0, err
 	}
@@ -75,7 +76,7 @@ func (s *Scraper) saveImageRefsSig(sig string) {
 	if sig == "" || sig == "missing" {
 		return
 	}
-	_ = s.db.SetSetting(imageRefsSigKey, sig)
+	_ = s.db.SetSetting(s.baseCtx(), imageRefsSigKey, sig)
 }
 
 // imageDirSig 用目录 mtime+size 作为 images 目录的变更签名。

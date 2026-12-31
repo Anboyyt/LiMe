@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -101,9 +102,9 @@ func (p SourcePreference) Signature() string {
 }
 
 // GetSourcePreference 读取某个作用域的设置；不存在时返回 ok=false。
-func (d *DB) GetSourcePreference(scope, scopeID string) (SourcePreference, bool, error) {
+func (d *DB) GetSourcePreference(ctx context.Context, scope, scopeID string) (SourcePreference, bool, error) {
 	var raw string
-	err := d.QueryRow(
+	err := d.QueryRowContext(ctx,
 		`SELECT prefs FROM source_preferences WHERE scope = ? AND scope_id = ?`,
 		scope, scopeID,
 	).Scan(&raw)
@@ -125,7 +126,7 @@ func (d *DB) GetSourcePreference(scope, scopeID string) (SourcePreference, bool,
 }
 
 // SetSourcePreference 写入并标准化设置。
-func (d *DB) SetSourcePreference(scope, scopeID string, p SourcePreference) error {
+func (d *DB) SetSourcePreference(ctx context.Context, scope, scopeID string, p SourcePreference) error {
 	norm, err := NormalizeSourcePreference(p)
 	if err != nil {
 		return err
@@ -134,7 +135,7 @@ func (d *DB) SetSourcePreference(scope, scopeID string, p SourcePreference) erro
 	if err != nil {
 		return err
 	}
-	_, err = d.Exec(`
+	_, err = d.ExecContext(ctx, `
 INSERT INTO source_preferences (scope, scope_id, prefs, updated_at)
 VALUES (?, ?, ?, ?)
 ON CONFLICT(scope, scope_id) DO UPDATE SET
@@ -145,8 +146,8 @@ ON CONFLICT(scope, scope_id) DO UPDATE SET
 }
 
 // DeleteSourcePreference 删除某个作用域的设置（用户恢复“继承全局”）。
-func (d *DB) DeleteSourcePreference(scope, scopeID string) error {
-	_, err := d.Exec(
+func (d *DB) DeleteSourcePreference(ctx context.Context, scope, scopeID string) error {
+	_, err := d.ExecContext(ctx,
 		`DELETE FROM source_preferences WHERE scope = ? AND scope_id = ?`,
 		scope, scopeID)
 	return err
@@ -154,13 +155,13 @@ func (d *DB) DeleteSourcePreference(scope, scopeID string) error {
 
 // EffectiveSourcePreference 按 user → global → 默认 的顺序取生效规则。
 // 存储损坏时跳过该层，保证播放不受影响。
-func (d *DB) EffectiveSourcePreference(userID string) SourcePreference {
+func (d *DB) EffectiveSourcePreference(ctx context.Context, userID string) SourcePreference {
 	if userID != "" {
-		if p, ok, err := d.GetSourcePreference(SourcePreferenceUser, userID); err == nil && ok {
+		if p, ok, err := d.GetSourcePreference(ctx, SourcePreferenceUser, userID); err == nil && ok {
 			return p
 		}
 	}
-	if p, ok, err := d.GetSourcePreference(SourcePreferenceGlobal, ""); err == nil && ok {
+	if p, ok, err := d.GetSourcePreference(ctx, SourcePreferenceGlobal, ""); err == nil && ok {
 		return p
 	}
 	return DefaultSourcePreference()

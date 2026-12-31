@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ import (
 // 每次都会分配新副本（实测连续 4 次，每次 1 秒左右）。
 func TestPlaybackSessionReusedPerDeviceAndItem(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,10 +24,10 @@ func TestPlaybackSessionReusedPerDeviceAndItem(t *testing.T) {
 		ID: "ps1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "测试剧", SortName: "测试剧",
 	}
-	if err := f.env.db.UpsertItem(it); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "pssrc", ItemID: it.ID, StrmPath: "/strm/ps1.strm",
 		URL: "http://example", Container: "mp4", FileName: "ps1.mp4",
 	}); err != nil {

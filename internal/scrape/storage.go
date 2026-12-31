@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -97,7 +98,7 @@ func (s *Scraper) refreshStorageStats() {
 }
 
 func (s *Scraper) computeStorageStats() (StorageStats, error) {
-	refs, err := s.db.ReferencedImagePaths()
+	refs, err := s.db.ReferencedImagePaths(context.Background())
 	if err != nil {
 		return StorageStats{}, err
 	}
@@ -117,7 +118,7 @@ func (s *Scraper) CleanupStorage() (CleanupResult, error) {
 	if s.maintenanceBusy() {
 		return CleanupResult{}, errors.New("刮削或图片任务进行中")
 	}
-	refs, err := s.db.ReferencedImagePaths()
+	refs, err := s.db.ReferencedImagePaths(context.Background())
 	if err != nil {
 		return CleanupResult{}, err
 	}

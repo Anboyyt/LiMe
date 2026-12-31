@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,25 +15,25 @@ import (
 func TestEpisodeIncludesSeriesPoster(t *testing.T) {
 	env, _, tok := newAuthedEnv(t)
 
-	lib, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeSeries, Name: "My Show", SortName: "my show",
 		ImagePath: "posters/s1.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "se1", LibraryID: lib.ID, ParentID: "s1",
 		Type: store.TypeSeason, Name: "Season 1", SortName: "season 1",
 		SeriesID: "s1", ParentIndexNumber: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: "se1",
 		Type: store.TypeEpisode, Name: "第 1 集", SortName: "0001",
 		SeriesID: "s1", SeasonID: "se1", ParentIndexNumber: 1, IndexNumber: 1,

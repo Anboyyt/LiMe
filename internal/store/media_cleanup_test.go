@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -9,11 +10,11 @@ import (
 // 只删越界条目，多版本、嵌套和别的库都不受影响。
 func TestPruneItemsOutsidePaths(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("测试库", []string{"/strm/A", "/strm/B"}, "mixed")
+	lib, err := db.CreateLibrary(context.Background(), "测试库", []string{"/strm/A", "/strm/B"}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := db.CreateLibrary("别的库", []string{"/strm/C"}, "movies")
+	other, err := db.CreateLibrary(context.Background(), "别的库", []string{"/strm/C"}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func TestPruneItemsOutsidePaths(t *testing.T) {
 		{ID: "mC", LibraryID: other.ID, ParentID: other.ID, Type: TypeMovie, Name: "C 片"},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
@@ -41,7 +42,7 @@ func TestPruneItemsOutsidePaths(t *testing.T) {
 		{ID: "srcC", ItemID: "mC", StrmPath: "/strm/C/c.strm", URL: "http://x/c"},
 	}
 	for _, src := range sources {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatalf("upsert source %s: %v", src.ID, err)
 		}
 	}
@@ -49,11 +50,11 @@ func TestPruneItemsOutsidePaths(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO users (id, name, password_hash, created_at) VALUES ('u1','admin','x',?)`, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "mA", 1234, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "mA", 1234, false); err != nil {
 		t.Fatal(err)
 	}
 
-	res, err := db.PruneItemsOutsidePaths(lib.ID, []string{"/strm/B"})
+	res, err := db.PruneItemsOutsidePaths(context.Background(), lib.ID, []string{"/strm/B"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +107,12 @@ func TestPruneItemsOutsidePaths(t *testing.T) {
 // 库根收窄时（/strm/P -> /strm/P/sub），外层条目清掉，子目录条目保留。
 func TestPruneItemsOutsidePathsNestedKeep(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("嵌套", []string{"/strm/P"}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "嵌套", []string{"/strm/P"}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for id, name := range map[string]string{"outer": "外层", "inner": "内层"} {
-		if err := db.UpsertItem(&Item{ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: name}); err != nil {
+		if err := db.UpsertItem(context.Background(), &Item{ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,12 +120,12 @@ func TestPruneItemsOutsidePathsNestedKeep(t *testing.T) {
 		{ID: "srcOuter", ItemID: "outer", StrmPath: "/strm/P/o.strm", URL: "http://x/o"},
 		{ID: "srcInner", ItemID: "inner", StrmPath: "/strm/P/sub/i.strm", URL: "http://x/i"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	res, err := db.PruneItemsOutsidePaths(lib.ID, []string{"/strm/P/sub"})
+	res, err := db.PruneItemsOutsidePaths(context.Background(), lib.ID, []string{"/strm/P/sub"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,25 +157,25 @@ func TestReassignOrphanPlaystates(t *testing.T) {
 		{ID: "old1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "SONE-266 测试", SortName: "sone-266 测试"},
 		{ID: "new1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "SONE-266 测试", SortName: "sone-266 测试"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-new", ItemID: "new1", URL: "http://example/x", StrmPath: "/strm/new1.strm",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "old1", 12345, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "old1", 12345, false); err != nil {
 		t.Fatal(err)
 	}
 
-	n, err := db.ReassignOrphanPlaystates()
+	n, err := db.ReassignOrphanPlaystates(context.Background())
 	if err != nil || n != 1 {
 		t.Fatalf("moved = %d, %v; want 1", n, err)
 	}
 
-	states, err := db.Playstates("u1", []string{"old1", "new1"})
+	states, err := db.Playstates(context.Background(), "u1", []string{"old1", "new1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,19 +189,19 @@ func TestReassignOrphanPlaystates(t *testing.T) {
 
 func TestDeleteEntryMovie(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("测试", []string{"/strm"}, "mixed")
+	lib, err := db.CreateLibrary(context.Background(), "测试", []string{"/strm"}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "电影"}); err != nil {
+	if err := db.UpsertItem(context.Background(), &Item{ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeMovie, Name: "电影"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"s1", "s2"} {
-		if err := db.UpsertMediaSource(&MediaSource{ID: id, ItemID: "m1", StrmPath: "/strm/" + id + ".strm", URL: "http://x/" + id}); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), &MediaSource{ID: id, ItemID: "m1", StrmPath: "/strm/" + id + ".strm", URL: "http://x/" + id}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	n, err := db.DeleteEntry("m1")
+	n, err := db.DeleteEntry(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestDeleteEntryMovie(t *testing.T) {
 
 func TestDeleteEntryEpisodePrunesEmptyParents(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("测试", []string{"/strm"}, "mixed")
+	lib, err := db.CreateLibrary(context.Background(), "测试", []string{"/strm"}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,11 +232,11 @@ func TestDeleteEntryEpisodePrunesEmptyParents(t *testing.T) {
 		{ID: "e1", LibraryID: lib.ID, ParentID: "se", Type: TypeEpisode, Name: "第 1 集", SeriesID: "s", SeasonID: "se"},
 		{ID: "e2", LibraryID: lib.ID, ParentID: "se", Type: TypeEpisode, Name: "第 2 集", SeriesID: "s", SeasonID: "se"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.DeleteEntry("e1"); err != nil {
+	if _, err := db.DeleteEntry(context.Background(), "e1"); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]bool{"e1": false, "se": true, "s": true, "e2": true} {
@@ -247,7 +248,7 @@ func TestDeleteEntryEpisodePrunesEmptyParents(t *testing.T) {
 			t.Fatalf("%s exists=%v, want %v", id, n > 0, want)
 		}
 	}
-	if _, err := db.DeleteEntry("e2"); err != nil {
+	if _, err := db.DeleteEntry(context.Background(), "e2"); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"e2", "se", "s"} {
@@ -263,7 +264,7 @@ func TestDeleteEntryEpisodePrunesEmptyParents(t *testing.T) {
 
 func TestDeleteEntrySeasonAndSeries(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("测试", []string{"/strm"}, "mixed")
+	lib, err := db.CreateLibrary(context.Background(), "测试", []string{"/strm"}, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,11 +276,11 @@ func TestDeleteEntrySeasonAndSeries(t *testing.T) {
 		{ID: "e2", LibraryID: lib.ID, ParentID: "se1", Type: TypeEpisode, Name: "第 2 集", SeriesID: "s", SeasonID: "se1"},
 		{ID: "e3", LibraryID: lib.ID, ParentID: "se2", Type: TypeEpisode, Name: "第 1 集", SeriesID: "s", SeasonID: "se2"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.DeleteEntry("se1"); err != nil {
+	if _, err := db.DeleteEntry(context.Background(), "se1"); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]bool{"se1": false, "e1": false, "e2": false, "se2": true, "e3": true, "s": true} {
@@ -291,7 +292,7 @@ func TestDeleteEntrySeasonAndSeries(t *testing.T) {
 			t.Fatalf("%s exists=%v, want %v", id, n > 0, want)
 		}
 	}
-	if _, err := db.DeleteEntry("s"); err != nil {
+	if _, err := db.DeleteEntry(context.Background(), "s"); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"s", "se2", "e3"} {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -29,9 +30,9 @@ type ScrapeFailure struct {
 }
 
 // HasScrapeFailure 判断条目是否还有任何失败记录。
-func (d *DB) HasScrapeFailure(itemID string) (bool, error) {
+func (d *DB) HasScrapeFailure(ctx context.Context, itemID string) (bool, error) {
 	var n int
-	err := d.QueryRow(`SELECT COUNT(*) FROM scrape_failures WHERE item_id = ?`, itemID).Scan(&n)
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM scrape_failures WHERE item_id = ?`, itemID).Scan(&n)
 	return n > 0, err
 }
 
@@ -45,8 +46,8 @@ type FailedScrapeItem struct {
 
 // FailedScrapeItems 返回失败表里去重后的条目。删掉的条目不在 items 表里，
 // JOIN 会自然跳过；同一个条目有多条失败（比如 ID + 海报）也只返回一次。
-func (d *DB) FailedScrapeItems() ([]FailedScrapeItem, error) {
-	rows, err := d.Query(`
+func (d *DB) FailedScrapeItems(ctx context.Context) ([]FailedScrapeItem, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT i.id, i.type, i.tmdb_id, i.name
 FROM scrape_failures f
 JOIN items i ON i.id = f.item_id
@@ -79,14 +80,14 @@ type ScrapeHealth struct {
 }
 
 // RecordScrapeFailure 记录（或覆盖）某个条目某类失败。detail 只留前 400 字。
-func (d *DB) RecordScrapeFailure(itemID, kind, detail string) error {
+func (d *DB) RecordScrapeFailure(ctx context.Context, itemID, kind, detail string) error {
 	if itemID == "" || kind == "" {
 		return nil
 	}
 	if len(detail) > 400 {
 		detail = detail[:400]
 	}
-	_, err := d.Exec(
+	_, err := d.ExecContext(ctx,
 		`INSERT INTO scrape_failures(item_id, kind, detail, updated_at)
 		 VALUES(?, ?, ?, ?)
 		 ON CONFLICT(item_id, kind) DO UPDATE SET
@@ -96,12 +97,12 @@ func (d *DB) RecordScrapeFailure(itemID, kind, detail string) error {
 }
 
 // ClearScrapeFailure 清除条目的一类或多类失败记录。kinds 为空时清全部。
-func (d *DB) ClearScrapeFailure(itemID string, kinds ...string) error {
+func (d *DB) ClearScrapeFailure(ctx context.Context, itemID string, kinds ...string) error {
 	if itemID == "" {
 		return nil
 	}
 	if len(kinds) == 0 {
-		_, err := d.Exec(`DELETE FROM scrape_failures WHERE item_id = ?`, itemID)
+		_, err := d.ExecContext(ctx, `DELETE FROM scrape_failures WHERE item_id = ?`, itemID)
 		return err
 	}
 	ph := make([]string, len(kinds))
@@ -111,7 +112,7 @@ func (d *DB) ClearScrapeFailure(itemID string, kinds ...string) error {
 		ph[i] = "?"
 		args = append(args, k)
 	}
-	_, err := d.Exec(
+	_, err := d.ExecContext(ctx,
 		`DELETE FROM scrape_failures WHERE item_id = ? AND kind IN (`+strings.Join(ph, ",")+`)`,
 		args...)
 	return err
@@ -120,9 +121,9 @@ func (d *DB) ClearScrapeFailure(itemID string, kinds ...string) error {
 // PurgeOrphanScrapeFailures 删除条目已经不存在的历史失败记录。
 // 扫描/去重删掉条目时不会级联清理这张表（没有外键），旧版本留下的
 // 失败行会让「待处理」页显示一串裸 item ID，点重试也没有对象。
-func (d *DB) PurgeOrphanScrapeFailures() (int, error) {
+func (d *DB) PurgeOrphanScrapeFailures(ctx context.Context) (int, error) {
 	var has int
-	if err := d.QueryRow(`SELECT EXISTS(
+	if err := d.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM scrape_failures
 		WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = scrape_failures.item_id))`).Scan(&has); err != nil {
 		return 0, err
@@ -130,7 +131,7 @@ func (d *DB) PurgeOrphanScrapeFailures() (int, error) {
 	if has == 0 {
 		return 0, nil
 	}
-	res, err := d.Exec(`
+	res, err := d.ExecContext(ctx, `
 DELETE FROM scrape_failures
 WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = scrape_failures.item_id)`)
 	if err != nil {
@@ -141,8 +142,8 @@ WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = scrape_failures.item_id)`)
 }
 
 // ScrapeFailureCounts 按类型统计失败条目数。
-func (d *DB) ScrapeFailureCounts() (map[string]int, error) {
-	rows, err := d.Query(`SELECT kind, COUNT(*) FROM scrape_failures GROUP BY kind`)
+func (d *DB) ScrapeFailureCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := d.QueryContext(ctx, `SELECT kind, COUNT(*) FROM scrape_failures GROUP BY kind`)
 	if err != nil {
 		return nil, err
 	}
@@ -160,11 +161,11 @@ func (d *DB) ScrapeFailureCounts() (map[string]int, error) {
 }
 
 // ScrapeFailures 返回失败列表（最新的在前），带条目名和第一条片源路径。
-func (d *DB) ScrapeFailures(limit int) ([]ScrapeFailure, error) {
+func (d *DB) ScrapeFailures(ctx context.Context, limit int) ([]ScrapeFailure, error) {
 	if limit <= 0 || limit > 50000 {
 		limit = 5000
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 		SELECT f.item_id,
 		       COALESCE(i.name, ''), COALESCE(i.type, ''), COALESCE(i.tmdb_id, ''),
 		       COALESCE((SELECT s.strm_path FROM media_sources s WHERE s.item_id = i.id LIMIT 1), ''),
@@ -193,9 +194,9 @@ func (d *DB) ScrapeFailures(limit int) ([]ScrapeFailure, error) {
 
 // ScrapeHealth 统计「没 ID / 没刮 / 缺图」的存量条目。这些不是接口报错，
 // 但同样是刮削没覆盖到的地方，报告里一起给出来。
-func (d *DB) ScrapeHealth() (ScrapeHealth, error) {
+func (d *DB) ScrapeHealth(ctx context.Context) (ScrapeHealth, error) {
 	var h ScrapeHealth
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 		SELECT
 		  COALESCE(SUM(CASE WHEN (tmdb_id IS NULL OR tmdb_id = '') AND scraped_at = 0 THEN 1 ELSE 0 END), 0),
 		  COALESCE(SUM(CASE WHEN tmdb_id <> '' AND scraped_at = 0 THEN 1 ELSE 0 END), 0),
@@ -210,11 +211,11 @@ func (d *DB) ScrapeHealth() (ScrapeHealth, error) {
 }
 
 // FailedScrapeItemsPage 按条目 id 游标分页取失败重试候选。
-func (d *DB) FailedScrapeItemsPage(afterID string, limit int) ([]FailedScrapeItem, error) {
+func (d *DB) FailedScrapeItemsPage(ctx context.Context, afterID string, limit int) ([]FailedScrapeItem, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT i.id, i.type, i.tmdb_id, i.name
 FROM scrape_failures f
 JOIN items i ON i.id = f.item_id
@@ -237,9 +238,9 @@ ORDER BY i.id LIMIT ?`, TypeMovie, TypeSeries, TypeSeason, TypeEpisode, afterID,
 }
 
 // CountFailedScrapeItems 返回去重后的失败条目总数。
-func (d *DB) CountFailedScrapeItems() (int, error) {
+func (d *DB) CountFailedScrapeItems(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM (
   SELECT DISTINCT i.id FROM scrape_failures f
   JOIN items i ON i.id = f.item_id

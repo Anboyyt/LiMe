@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -18,7 +19,7 @@ const (
 
 // loadSameStreamSettings 启动时把面板配置读进内存。
 func (h *Handler) loadSameStreamSettings() {
-	mode, _ := h.db.GetSetting(sameModeKey)
+	mode, _ := h.db.GetSetting(context.Background(), sameModeKey)
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "on", "force":
 		mode = "on"
@@ -27,9 +28,9 @@ func (h *Handler) loadSameStreamSettings() {
 	default:
 		mode = "auto"
 	}
-	entries, _ := h.db.GetSetting(sameEntriesKey)
-	hosts, _ := h.db.GetSetting(sameHostsKey)
-	probe, _ := h.db.GetSetting(sameProbeKey)
+	entries, _ := h.db.GetSetting(context.Background(), sameEntriesKey)
+	hosts, _ := h.db.GetSetting(context.Background(), sameHostsKey)
+	probe, _ := h.db.GetSetting(context.Background(), sameProbeKey)
 	h.sameMu.Lock()
 	h.sameMode = mode
 	h.sameEntries = splitProxyEntries(entries)
@@ -56,16 +57,16 @@ func (h *Handler) saveSameStreamSettings(mode, entries, hosts, probe string) err
 		mode = "auto"
 	}
 	probe = strings.TrimRight(strings.TrimSpace(probe), "/")
-	if err := h.db.SetSetting(sameModeKey, mode); err != nil {
+	if err := h.db.SetSetting(context.Background(), sameModeKey, mode); err != nil {
 		return err
 	}
-	if err := h.db.SetSetting(sameEntriesKey, strings.TrimSpace(entries)); err != nil {
+	if err := h.db.SetSetting(context.Background(), sameEntriesKey, strings.TrimSpace(entries)); err != nil {
 		return err
 	}
-	if err := h.db.SetSetting(sameHostsKey, strings.TrimSpace(hosts)); err != nil {
+	if err := h.db.SetSetting(context.Background(), sameHostsKey, strings.TrimSpace(hosts)); err != nil {
 		return err
 	}
-	if err := h.db.SetSetting(sameProbeKey, probe); err != nil {
+	if err := h.db.SetSetting(context.Background(), sameProbeKey, probe); err != nil {
 		return err
 	}
 	h.sameMu.Lock()

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,13 +15,13 @@ import (
 // ApplicationVersion、RemoteEndPoint。缺任何一项都会退回「第 N 集」或空值。
 func TestSessionSnapshotIncludesCardFields(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/shows", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/shows", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mustUpsert := func(it *store.Item) {
 		t.Helper()
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -38,10 +39,10 @@ func TestSessionSnapshotIncludesCardFields(t *testing.T) {
 		SeriesID: "series1", SeasonID: "season1", RunTimeTicks: 22 * 60 * int64(10_000_000),
 	})
 
-	if err := env.db.UpsertDevice(user.ID, "dev1", "SenPlayer", "iPhone", "192.168.0.102", "6.4.1"); err != nil {
+	if err := env.db.UpsertDevice(context.Background(), user.ID, "dev1", "SenPlayer", "iPhone", "192.168.0.102", "6.4.1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertPlaybackSession(&store.PlaybackSession{
+	if err := env.db.UpsertPlaybackSession(context.Background(), &store.PlaybackSession{
 		ID: "sess1", UserID: user.ID, DeviceID: "dev1", ItemID: "ep1",
 		PositionTicks: 0, UpdatedAt: time.Now(),
 	}); err != nil {

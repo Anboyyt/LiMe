@@ -65,7 +65,7 @@ func (s *Scraper) StopFailedRetry() bool {
 }
 
 func (s *Scraper) runFailedRetry(ctx context.Context) {
-	total, err := s.db.CountFailedScrapeItems()
+	total, err := s.db.CountFailedScrapeItems(ctx)
 	if err != nil {
 		s.finishRetry(err, false)
 		return
@@ -105,7 +105,7 @@ func (s *Scraper) runFailedRetry(ctx context.Context) {
 					s.recordAPIError(it.ID, it.TmdbID, err)
 					s.log.Warn("failed retry still failing",
 						"item", it.ID, "name", it.Name, "tmdb", it.TmdbID, "err", err)
-				} else if still, ferr := s.db.HasScrapeFailure(it.ID); ferr != nil {
+				} else if still, ferr := s.db.HasScrapeFailure(ctx, it.ID); ferr != nil {
 					ok = false
 					s.log.Warn("check retry failure rows failed", "item", it.ID, "err", ferr)
 				} else if still {
@@ -133,7 +133,7 @@ func (s *Scraper) runFailedRetry(ctx context.Context) {
 	var feedErr error
 feed:
 	for {
-		items, qerr := s.db.FailedScrapeItemsPage(afterID, backfillPageSize)
+		items, qerr := s.db.FailedScrapeItemsPage(ctx, afterID, backfillPageSize)
 		if qerr != nil {
 			feedErr = qerr
 			break
@@ -168,7 +168,7 @@ feed:
 // retryOne 按条目类型重新刮削一次。成功时清掉 404/接口错误；
 // 图片下载失败由 scrapeMovie/scrapeSeries 自己记录，不在这里误清。
 func (s *Scraper) retryOne(ctx context.Context, it store.FailedScrapeItem) error {
-	item, err := s.db.GetItem(it.ID)
+	item, err := s.db.GetItem(ctx, it.ID)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func (s *Scraper) retryOne(ctx context.Context, it store.FailedScrapeItem) error
 		if seasonID == "" {
 			seasonID = item.ParentID
 		}
-		season, gerr := s.db.GetItem(seasonID)
+		season, gerr := s.db.GetItem(ctx, seasonID)
 		if gerr != nil {
 			return gerr
 		}
@@ -200,7 +200,7 @@ func (s *Scraper) retryOne(ctx context.Context, it store.FailedScrapeItem) error
 		return nil
 	}
 	if err == nil {
-		_ = s.db.ClearScrapeFailure(item.ID, store.FailureNotFound, store.FailureAPI)
+		_ = s.db.ClearScrapeFailure(ctx, item.ID, store.FailureNotFound, store.FailureAPI)
 	}
 	return err
 }

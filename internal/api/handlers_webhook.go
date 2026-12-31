@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -20,12 +21,12 @@ const ingestWebhookTokenKey = "ingest_webhook_token"
 // webhookConfig 合并面板里的出站 Webhook 设置。
 func (h *Handler) webhookConfig() notify.WebhookConfig {
 	c := notify.WebhookConfig{}
-	if v, err := h.db.GetSetting("webhook_enabled"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "webhook_enabled"); err == nil && v != "" {
 		c.Enabled = v == "true" || v == "1"
 	}
-	c.URL, _ = h.db.GetSetting("webhook_url")
-	c.Secret, _ = h.db.GetSetting("webhook_secret")
-	if v, err := h.db.GetSetting("webhook_events"); err == nil && v != "" {
+	c.URL, _ = h.db.GetSetting(context.Background(), "webhook_url")
+	c.Secret, _ = h.db.GetSetting(context.Background(), "webhook_secret")
+	if v, err := h.db.GetSetting(context.Background(), "webhook_events"); err == nil && v != "" {
 		c.Events = notify.ParseWebhookEvents(v)
 	}
 	return c
@@ -33,7 +34,7 @@ func (h *Handler) webhookConfig() notify.WebhookConfig {
 
 // ingestWebhookToken 返回入站 webhook 的共享 token；没配置时为空。
 func (h *Handler) ingestWebhookToken() string {
-	v, _ := h.db.GetSetting(ingestWebhookTokenKey)
+	v, _ := h.db.GetSetting(context.Background(), ingestWebhookTokenKey)
 	return strings.TrimSpace(v)
 }
 
@@ -205,7 +206,7 @@ func (h *Handler) webhookRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := hex.EncodeToString(buf)
-	if err := h.db.SetSetting(ingestWebhookTokenKey, token); err != nil {
+	if err := h.db.SetSetting(r.Context(), ingestWebhookTokenKey, token); err != nil {
 		writeError(w, http.StatusInternalServerError, "save setting failed")
 		return
 	}
@@ -242,14 +243,14 @@ func (h *Handler) webhookTest(w http.ResponseWriter, r *http.Request) {
 // ingestNotifiedPaths 把外部通知里的路径映射到本地库并增量刷新。
 // 和 /Library/Media/Updated 共用同一套逻辑，source 只用于日志。
 func (h *Handler) ingestNotifiedPaths(paths []string, source string) {
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(context.Background())
 	if err != nil {
 		h.log.Error(source+": list libraries", "err", err)
 		return
 	}
 	localPaths := localizeNotificationPaths(libs, paths)
 	if len(localPaths) > 0 {
-		count, ids, err := h.scanner.RefreshFilesWithIDs(localPaths)
+		count, ids, err := h.scanner.RefreshFilesWithIDs(context.Background(), localPaths)
 		if err != nil {
 			h.log.Error(source+": refresh files", "err", err)
 			return

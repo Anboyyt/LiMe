@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,7 @@ import (
 func seedPersonsEnv(t *testing.T) (*testEnv, string) {
 	t.Helper()
 	env, _, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,11 +28,11 @@ func seedPersonsEnv(t *testing.T) (*testEnv, string) {
 			People: `[{"Name":"Tom Hanks","Role":"主角","Type":"Actor"}]`},
 	}
 	for _, it := range items {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := env.db.UpsertPersons([]store.PersonImage{
+	if err := env.db.UpsertPersons(context.Background(), []store.PersonImage{
 		{ID: store.PersonID("Tom Hanks"), Name: "Tom Hanks", ImageURL: "https://example.com/tom.jpg"},
 		{ID: store.PersonID("Someone Else"), Name: "Someone Else"},
 	}); err != nil {

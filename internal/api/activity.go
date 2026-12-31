@@ -1,6 +1,9 @@
 package api
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // activityTouchInterval 是最近活动刷库的最小间隔。
 // 客户端播放进度 10 秒上报一次，浏览列表也会连续发请求；每次都写库会
@@ -9,13 +12,13 @@ const activityTouchInterval = 5 * time.Minute
 
 // markActivity 在鉴权通过后记录用户和设备的最近活动。
 // 只在 requireUser 里调用，覆盖播放、进度上报、浏览等所有带 token 的请求。
-func (h *Handler) markActivity(userID, deviceID, token string) {
+func (h *Handler) markActivity(ctx context.Context, userID, deviceID, token string) {
 	if h == nil || userID == "" {
 		return
 	}
 	now := time.Now()
 	if h.activityDue("user:"+userID, now) {
-		if err := h.db.TouchActive(userID); err != nil {
+		if err := h.db.TouchActive(ctx, userID); err != nil {
 			h.log.Warn("touch user activity", "user", userID, "err", err)
 		}
 	}
@@ -24,12 +27,12 @@ func (h *Handler) markActivity(userID, deviceID, token string) {
 		return
 	}
 	if deviceID == "" {
-		deviceID = h.db.DeviceIDByToken(token)
+		deviceID = h.db.DeviceIDByToken(ctx, token)
 	}
 	if deviceID == "" {
 		return
 	}
-	if err := h.db.TouchDeviceSeen(userID, deviceID); err != nil {
+	if err := h.db.TouchDeviceSeen(ctx, userID, deviceID); err != nil {
 		h.log.Warn("touch device activity", "user", userID, "device", deviceID, "err", err)
 	}
 }

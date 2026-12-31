@@ -77,12 +77,12 @@ func (h *Handler) diskSummary() []webDisk {
 	add("数据盘", h.cfg.DataDir)
 
 	backup := h.cfg.BackupDir
-	if v, err := h.db.GetSetting("backup_dir"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := h.db.GetSetting(context.Background(), "backup_dir"); err == nil && strings.TrimSpace(v) != "" {
 		backup = v
 	}
 	add("备份盘", backup)
 
-	if libs, err := h.db.ListLibraries(); err == nil {
+	if libs, err := h.db.ListLibraries(context.Background()); err == nil {
 		for _, l := range libs {
 			paths := l.Paths
 			if len(paths) == 0 && l.Path != "" {
@@ -160,7 +160,7 @@ func (h *Handler) cachedStats() (*store.Stats, error) {
 	h.statsMu.Lock()
 	gen := h.statsGen
 	h.statsMu.Unlock()
-	s, err := h.db.Stats()
+	s, err := h.db.Stats(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +184,7 @@ func (h *Handler) triggerStatsRefresh() {
 	gen := h.statsGen
 	h.statsMu.Unlock()
 	go func() {
-		s, err := h.db.Stats()
+		s, err := h.db.Stats(context.Background())
 		h.statsMu.Lock()
 		h.statsRefreshing = false
 		if err == nil && h.statsGen == gen {
@@ -201,7 +201,7 @@ func (h *Handler) refreshStats() {
 	h.statsMu.Lock()
 	gen := h.statsGen
 	h.statsMu.Unlock()
-	s, err := h.db.Stats()
+	s, err := h.db.Stats(context.Background())
 	if err != nil {
 		return
 	}

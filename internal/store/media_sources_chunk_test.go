@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"testing"
 )
@@ -8,7 +9,7 @@ import (
 // MediaSourcesByItems 传入超过单批上限的 ID 时仍能完整返回，按块查询不丢数据。
 func TestMediaSourcesByItemsChunked(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ VALUES (?,?,?,?,0)`, "s"+id, id, "/strm/"+id+".strm", "http://cdn/"+id); err != 
 		t.Fatal(err)
 	}
 
-	got, err := db.MediaSourcesByItems(ids)
+	got, err := db.MediaSourcesByItems(context.Background(), ids)
 	if err != nil {
 		t.Fatal(err)
 	}

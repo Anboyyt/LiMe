@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -124,24 +125,24 @@ func TestFormatSourceNameCustomCompact(t *testing.T) {
 
 func TestSourceNameFormatAPI(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: "http://x/m1",
 		Container: "mkv", FileName: "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv",
 		Size: 598_000_000,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.SaveProbeSuccess("src1", "m1", []store.MediaStream{
+	if err := f.env.db.SaveProbeSuccess(context.Background(), "src1", "m1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Height: 1080, VideoRange: "SDR", FrameRate: 29},
 	}, 0); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"testing"
 
 	"lime/internal/store"
@@ -12,7 +13,7 @@ func TestStreamsForSourcesFollowsItemOrder(t *testing.T) {
 	f := newUserFixture(t)
 	h := f.env.api
 
-	lib, err := f.env.db.UpsertLibrary("动漫", "/strm/动漫", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "动漫", "/strm/动漫", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,23 +24,23 @@ func TestStreamsForSourcesFollowsItemOrder(t *testing.T) {
 			ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeEpisode,
 			Name: id, SortName: id, IndexNumber: i + 1, ParentIndexNumber: 1,
 		}
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 		items = append(items, it)
 		src := &store.MediaSource{ID: "src-" + id, ItemID: id, StrmPath: "/strm/动漫/" + id + ".strm", URL: "http://example"}
 		sourcesByItem[id] = []*store.MediaSource{src}
-		if err := f.env.db.UpsertMediaSource(src); err != nil {
+		if err := f.env.db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.env.db.ReplaceMediaStreams(src.ID, []store.MediaStream{
+		if err := f.env.db.ReplaceMediaStreams(context.Background(), src.ID, []store.MediaStream{
 			{Index: i, Type: "Video", Codec: "h264", Width: 1920, Height: 1080},
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	got := h.streamsForSources(items, sourcesByItem, 2)
+	got := h.streamsForSources(context.Background(), items, sourcesByItem, 2)
 	if len(got) != 2 {
 		t.Fatalf("streams sources = %d, want 2", len(got))
 	}

@@ -45,6 +45,12 @@ type DB struct {
 	// similarCache 缓存相似推荐结果，短 TTL，减少重复详情页的冷读开销。
 	similarMu    sync.Mutex
 	similarCache map[string]similarCacheEntry
+
+	// settingsCache 缓存 settings 表的 key -> value（不存在记为 ""）。库封面、
+	// 合集开关等设置会被 /Views 这类热路径逐库重复读取，缓存后省掉大量
+	// 小查询；只经 GetSetting/SetSetting 访问，写入时同步更新。
+	settingsMu    sync.RWMutex
+	settingsCache map[string]string
 }
 
 // OpenOptions 控制 SQLite 的连接数与页缓存。CacheMB 是每个连接的页缓存，
@@ -116,7 +122,7 @@ func Open(path string, opts ...OpenOptions) (*DB, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
-	return &DB{DB: sqlDB, wdb: wdb}, nil
+	return &DB{DB: sqlDB, wdb: wdb, settingsCache: make(map[string]string)}, nil
 }
 
 // 下面几个方法覆盖内嵌 *sql.DB 的同名方法：写操作统一走单连接写池，
@@ -146,7 +152,7 @@ func (d *DB) Close() error {
 	return err
 }
 
-func (d *DB) Migrate() error {
+func (d *DB) Migrate(ctx context.Context) error {
 	if _, err := d.Exec(
 		`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`,
 	); err != nil {
@@ -201,24 +207,29 @@ func (d *DB) Migrate() error {
 			return err
 		}
 	}
-	if err := d.EnsureItemPersonsIndex(); err != nil {
+	if err := d.EnsureItemPersonsIndex(ctx); err != nil {
 		return err
 	}
-	if err := d.EnsureLibraryPersonsIndex(); err != nil {
+	if err := d.EnsureLibraryPersonsIndex(ctx); err != nil {
 		return err
 	}
-	if err := d.EnsureItemGenresIndex(); err != nil {
+	if err := d.EnsureItemGenresIndex(ctx); err != nil {
 		return err
 	}
-	if err := d.EnsureItemSimFlags(); err != nil {
+	if err := d.EnsureItemSimFlags(ctx); err != nil {
 		return err
 	}
-	if err := d.EnsurePlaystatesItemMeta(); err != nil {
+	if err := d.EnsurePlaystatesItemMeta(ctx); err != nil {
 		return err
 	}
-	if err := d.EnsureItemLastContentAdded(); err != nil {
+	if err := d.EnsureItemLastContentAdded(ctx); err != nil {
 		return err
 	}
+	// 迁移 SQL 可能直接改写 settings（例如 0041 更新 segment_scope），
+	// 清掉启动期可能已缓存的值。
+	d.settingsMu.Lock()
+	d.settingsCache = make(map[string]string)
+	d.settingsMu.Unlock()
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -34,19 +35,19 @@ func (h *Handler) itemUserDataTarget(w http.ResponseWriter, r *http.Request) (*s
 			writeError(w, http.StatusForbidden, "Forbidden")
 			return nil, nil, false
 		}
-		u, err := h.db.GetUserByID(id)
+		u, err := h.db.GetUserByID(r.Context(), id)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "user not found")
 			return nil, nil, false
 		}
 		target = u
 	}
-	it, err := h.db.GetItem(r.PathValue("itemId"))
+	it, err := h.db.GetItem(r.Context(), r.PathValue("itemId"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return nil, nil, false
 	}
-	if !h.canAccessLibrary(target, it.LibraryID) || !ratingAllowed(target, it) {
+	if !h.canAccessLibrary(r.Context(), target, it.LibraryID) || !ratingAllowed(target, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return nil, nil, false
 	}
@@ -54,7 +55,7 @@ func (h *Handler) itemUserDataTarget(w http.ResponseWriter, r *http.Request) (*s
 }
 
 func (h *Handler) currentItemUserData(user *store.User, it *store.Item) (*dto.UserItemDataDto, error) {
-	states, err := h.db.Playstates(user.ID, []string{it.ID})
+	states, err := h.db.Playstates(context.Background(), user.ID, []string{it.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -98,21 +99,21 @@ func (h *Handler) updateItemUserData(w http.ResponseWriter, r *http.Request) {
 		if pos < 0 {
 			pos = 0
 		}
-		if err := h.db.UpsertPlaystate(user.ID, it.ID, pos, false); err != nil {
+		if err := h.db.UpsertPlaystate(r.Context(), user.ID, it.ID, pos, false); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		h.playbackInfoCacheInvalidate(user.ID, it.ID)
 	}
 	if p.Played != nil {
-		if err := h.db.SetPlayed(user.ID, it.ID, *p.Played); err != nil {
+		if err := h.db.SetPlayed(r.Context(), user.ID, it.ID, *p.Played); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		h.playbackInfoCacheInvalidate(user.ID, it.ID)
 	}
 	if p.IsFavorite != nil {
-		if err := h.db.SetFavorite(user.ID, it.ID, *p.IsFavorite); err != nil {
+		if err := h.db.SetFavorite(r.Context(), user.ID, it.ID, *p.IsFavorite); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -139,7 +140,7 @@ func (h *Handler) setUserFlag(w http.ResponseWriter, r *http.Request, played boo
 			writeError(w, http.StatusForbidden, "Forbidden")
 			return
 		}
-		u, err := h.db.GetUserByID(id)
+		u, err := h.db.GetUserByID(r.Context(), id)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "user not found")
 			return
@@ -148,21 +149,21 @@ func (h *Handler) setUserFlag(w http.ResponseWriter, r *http.Request, played boo
 	}
 
 	itemID := r.PathValue("itemId")
-	it, err := h.db.GetItem(itemID)
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	if !h.canAccessLibrary(target, it.LibraryID) || !ratingAllowed(target, it) {
+	if !h.canAccessLibrary(r.Context(), target, it.LibraryID) || !ratingAllowed(target, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
 
 	on := r.Method == http.MethodPost
 	if played {
-		err = h.db.SetPlayed(target.ID, itemID, on)
+		err = h.db.SetPlayed(r.Context(), target.ID, itemID, on)
 	} else {
-		err = h.db.SetFavorite(target.ID, itemID, on)
+		err = h.db.SetFavorite(r.Context(), target.ID, itemID, on)
 	}
 	if err != nil {
 		h.log.Error("update user data", "item", itemID, "err", err)
@@ -173,7 +174,7 @@ func (h *Handler) setUserFlag(w http.ResponseWriter, r *http.Request, played boo
 		h.playbackInfoCacheInvalidate(target.ID, itemID)
 	}
 
-	states, err := h.db.Playstates(target.ID, []string{itemID})
+	states, err := h.db.Playstates(r.Context(), target.ID, []string{itemID})
 	if err != nil {
 		h.log.Warn("load playstate", "item", itemID, "err", err)
 	}

@@ -128,25 +128,25 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 		}
 	}
 	posterSize := tmdb.PosterSize
-	if v, err := db.GetSetting(posterSizeKey); err == nil {
+	if v, err := db.GetSetting(context.Background(), posterSizeKey); err == nil {
 		if size, ok := normalizePosterSize(v); ok {
 			posterSize = size
 		}
 	}
 	backdropSize := tmdb.BackdropSize
-	if v, err := db.GetSetting(backdropSizeKey); err == nil {
+	if v, err := db.GetSetting(context.Background(), backdropSizeKey); err == nil {
 		if size, ok := normalizeBackdropSize(v); ok {
 			backdropSize = size
 		}
 	}
 	stillSize := tmdb.StillSize
-	if v, err := db.GetSetting(stillSizeKey); err == nil {
+	if v, err := db.GetSetting(context.Background(), stillSizeKey); err == nil {
 		if size, ok := normalizeStillSize(v); ok {
 			stillSize = size
 		}
 	}
 	episodeStills := false
-	if v, err := db.GetSetting(episodeStillsKey); err == nil {
+	if v, err := db.GetSetting(context.Background(), episodeStillsKey); err == nil {
 		episodeStills = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
 	}
 	s := &Scraper{
@@ -156,7 +156,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Scraper {
 	}
 	s.client.Store(client)
 	// 面板里保存的时长上限优先于环境变量，单位是秒；0 表示不限。
-	if v, err := db.GetSetting(scrapeTimeoutKey); err == nil {
+	if v, err := db.GetSetting(context.Background(), scrapeTimeoutKey); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
 			s.timeout = time.Duration(n) * time.Second
 		}
@@ -194,7 +194,7 @@ func (s *Scraper) SetTimeoutSeconds(n int) error {
 	if n < 0 {
 		n = 0
 	}
-	if err := s.db.SetSetting(scrapeTimeoutKey, strconv.Itoa(n)); err != nil {
+	if err := s.db.SetSetting(s.baseCtx(), scrapeTimeoutKey, strconv.Itoa(n)); err != nil {
 		return err
 	}
 	s.SetTimeout(time.Duration(n) * time.Second)
@@ -280,7 +280,7 @@ func (s *Scraper) SetPosterSize(size string) error {
 	if !ok {
 		return fmt.Errorf("unsupported poster size: %s", size)
 	}
-	if err := s.db.SetSetting(posterSizeKey, v); err != nil {
+	if err := s.db.SetSetting(s.baseCtx(), posterSizeKey, v); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -305,7 +305,7 @@ func (s *Scraper) SetBackdropSize(size string) error {
 	if !ok {
 		return fmt.Errorf("unsupported backdrop size: %s", size)
 	}
-	if err := s.db.SetSetting(backdropSizeKey, v); err != nil {
+	if err := s.db.SetSetting(s.baseCtx(), backdropSizeKey, v); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -330,7 +330,7 @@ func (s *Scraper) SetStillSize(size string) error {
 	if !ok {
 		return fmt.Errorf("unsupported still size: %s", size)
 	}
-	if err := s.db.SetSetting(stillSizeKey, v); err != nil {
+	if err := s.db.SetSetting(s.baseCtx(), stillSizeKey, v); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -353,7 +353,7 @@ func (s *Scraper) SetEpisodeStills(on bool) error {
 	if on {
 		value = "1"
 	}
-	if err := s.db.SetSetting(episodeStillsKey, value); err != nil {
+	if err := s.db.SetSetting(s.baseCtx(), episodeStillsKey, value); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -361,7 +361,7 @@ func (s *Scraper) SetEpisodeStills(on bool) error {
 	s.mu.Unlock()
 
 	if !on {
-		n, err := s.db.RepointEpisodeImagesToSeriesPoster()
+		n, err := s.db.RepointEpisodeImagesToSeriesPoster(context.Background())
 		if err != nil {
 			return err
 		}
@@ -384,7 +384,7 @@ const recheckInterval = 30 * 24 * time.Hour
 
 // loadStatus 恢复上次运行的进度摘要；Running 在进程重启后一律视为 false。
 func (s *Scraper) loadStatus() {
-	raw, err := s.db.GetSetting(scrapeStatusKey)
+	raw, err := s.db.GetSetting(s.baseCtx(), scrapeStatusKey)
 	if err != nil || raw == "" {
 		return
 	}
@@ -419,7 +419,7 @@ func (s *Scraper) saveStatus() {
 	if err != nil {
 		return
 	}
-	_ = s.db.SetSetting(scrapeStatusKey, string(raw))
+	_ = s.db.SetSetting(s.baseCtx(), scrapeStatusKey, string(raw))
 }
 
 // tmdb 返回当前 TMDB 客户端。改 Key/代理时用原子替换，避免和正在跑的请求竞争。
@@ -528,7 +528,7 @@ func (s *Scraper) ScrapeItems(ids []string) (int, error) {
 	seasonEpisodes := make(map[string]map[string]struct{})
 
 	for _, id := range ids {
-		it, err := s.db.GetItem(id)
+		it, err := s.db.GetItem(s.baseCtx(), id)
 		if err != nil {
 			continue
 		}
@@ -541,14 +541,14 @@ func (s *Scraper) ScrapeItems(ids []string) (int, error) {
 			seasons[it.ID] = struct{}{}
 		case store.TypeEpisode:
 			if it.SeriesID != "" {
-				if ser, err := s.db.GetItem(it.SeriesID); err == nil && ser.ScrapedAt == 0 {
+				if ser, err := s.db.GetItem(s.baseCtx(), it.SeriesID); err == nil && ser.ScrapedAt == 0 {
 					series[ser.ID] = struct{}{}
 				}
 			}
 			if it.SeasonID == "" {
 				continue
 			}
-			season, err := s.db.GetItem(it.SeasonID)
+			season, err := s.db.GetItem(s.baseCtx(), it.SeasonID)
 			if err != nil {
 				continue
 			}
@@ -568,7 +568,7 @@ func (s *Scraper) ScrapeItems(ids []string) (int, error) {
 
 	count := 0
 	for id := range series {
-		if it, err := s.db.GetItem(id); err == nil {
+		if it, err := s.db.GetItem(s.baseCtx(), id); err == nil {
 			if err := s.scrapeSeries(ctx, it); err == nil {
 				count++
 			}
@@ -576,7 +576,7 @@ func (s *Scraper) ScrapeItems(ids []string) (int, error) {
 		s.pace()
 	}
 	for id := range seasons {
-		if it, err := s.db.GetItem(id); err == nil {
+		if it, err := s.db.GetItem(s.baseCtx(), id); err == nil {
 			if err := s.scrapeSeason(ctx, it); err == nil {
 				count++
 			}
@@ -584,7 +584,7 @@ func (s *Scraper) ScrapeItems(ids []string) (int, error) {
 		s.pace()
 	}
 	for id, only := range seasonEpisodes {
-		if it, err := s.db.GetItem(id); err == nil {
+		if it, err := s.db.GetItem(s.baseCtx(), id); err == nil {
 			if err := s.scrapeSeasonEpisodes(ctx, it, only); err == nil {
 				count++
 			}
@@ -592,7 +592,7 @@ func (s *Scraper) ScrapeItems(ids []string) (int, error) {
 		s.pace()
 	}
 	for id := range movies {
-		if it, err := s.db.GetItem(id); err == nil {
+		if it, err := s.db.GetItem(s.baseCtx(), id); err == nil {
 			if err := s.scrapeMovie(ctx, it); err == nil {
 				count++
 			}
@@ -618,7 +618,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 	}
 
 	var poster, backdrop, rating string
-	if parent, err := s.db.GetItem(it.ParentID); err == nil {
+	if parent, err := s.db.GetItem(ctx, it.ParentID); err == nil {
 		poster = parent.ImagePath
 		backdrop = parent.BackdropPath
 		rating = parent.OfficialRating
@@ -627,7 +627,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 	updates := make([]store.EpisodeMetadataUpdate, 0, len(only))
 	matched := make(map[string]struct{}, len(only))
 	for _, ep := range sd.Episodes {
-		item, err := s.db.EpisodeByNumber(it.ParentID, seasonNo, ep.EpisodeNumber)
+		item, err := s.db.EpisodeByNumber(ctx, it.ParentID, seasonNo, ep.EpisodeNumber)
 		if err != nil {
 			continue
 		}
@@ -655,7 +655,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 		all = append(all, id)
 	}
 	s.markUnmatchedEpisodes(it, all, matched)
-	return s.db.UpdateEpisodeMetadataMany(updates)
+	return s.db.UpdateEpisodeMetadataMany(ctx, updates)
 }
 
 func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)) (int, error) {
@@ -730,7 +730,7 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 			detail += "：" + note
 		}
 	}
-	_ = s.db.RecordTaskRun(kind, start.Unix(), time.Now().Unix(), status, detail)
+	_ = s.db.RecordTaskRun(s.baseCtx(), kind, start.Unix(), time.Now().Unix(), status, detail)
 
 	s.log.Info(label+" finished", "event", "scrape.finish", "items", processed, "dur", time.Since(start).String(),
 		"err", err, "partial", partial, "note", note)
@@ -831,11 +831,11 @@ func (s *Scraper) runAvatars(ctx context.Context) (int, error) {
 	s.startAt = time.Now()
 	s.mu.Unlock()
 
-	movies, err := s.db.ItemsMissingPeopleAvatars(store.TypeMovie)
+	movies, err := s.db.ItemsMissingPeopleAvatars(ctx, store.TypeMovie)
 	if err != nil {
 		return 0, err
 	}
-	series, err := s.db.ItemsMissingPeopleAvatars(store.TypeSeries)
+	series, err := s.db.ItemsMissingPeopleAvatars(ctx, store.TypeSeries)
 	if err != nil {
 		return 0, err
 	}
@@ -863,72 +863,72 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 
 	checkedBefore := time.Now().Add(-recheckInterval).Unix()
 
-	movies, err := s.db.ItemsForScrape(store.TypeMovie)
+	movies, err := s.db.ItemsForScrape(ctx, store.TypeMovie)
 	if err != nil {
 		return 0, err
 	}
-	series, err := s.db.ItemsForScrape(store.TypeSeries)
+	series, err := s.db.ItemsForScrape(ctx, store.TypeSeries)
 	if err != nil {
 		return 0, err
 	}
-	seasons, err := s.db.ItemsForScrape(store.TypeSeason)
+	seasons, err := s.db.ItemsForScrape(ctx, store.TypeSeason)
 	if err != nil {
 		return 0, err
 	}
 
 	// 已刮过但没时长的条目：老库升级后补一次。
-	missingMovies, err := s.db.ItemsMissingRuntime(store.TypeMovie, checkedBefore)
+	missingMovies, err := s.db.ItemsMissingRuntime(ctx, store.TypeMovie, checkedBefore)
 	if err != nil {
 		return 0, err
 	}
-	missingSeasons, err := s.db.SeriesSeasonsMissingEpisodeRuntime(checkedBefore)
+	missingSeasons, err := s.db.SeriesSeasonsMissingEpisodeRuntime(ctx, checkedBefore)
 	if err != nil {
 		return 0, err
 	}
-	missingGenresMovies, err := s.db.ItemsMissingGenres(store.TypeMovie, checkedBefore)
+	missingGenresMovies, err := s.db.ItemsMissingGenres(ctx, store.TypeMovie, checkedBefore)
 	if err != nil {
 		return 0, err
 	}
-	missingGenresSeries, err := s.db.ItemsMissingGenres(store.TypeSeries, checkedBefore)
+	missingGenresSeries, err := s.db.ItemsMissingGenres(ctx, store.TypeSeries, checkedBefore)
 	if err != nil {
 		return 0, err
 	}
 	// 只有「单集封面=剧照」模式才补存量剧照；继承剧集海报时不需要这份查询。
 	var missingStills []store.SeriesSeason
 	if s.EpisodeStills() {
-		missingStills, err = s.db.SeriesSeasonsMissingEpisodeStill(checkedBefore)
+		missingStills, err = s.db.SeriesSeasonsMissingEpisodeStill(ctx, checkedBefore)
 		if err != nil {
 			return 0, err
 		}
 	}
-	missingRatingsMovies, err := s.db.ItemsMissingOfficialRating(store.TypeMovie, checkedBefore)
+	missingRatingsMovies, err := s.db.ItemsMissingOfficialRating(ctx, store.TypeMovie, checkedBefore)
 	if err != nil {
 		return 0, err
 	}
-	missingRatingsSeries, err := s.db.ItemsMissingOfficialRating(store.TypeSeries, checkedBefore)
+	missingRatingsSeries, err := s.db.ItemsMissingOfficialRating(ctx, store.TypeSeries, checkedBefore)
 	if err != nil {
 		return 0, err
 	}
-	missingAvatarsMovies, err := s.db.ItemsMissingPeopleAvatars(store.TypeMovie)
+	missingAvatarsMovies, err := s.db.ItemsMissingPeopleAvatars(ctx, store.TypeMovie)
 	if err != nil {
 		return 0, err
 	}
-	missingAvatarsSeries, err := s.db.ItemsMissingPeopleAvatars(store.TypeSeries)
+	missingAvatarsSeries, err := s.db.ItemsMissingPeopleAvatars(ctx, store.TypeSeries)
 	if err != nil {
 		return 0, err
 	}
 	// 老库升级后补 ClearLogo：每个电影/剧集只需再请求一次图片列表。
-	missingLogosMovies, err := s.db.ItemsMissingLogo(store.TypeMovie)
+	missingLogosMovies, err := s.db.ItemsMissingLogo(ctx, store.TypeMovie)
 	if err != nil {
 		return 0, err
 	}
-	missingLogosSeries, err := s.db.ItemsMissingLogo(store.TypeSeries)
+	missingLogosSeries, err := s.db.ItemsMissingLogo(ctx, store.TypeSeries)
 	if err != nil {
 		return 0, err
 	}
 
 	// 季已刮过、但后来新增的单集不会被上面的查询覆盖，单独按季补。
-	unscrapedEpisodes, err := s.db.SeasonsWithUnscrapedEpisodes()
+	unscrapedEpisodes, err := s.db.SeasonsWithUnscrapedEpisodes(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -1028,13 +1028,13 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 					if errors.As(err, &nf) {
 						// TMDB 上确实没有这个资源（错误 ID / 不存在的季），
 						// 标记已处理避免每天重试，也不污染 LastError。
-						_ = s.db.RecordScrapeFailure(j.item.ID, store.FailureNotFound,
+						_ = s.db.RecordScrapeFailure(ctx, j.item.ID, store.FailureNotFound,
 							notFoundDetail(j.item.TmdbID))
 						if j.kind == 2 {
-							_ = s.db.MarkTreeScraped(j.item.ID)
+							_ = s.db.MarkTreeScraped(ctx, j.item.ID)
 						} else {
 							// 404 也算尝试过，避免补齐队列每天重查同一批死 ID。
-							_ = s.db.UpdateItemMetadata(j.item.ID, store.MetadataUpdate{MetadataChecked: true})
+							_ = s.db.UpdateItemMetadata(ctx, j.item.ID, store.MetadataUpdate{MetadataChecked: true})
 						}
 						s.log.Debug("scrape skipped (tmdb 404)", "event", "scrape.item_404", "item", j.item.ID, "name", j.item.Name)
 						// 404 说明 TMDB 是通的，重置连续失败计数。
@@ -1043,7 +1043,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 						// 预算用完后余下的请求会被立即取消，不算 TMDB 出错，
 						// 也不写 failures 表，下次运行会重新处理。
 					} else {
-						_ = s.db.RecordScrapeFailure(j.item.ID, store.FailureAPI, err.Error())
+						_ = s.db.RecordScrapeFailure(ctx, j.item.ID, store.FailureAPI, err.Error())
 						s.log.Warn("scrape failed", "event", "scrape.item_fail", "item", j.item.ID, "name", j.item.Name, "err", err)
 						s.noteFailure(err)
 					}
@@ -1115,7 +1115,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 	if err := s.abortErr(); err != nil {
 		return count, err
 	}
-	if n, err := s.db.PropagateSeriesRatings(); err != nil {
+	if n, err := s.db.PropagateSeriesRatings(ctx); err != nil {
 		s.log.Warn("propagate series ratings failed", "err", err)
 	} else {
 		s.log.Info("series ratings propagated", "items", n)
@@ -1144,7 +1144,7 @@ func (s *Scraper) backfillEpisodes(ctx context.Context, groups []store.SeasonEpi
 		if err := s.scrapeSeasonEpisodes(ctx, it, only); err != nil {
 			var nf *tmdb.NotFoundError
 			if errors.As(err, &nf) {
-				_ = s.db.MarkTreeScraped(g.SeasonID)
+				_ = s.db.MarkTreeScraped(ctx, g.SeasonID)
 				s.log.Info("episode backfill skipped (tmdb 404)", "season", g.SeasonID)
 			} else {
 				s.log.Warn("backfill episodes failed",
@@ -1204,11 +1204,11 @@ func (s *Scraper) markUnmatchedEpisodes(season *store.Item, all []string, matche
 	}
 	var createdAt time.Time
 	if season.ParentID != "" {
-		if series, err := s.db.GetItem(season.ParentID); err == nil {
+		if series, err := s.db.GetItem(s.baseCtx(), season.ParentID); err == nil {
 			createdAt = series.CreatedAt
 		}
 	}
-	if err := s.db.MarkEpisodesChecked(ids, episodeCheckStamp(createdAt, time.Now())); err != nil {
+	if err := s.db.MarkEpisodesChecked(s.baseCtx(), ids, episodeCheckStamp(createdAt, time.Now())); err != nil {
 		s.log.Warn("mark unmatched episodes failed", "season", season.ID, "episodes", len(ids), "err", err)
 	}
 }
@@ -1227,13 +1227,13 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 			var nf *tmdb.NotFoundError
 			if errors.As(err, &nf) {
 				// TMDB 上这个条目不存在：同样记一次检查时间，避免每晚重查死 ID。
-				if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+				if serr := s.db.StampItemRatingCheck(ctx, it.ID, ratingCheckStamp(time.Now())); serr != nil {
 					s.log.Warn("stamp movie rating check failed", "item", it.ID, "err", serr)
 				}
 			}
 		} else if rating := m.Certification(); rating != "" {
 			s.noteSuccess()
-			if err := s.db.UpdateItemRating(it.ID, rating); err != nil {
+			if err := s.db.UpdateItemRating(ctx, it.ID, rating); err != nil {
 				s.log.Warn("update movie rating failed", "item", it.ID, "err", err)
 			} else {
 				count++
@@ -1241,7 +1241,7 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 		} else {
 			s.noteSuccess()
 			// TMDB 没分级也要记一次检查时间（错峰），否则每晚重查同一批。
-			if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+			if serr := s.db.StampItemRatingCheck(ctx, it.ID, ratingCheckStamp(time.Now())); serr != nil {
 				s.log.Warn("stamp movie rating check failed", "item", it.ID, "err", serr)
 			}
 		}
@@ -1259,20 +1259,20 @@ func (s *Scraper) backfillRatings(ctx context.Context, movies, series []*store.I
 			s.noteTMDBError(err)
 			var nf *tmdb.NotFoundError
 			if errors.As(err, &nf) {
-				if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+				if serr := s.db.StampItemRatingCheck(ctx, it.ID, ratingCheckStamp(time.Now())); serr != nil {
 					s.log.Warn("stamp series rating check failed", "item", it.ID, "err", serr)
 				}
 			}
 		} else if rating := tv.ContentRating(); rating != "" {
 			s.noteSuccess()
-			if err := s.db.UpdateItemRating(it.ID, rating); err != nil {
+			if err := s.db.UpdateItemRating(ctx, it.ID, rating); err != nil {
 				s.log.Warn("update series rating failed", "item", it.ID, "err", err)
 			} else {
 				count++
 			}
 		} else {
 			s.noteSuccess()
-			if serr := s.db.StampItemRatingCheck(it.ID, ratingCheckStamp(time.Now())); serr != nil {
+			if serr := s.db.StampItemRatingCheck(ctx, it.ID, ratingCheckStamp(time.Now())); serr != nil {
 				s.log.Warn("stamp series rating check failed", "item", it.ID, "err", serr)
 			}
 		}
@@ -1300,7 +1300,7 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 			if ep.StillPath == "" {
 				continue
 			}
-			item, err := s.db.EpisodeByNumber(ss.SeriesID, ss.Season, ep.EpisodeNumber)
+			item, err := s.db.EpisodeByNumber(ctx, ss.SeriesID, ss.Season, ep.EpisodeNumber)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
@@ -1315,7 +1315,7 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 			if still == "" {
 				continue
 			}
-			if err := s.db.UpdateItemImage(item.ID, still); err != nil {
+			if err := s.db.UpdateItemImage(ctx, item.ID, still); err != nil {
 				s.log.Warn("update episode still failed", "item", item.ID, "err", err)
 				continue
 			}
@@ -1323,7 +1323,7 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 		}
 		// 拿到季详情就算补过一轮；TMDB 这一季没有剧照也不会每天重拉。
 		if ss.SeasonID != "" {
-			_ = s.db.MarkSeasonStillsChecked(ss.SeasonID)
+			_ = s.db.MarkSeasonStillsChecked(ctx, ss.SeasonID)
 		}
 		s.advance()
 		s.pace()
@@ -1343,7 +1343,7 @@ func (s *Scraper) backfillGenres(ctx context.Context, movies, series []*store.It
 			s.log.Warn("genres movie failed", "item", it.ID, "err", err)
 		} else {
 			s.savePeople(m.Credits.Cast)
-			if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+			if err := s.db.UpdateItemMetadata(ctx, it.ID, store.MetadataUpdate{
 				MetadataChecked: true,
 				Genres:          genresJSON(m.Genres),
 				People:          peopleJSON(m.Credits.Cast),
@@ -1366,7 +1366,7 @@ func (s *Scraper) backfillGenres(ctx context.Context, movies, series []*store.It
 			s.log.Warn("genres series failed", "item", it.ID, "err", err)
 		} else {
 			s.savePeople(tv.Credits.Cast)
-			if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+			if err := s.db.UpdateItemMetadata(ctx, it.ID, store.MetadataUpdate{
 				MetadataChecked: true,
 				Genres:          genresJSON(tv.Genres),
 				People:          peopleJSON(tv.Credits.Cast),
@@ -1460,7 +1460,7 @@ func (s *Scraper) savePeople(cast []tmdb.Credit) {
 			ImageURL: imageURL,
 		})
 	}
-	if err := s.db.UpsertPersons(people); err != nil {
+	if err := s.db.UpsertPersons(s.baseCtx(), people); err != nil {
 		s.log.Warn("save people failed", "err", err)
 	}
 }
@@ -1503,7 +1503,7 @@ func (s *Scraper) backfillAvatars(ctx context.Context, movies, series []*store.I
 						s.log.Warn("avatar series failed", "item", j.item.ID, "err", err)
 					} else {
 						s.savePeople(tv.Credits.Cast)
-						if err := s.db.UpdateItemPeople(j.item.ID, peopleJSON(tv.Credits.Cast)); err != nil {
+						if err := s.db.UpdateItemPeople(ctx, j.item.ID, peopleJSON(tv.Credits.Cast)); err != nil {
 							s.log.Warn("update series people failed", "item", j.item.ID, "err", err)
 						} else {
 							ok = true
@@ -1515,7 +1515,7 @@ func (s *Scraper) backfillAvatars(ctx context.Context, movies, series []*store.I
 						s.log.Warn("avatar movie failed", "item", j.item.ID, "err", err)
 					} else {
 						s.savePeople(m.Credits.Cast)
-						if err := s.db.UpdateItemPeople(j.item.ID, peopleJSON(m.Credits.Cast)); err != nil {
+						if err := s.db.UpdateItemPeople(ctx, j.item.ID, peopleJSON(m.Credits.Cast)); err != nil {
 							s.log.Warn("update movie people failed", "item", j.item.ID, "err", err)
 						} else {
 							ok = true
@@ -1558,7 +1558,7 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 			s.noteTMDBError(err)
 		} else if ticks := minutesToTicks(m.Runtime); ticks > 0 {
 			s.noteSuccess()
-			if err := s.db.UpdateItemRuntime(it.ID, ticks); err != nil {
+			if err := s.db.UpdateItemRuntime(ctx, it.ID, ticks); err != nil {
 				s.log.Warn("update movie runtime failed", "item", it.ID, "err", err)
 			} else {
 				count++
@@ -1602,7 +1602,7 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 			if ticks <= 0 {
 				continue
 			}
-			item, err := s.db.EpisodeByNumber(ss.SeriesID, ss.Season, ep.EpisodeNumber)
+			item, err := s.db.EpisodeByNumber(ctx, ss.SeriesID, ss.Season, ep.EpisodeNumber)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
@@ -1611,7 +1611,7 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 					"season", ss.Season, "episode", ep.EpisodeNumber, "err", err)
 				continue
 			}
-			if err := s.db.UpdateItemRuntime(item.ID, ticks); err != nil {
+			if err := s.db.UpdateItemRuntime(ctx, item.ID, ticks); err != nil {
 				s.log.Warn("update episode runtime failed", "item", item.ID, "err", err)
 				continue
 			}
@@ -1619,7 +1619,7 @@ func (s *Scraper) backfillRuntime(ctx context.Context, movies []*store.Item, sea
 		}
 		// 拿到季详情就算补过一轮；TMDB 没有单集时长也不会每天重拉整季。
 		if ss.SeasonID != "" {
-			_ = s.db.MarkSeasonRuntimeChecked(ss.SeasonID)
+			_ = s.db.MarkSeasonRuntimeChecked(ctx, ss.SeasonID)
 		}
 		s.advance()
 		s.pace()
@@ -1652,16 +1652,16 @@ func yearFromDate(date string) int {
 func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID string) (string, bool) {
 	path := tmdb.PickLogo(logos, s.cfg.TMDBLanguage)
 	if path == "" {
-		_ = s.db.ClearScrapeFailure(itemID, store.FailureLogo)
+		_ = s.db.ClearScrapeFailure(ctx, itemID, store.FailureLogo)
 		return "", true
 	}
 	rel, err := s.tmdb().DownloadImage(ctx, path, tmdb.LogoSize, s.cfg.DataDir)
 	if err != nil {
 		s.log.Warn("download logo failed", "item", itemID, "err", err)
-		_ = s.db.RecordScrapeFailure(itemID, store.FailureLogo, err.Error())
+		_ = s.db.RecordScrapeFailure(ctx, itemID, store.FailureLogo, err.Error())
 		return "", false
 	}
-	_ = s.db.ClearScrapeFailure(itemID, store.FailureLogo)
+	_ = s.db.ClearScrapeFailure(ctx, itemID, store.FailureLogo)
 	return rel, true
 }
 
@@ -1680,20 +1680,20 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		poster, err = s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download poster failed", "item", it.ID, "err", err)
-			_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+			_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailurePoster, err.Error())
 		} else {
-			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+			_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailurePoster)
 		}
 	}
 
 	incomplete := m.Overview == "" && m.PosterPath == ""
 
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
-	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
+	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureNotFound, store.FailureAPI)
 
 	// 先写标题/简介/海报：背景图（默认 original，可能几 MB）和 logo
 	// 之后再补。否则背景图一慢，客户端连简介和海报都看不到。
-	if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+	if err := s.db.UpdateItemMetadata(ctx, it.ID, store.MetadataUpdate{
 		Overview:        m.Overview,
 		OriginalTitle:   m.OriginalTitle,
 		PremiereDate:    m.ReleaseDate,
@@ -1721,15 +1721,15 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		backdrop, err := s.tmdb().DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-			_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+			_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailureBackdrop, err.Error())
 		} else {
-			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-			_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+			_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureBackdrop)
+			_ = s.db.SetItemImage(ctx, it.ID, "Backdrop", backdrop)
 		}
 	}
 	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
 	if logoChecked {
-		_ = s.db.UpdateItemLogo(it.ID, logo)
+		_ = s.db.UpdateItemLogo(ctx, it.ID, logo)
 	}
 	return nil
 }
@@ -1752,7 +1752,7 @@ func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
 	if !ok {
 		return errors.New("download logo failed")
 	}
-	return s.db.UpdateItemLogo(it.ID, logo)
+	return s.db.UpdateItemLogo(ctx, it.ID, logo)
 }
 
 func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
@@ -1768,19 +1768,19 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		poster, err = s.tmdb().DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download poster failed", "item", it.ID, "err", err)
-			_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+			_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailurePoster, err.Error())
 		} else {
-			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+			_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailurePoster)
 		}
 	}
 
 	incomplete := tv.Overview == "" && tv.PosterPath == ""
 
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
-	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
+	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureNotFound, store.FailureAPI)
 
 	// 和电影一样：先把标题/简介/海报落库，背景图和 logo 随后补。
-	if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+	if err := s.db.UpdateItemMetadata(ctx, it.ID, store.MetadataUpdate{
 		Overview:        tv.Overview,
 		OriginalTitle:   tv.OriginalName,
 		PremiereDate:    tv.FirstAirDate,
@@ -1807,15 +1807,15 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		backdrop, err := s.tmdb().DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-			_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+			_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailureBackdrop, err.Error())
 		} else {
-			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-			_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+			_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureBackdrop)
+			_ = s.db.SetItemImage(ctx, it.ID, "Backdrop", backdrop)
 		}
 	}
 	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
 	if logoChecked {
-		_ = s.db.UpdateItemLogo(it.ID, logo)
+		_ = s.db.UpdateItemLogo(ctx, it.ID, logo)
 	}
 	return nil
 }
@@ -1841,7 +1841,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 
 	// 季没海报时用剧集海报，分级和 logo 也继承剧集
 	var backdrop, rating, logo, seriesPoster string
-	if parent, err := s.db.GetItem(it.ParentID); err == nil {
+	if parent, err := s.db.GetItem(ctx, it.ParentID); err == nil {
 		seriesPoster = parent.ImagePath
 		if poster == "" {
 			poster = parent.ImagePath
@@ -1854,7 +1854,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 	// 季本身没简介、没海报、一集都没有：通常是 TMDB 刚建条目还没人补全，
 	// 和电影/剧集一样暂缓盖章 scraped_at，留给次日重试。
 	incomplete := sd.Overview == "" && sd.PosterPath == "" && len(sd.Episodes) == 0
-	if err := s.db.UpdateItemMetadata(it.ID, store.MetadataUpdate{
+	if err := s.db.UpdateItemMetadata(ctx, it.ID, store.MetadataUpdate{
 		Overview:       sd.Overview,
 		PremiereDate:   sd.AirDate,
 		ImagePath:      poster,
@@ -1875,7 +1875,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 	updates := make([]store.EpisodeMetadataUpdate, 0, len(sd.Episodes))
 	matched := make(map[string]struct{}, len(sd.Episodes))
 	for _, ep := range sd.Episodes {
-		item, err := s.db.EpisodeByNumber(it.ParentID, seasonNo, ep.EpisodeNumber)
+		item, err := s.db.EpisodeByNumber(ctx, it.ParentID, seasonNo, ep.EpisodeNumber)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -1903,12 +1903,12 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		})
 	}
 	// 本地有、TMDB 这一季没有的单集也记一次检查时间，否则会永远留在未刮削候选里。
-	if all, aerr := s.db.EpisodeIDsBySeason(it.ID); aerr == nil {
+	if all, aerr := s.db.EpisodeIDsBySeason(ctx, it.ID); aerr == nil {
 		s.markUnmatchedEpisodes(it, all, matched)
 	} else {
 		s.log.Warn("list season episodes failed", "season", it.ID, "err", aerr)
 	}
-	return s.db.UpdateEpisodeMetadataMany(updates)
+	return s.db.UpdateEpisodeMetadataMany(ctx, updates)
 }
 
 // notFoundDetail 给 404 失败带上当前 TMDB ID，方便用户去 TMDB 对照。
@@ -1924,10 +1924,10 @@ func notFoundDetail(tmdbID string) string {
 func (s *Scraper) recordAPIError(itemID, tmdbID string, err error) {
 	var nf *tmdb.NotFoundError
 	if errors.As(err, &nf) {
-		_ = s.db.RecordScrapeFailure(itemID, store.FailureNotFound, notFoundDetail(tmdbID))
+		_ = s.db.RecordScrapeFailure(s.baseCtx(), itemID, store.FailureNotFound, notFoundDetail(tmdbID))
 		return
 	}
-	_ = s.db.RecordScrapeFailure(itemID, store.FailureAPI, err.Error())
+	_ = s.db.RecordScrapeFailure(s.baseCtx(), itemID, store.FailureAPI, err.Error())
 }
 
 // pace 控制请求频率，别把 TMDB 打挂。

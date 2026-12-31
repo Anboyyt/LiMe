@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"reflect"
 	"testing"
 )
@@ -8,7 +9,7 @@ import (
 func TestSourcePreferenceEffectiveOrder(t *testing.T) {
 	db := newTestDB(t)
 
-	if got := db.EffectiveSourcePreference("u1"); !reflect.DeepEqual(got, DefaultSourcePreference()) {
+	if got := db.EffectiveSourcePreference(context.Background(), "u1"); !reflect.DeepEqual(got, DefaultSourcePreference()) {
 		t.Fatalf("default = %+v", got)
 	}
 
@@ -17,10 +18,10 @@ func TestSourcePreferenceEffectiveOrder(t *testing.T) {
 		Resolution: "range",
 		MaxHeight:  1080,
 	}
-	if err := db.SetSourcePreference(SourcePreferenceGlobal, "", global); err != nil {
+	if err := db.SetSourcePreference(context.Background(), SourcePreferenceGlobal, "", global); err != nil {
 		t.Fatal(err)
 	}
-	got := db.EffectiveSourcePreference("u1")
+	got := db.EffectiveSourcePreference(context.Background(), "u1")
 	want := SourcePreference{
 		RangeOrder: []string{"sdr", "dv", "hdr10+", "hdr10", "hlg", "hdr"},
 		Resolution: "range",
@@ -34,24 +35,24 @@ func TestSourcePreferenceEffectiveOrder(t *testing.T) {
 		RangeOrder: []string{"dv", "hdr10+", "hdr10", "hlg", "hdr", "sdr"},
 		Resolution: "first",
 	}
-	if err := db.SetSourcePreference(SourcePreferenceUser, "u1", user); err != nil {
+	if err := db.SetSourcePreference(context.Background(), SourcePreferenceUser, "u1", user); err != nil {
 		t.Fatal(err)
 	}
-	if got := db.EffectiveSourcePreference("u1"); !reflect.DeepEqual(got, user) {
+	if got := db.EffectiveSourcePreference(context.Background(), "u1"); !reflect.DeepEqual(got, user) {
 		t.Fatalf("user effective = %+v, want %+v", got, user)
 	}
 
-	if err := db.DeleteSourcePreference(SourcePreferenceUser, "u1"); err != nil {
+	if err := db.DeleteSourcePreference(context.Background(), SourcePreferenceUser, "u1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := db.EffectiveSourcePreference("u1"); got.Resolution != "range" || got.MaxHeight != 1080 {
+	if got := db.EffectiveSourcePreference(context.Background(), "u1"); got.Resolution != "range" || got.MaxHeight != 1080 {
 		t.Fatalf("after delete = %+v, want global", got)
 	}
 }
 
 func TestSourcePreferenceRejectsUnknownRange(t *testing.T) {
 	db := newTestDB(t)
-	err := db.SetSourcePreference(SourcePreferenceGlobal, "", SourcePreference{
+	err := db.SetSourcePreference(context.Background(), SourcePreferenceGlobal, "", SourcePreference{
 		RangeOrder: []string{"dv", "imax"},
 	})
 	if err == nil {
@@ -66,7 +67,7 @@ INSERT INTO source_preferences (scope, scope_id, prefs, updated_at)
 VALUES (?, ?, ?, 0)`, SourcePreferenceUser, "u1", `{"RangeOrder":["bogus"]}`); err != nil {
 		t.Fatal(err)
 	}
-	if got := db.EffectiveSourcePreference("u1"); !reflect.DeepEqual(got, DefaultSourcePreference()) {
+	if got := db.EffectiveSourcePreference(context.Background(), "u1"); !reflect.DeepEqual(got, DefaultSourcePreference()) {
 		t.Fatalf("malformed = %+v, want default", got)
 	}
 }

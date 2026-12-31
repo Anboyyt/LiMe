@@ -74,7 +74,7 @@ func (m *Monitor) markInitialDone() {
 
 // Enabled 返回当前生效的开关：数据库设置优先，其次用默认值。
 func (m *Monitor) Enabled() bool {
-	if v, err := m.db.GetSetting("realtime_monitor"); err == nil && v != "" {
+	if v, err := m.db.GetSetting(context.Background(), "realtime_monitor"); err == nil && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			return b
 		}
@@ -84,7 +84,7 @@ func (m *Monitor) Enabled() bool {
 
 // SetEnabled 保存开关并立即启停监控。
 func (m *Monitor) SetEnabled(on bool) error {
-	if err := m.db.SetSetting("realtime_monitor", strconv.FormatBool(on)); err != nil {
+	if err := m.db.SetSetting(context.Background(), "realtime_monitor", strconv.FormatBool(on)); err != nil {
 		return err
 	}
 	if on {

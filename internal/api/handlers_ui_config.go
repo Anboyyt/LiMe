@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 )
@@ -8,7 +9,7 @@ import (
 // seriesViewValue 返回剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
 // 未配置或值非法时按 seasons 处理，保持旧行为。
 func (h *Handler) seriesViewValue() string {
-	v, err := h.db.GetSetting("series_view")
+	v, err := h.db.GetSetting(context.Background(), "series_view")
 	if err != nil {
 		return "seasons"
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -10,13 +11,13 @@ func TestScrapeMetadataSurvivesRescan(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	movie, err := db.GetItem("m1")
+	movie, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	movie.TmdbID = "123"
 
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{
 		Overview:        "剧情简介",
 		OriginalTitle:   "Original",
 		PremiereDate:    "2020-01-02",
@@ -39,11 +40,11 @@ func TestScrapeMetadataSurvivesRescan(t *testing.T) {
 		TmdbID:         "123",
 		ProductionYear: 2020,
 	}
-	if err := db.UpsertItem(rescan); err != nil {
+	if err := db.UpsertItem(context.Background(), rescan); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := db.GetItem("m1")
+	got, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,48 +65,48 @@ func TestMissingRuntimeQueries(t *testing.T) {
 	seedPlaybackFixture(t, db)
 
 	// 电影：刮过但没时长才返回
-	movie, _ := db.GetItem("m1")
+	movie, _ := db.GetItem(context.Background(), "m1")
 	movie.TmdbID = "99"
-	if err := db.UpsertItem(movie); err != nil {
+	if err := db.UpsertItem(context.Background(), movie); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE items SET run_time_ticks = 0 WHERE id = 'm1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{Overview: "x"}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{Overview: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	before := time.Now().Unix()
-	if items, err := db.ItemsMissingRuntime(TypeMovie, before); err != nil || len(items) != 1 {
+	if items, err := db.ItemsMissingRuntime(context.Background(), TypeMovie, before); err != nil || len(items) != 1 {
 		t.Fatalf("missing runtime movies = %v %v", items, err)
 	}
-	if err := db.UpdateItemRuntime("m1", 90*60*10_000_000); err != nil {
+	if err := db.UpdateItemRuntime(context.Background(), "m1", 90*60*10_000_000); err != nil {
 		t.Fatal(err)
 	}
-	if items, err := db.ItemsMissingRuntime(TypeMovie, before); err != nil || len(items) != 0 {
+	if items, err := db.ItemsMissingRuntime(context.Background(), TypeMovie, before); err != nil || len(items) != 0 {
 		t.Fatalf("movie still missing runtime: %v %v", items, err)
 	}
 
 	// 剧集：按季聚合，只返回有已刮削单集的那一季
-	series, _ := db.GetItem("s1")
+	series, _ := db.GetItem(context.Background(), "s1")
 	series.TmdbID = "123"
-	if err := db.UpsertItem(series); err != nil {
+	if err := db.UpsertItem(context.Background(), series); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemMetadata("s1", MetadataUpdate{Overview: "x"}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "s1", MetadataUpdate{Overview: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateEpisodeMetadata("e1", "第一集", "", "", 0, "", "", ""); err != nil {
+	if err := db.UpdateEpisodeMetadata(context.Background(), "e1", "第一集", "", "", 0, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	seasons, err := db.SeriesSeasonsMissingEpisodeRuntime(before)
+	seasons, err := db.SeriesSeasonsMissingEpisodeRuntime(context.Background(), before)
 	if err != nil || len(seasons) != 1 || seasons[0].SeriesID != "s1" || seasons[0].Season != 1 {
 		t.Fatalf("missing runtime seasons = %+v %v", seasons, err)
 	}
-	if err := db.UpdateItemRuntime("e1", 45*60*10_000_000); err != nil {
+	if err := db.UpdateItemRuntime(context.Background(), "e1", 45*60*10_000_000); err != nil {
 		t.Fatal(err)
 	}
-	if seasons, err := db.SeriesSeasonsMissingEpisodeRuntime(before); err != nil || len(seasons) != 0 {
+	if seasons, err := db.SeriesSeasonsMissingEpisodeRuntime(context.Background(), before); err != nil || len(seasons) != 0 {
 		t.Fatalf("season still missing runtime: %+v %v", seasons, err)
 	}
 }
@@ -114,12 +115,12 @@ func TestEpisodeNameSurvivesRescan(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpdateEpisodeMetadata("e1", "真正的剧集标题", "简介", "2020-01-01", 24*60*10_000_000, "images/p.jpg", "images/b.jpg", ""); err != nil {
+	if err := db.UpdateEpisodeMetadata(context.Background(), "e1", "真正的剧集标题", "简介", "2020-01-01", 24*60*10_000_000, "images/p.jpg", "images/b.jpg", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	// 重扫会重新写入「第 1 集」
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID:                "e1",
 		LibraryID:         "lib",
 		ParentID:          "se1",
@@ -134,7 +135,7 @@ func TestEpisodeNameSurvivesRescan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := db.GetItem("e1")
+	got, err := db.GetItem(context.Background(), "e1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,12 +148,12 @@ func TestGenresAndPeopleSurviveRescan(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	movie, _ := db.GetItem("m1")
+	movie, _ := db.GetItem(context.Background(), "m1")
 	movie.TmdbID = "123"
-	if err := db.UpsertItem(movie); err != nil {
+	if err := db.UpsertItem(context.Background(), movie); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{
 		Genres: `["动画","奇幻"]`,
 		People: `[{"Name":"张三","Role":"主角","Type":"Actor"}]`,
 	}); err != nil {
@@ -160,14 +161,14 @@ func TestGenresAndPeopleSurviveRescan(t *testing.T) {
 	}
 
 	// 重扫只带路径信息，不能把类型/演员冲掉
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "电影", SortName: "电影", TmdbID: "123",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := db.GetItem("m1")
+	got, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestGenresAndPeopleSurviveRescan(t *testing.T) {
 		t.Fatalf("metadata wiped: %+v", got)
 	}
 
-	names, err := db.GenreNames()
+	names, err := db.GenreNames(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,53 +191,53 @@ func TestMissingMetadataConverges(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	movie, _ := db.GetItem("m1")
+	movie, _ := db.GetItem(context.Background(), "m1")
 	movie.TmdbID = "99"
-	if err := db.UpsertItem(movie); err != nil {
+	if err := db.UpsertItem(context.Background(), movie); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE items SET run_time_ticks = 0, official_rating = '', genres = '' WHERE id = 'm1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{Overview: "x"}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{Overview: "x"}); err != nil {
 		t.Fatal(err)
 	}
 
 	before := time.Now().Unix()
-	if items, err := db.ItemsMissingOfficialRating(TypeMovie, before); err != nil || len(items) != 1 {
+	if items, err := db.ItemsMissingOfficialRating(context.Background(), TypeMovie, before); err != nil || len(items) != 1 {
 		t.Fatalf("missing ratings = %v %v", items, err)
 	}
-	if items, err := db.ItemsMissingGenres(TypeMovie, before); err != nil || len(items) != 1 {
+	if items, err := db.ItemsMissingGenres(context.Background(), TypeMovie, before); err != nil || len(items) != 1 {
 		t.Fatalf("missing genres = %v %v", items, err)
 	}
-	if items, err := db.ItemsMissingRuntime(TypeMovie, before); err != nil || len(items) != 1 {
+	if items, err := db.ItemsMissingRuntime(context.Background(), TypeMovie, before); err != nil || len(items) != 1 {
 		t.Fatalf("missing runtime = %v %v", items, err)
 	}
 
 	// TMDB 三个字段都返回空，仍要记一次尝试
-	if err := db.UpdateItemRating("m1", ""); err != nil {
+	if err := db.UpdateItemRating(context.Background(), "m1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemRuntime("m1", 0); err != nil {
+	if err := db.UpdateItemRuntime(context.Background(), "m1", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{MetadataChecked: true}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{MetadataChecked: true}); err != nil {
 		t.Fatal(err)
 	}
 
-	if items, err := db.ItemsMissingOfficialRating(TypeMovie, before); err != nil || len(items) != 0 {
+	if items, err := db.ItemsMissingOfficialRating(context.Background(), TypeMovie, before); err != nil || len(items) != 0 {
 		t.Fatalf("ratings not converged: %v %v", items, err)
 	}
-	if items, err := db.ItemsMissingGenres(TypeMovie, before); err != nil || len(items) != 0 {
+	if items, err := db.ItemsMissingGenres(context.Background(), TypeMovie, before); err != nil || len(items) != 0 {
 		t.Fatalf("genres not converged: %v %v", items, err)
 	}
-	if items, err := db.ItemsMissingRuntime(TypeMovie, before); err != nil || len(items) != 0 {
+	if items, err := db.ItemsMissingRuntime(context.Background(), TypeMovie, before); err != nil || len(items) != 0 {
 		t.Fatalf("runtime not converged: %v %v", items, err)
 	}
 
 	// 过了重试间隔还会再试一次
 	later := time.Now().Add(31 * 24 * time.Hour).Unix()
-	if items, err := db.ItemsMissingGenres(TypeMovie, later); err != nil || len(items) != 1 {
+	if items, err := db.ItemsMissingGenres(context.Background(), TypeMovie, later); err != nil || len(items) != 1 {
 		t.Fatalf("genres should retry after interval: %v %v", items, err)
 	}
 }
@@ -246,30 +247,30 @@ func TestMissingSeasonWorkConverges(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	series, _ := db.GetItem("s1")
+	series, _ := db.GetItem(context.Background(), "s1")
 	series.TmdbID = "123"
-	if err := db.UpsertItem(series); err != nil {
+	if err := db.UpsertItem(context.Background(), series); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemMetadata("s1", MetadataUpdate{Overview: "x"}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "s1", MetadataUpdate{Overview: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	// e1 已刮削但无时长
-	if err := db.UpdateEpisodeMetadata("e1", "第一集", "", "", 0, "", "", ""); err != nil {
+	if err := db.UpdateEpisodeMetadata(context.Background(), "e1", "第一集", "", "", 0, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	before := time.Now().Unix()
-	runtimeSeasons, err := db.SeriesSeasonsMissingEpisodeRuntime(before)
+	runtimeSeasons, err := db.SeriesSeasonsMissingEpisodeRuntime(context.Background(), before)
 	if err != nil || len(runtimeSeasons) != 1 || runtimeSeasons[0].SeasonID != "se1" {
 		t.Fatalf("missing runtime = %+v %v", runtimeSeasons, err)
 	}
 
-	if err := db.MarkSeasonRuntimeChecked("se1"); err != nil {
+	if err := db.MarkSeasonRuntimeChecked(context.Background(), "se1"); err != nil {
 		t.Fatal(err)
 	}
 
-	if seasons, err := db.SeriesSeasonsMissingEpisodeRuntime(before); err != nil || len(seasons) != 0 {
+	if seasons, err := db.SeriesSeasonsMissingEpisodeRuntime(context.Background(), before); err != nil || len(seasons) != 0 {
 		t.Fatalf("runtime not converged: %+v %v", seasons, err)
 	}
 }
@@ -279,17 +280,17 @@ func TestItemsForScrape(t *testing.T) {
 	seedPlaybackFixture(t, db)
 
 	// 没有 TMDB ID 的不参与刮削
-	if items, err := db.ItemsForScrape(TypeMovie); err != nil || len(items) != 0 {
+	if items, err := db.ItemsForScrape(context.Background(), TypeMovie); err != nil || len(items) != 0 {
 		t.Fatalf("unexpected items: %v %v", items, err)
 	}
 
-	movie, _ := db.GetItem("m1")
+	movie, _ := db.GetItem(context.Background(), "m1")
 	movie.TmdbID = "123"
-	if err := db.UpsertItem(movie); err != nil {
+	if err := db.UpsertItem(context.Background(), movie); err != nil {
 		t.Fatal(err)
 	}
 
-	items, err := db.ItemsForScrape(TypeMovie)
+	items, err := db.ItemsForScrape(context.Background(), TypeMovie)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,10 +299,10 @@ func TestItemsForScrape(t *testing.T) {
 	}
 
 	// 刮过的不再返回
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{Overview: "x"}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{Overview: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if items, err := db.ItemsForScrape(TypeMovie); err != nil || len(items) != 0 {
+	if items, err := db.ItemsForScrape(context.Background(), TypeMovie); err != nil || len(items) != 0 {
 		t.Fatalf("already scraped item returned: %v %v", items, err)
 	}
 }
@@ -310,7 +311,7 @@ func TestEpisodeByNumber(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	it, err := db.EpisodeByNumber("s1", 1, 2)
+	it, err := db.EpisodeByNumber(context.Background(), "s1", 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +319,7 @@ func TestEpisodeByNumber(t *testing.T) {
 		t.Fatalf("got %s, want e2", it.ID)
 	}
 
-	if _, err := db.EpisodeByNumber("s1", 1, 99); !errors.Is(err, ErrNotFound) {
+	if _, err := db.EpisodeByNumber(context.Background(), "s1", 1, 99); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -328,13 +329,13 @@ func TestScrapeProductionYearFromTMDB(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{
 		PremiereDate:   "2020-12-11",
 		ProductionYear: 2020,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	it, err := db.GetItem("m1")
+	it, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,13 +344,13 @@ func TestScrapeProductionYearFromTMDB(t *testing.T) {
 	}
 
 	// 模拟重扫：目录名年份是 2021，不能覆盖 TMDB 的 2020。
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "电影", ProductionYear: 2021,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	it, err = db.GetItem("m1")
+	it, err = db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,10 +359,10 @@ func TestScrapeProductionYearFromTMDB(t *testing.T) {
 	}
 
 	// 后续刮削没带年份时保持原值。
-	if err := db.UpdateItemMetadata("m1", MetadataUpdate{Overview: "x"}); err != nil {
+	if err := db.UpdateItemMetadata(context.Background(), "m1", MetadataUpdate{Overview: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	it, _ = db.GetItem("m1")
+	it, _ = db.GetItem(context.Background(), "m1")
 	if it.ProductionYear != 2020 {
 		t.Fatalf("after metadata update year = %d, want 2020", it.ProductionYear)
 	}
@@ -373,23 +374,23 @@ func TestRepointEpisodeImagesToSeriesPoster(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.SetItemImage("s1", "primary", "images/series-poster.jpg"); err != nil {
+	if err := db.SetItemImage(context.Background(), "s1", "primary", "images/series-poster.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemImage("e1", "images/old-still.jpg"); err != nil {
+	if err := db.UpdateItemImage(context.Background(), "e1", "images/old-still.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemImage("e2", "images/e2-primary-123.jpg"); err != nil {
+	if err := db.UpdateItemImage(context.Background(), "e2", "images/e2-primary-123.jpg"); err != nil {
 		t.Fatal(err)
 	}
 
-	n, err := db.RepointEpisodeImagesToSeriesPoster()
+	n, err := db.RepointEpisodeImagesToSeriesPoster(context.Background())
 	if err != nil || n != 1 {
 		t.Fatalf("repointed = %d, %v; want 1", n, err)
 	}
 
-	e1, _ := db.GetItem("e1")
-	e2, _ := db.GetItem("e2")
+	e1, _ := db.GetItem(context.Background(), "e1")
+	e2, _ := db.GetItem(context.Background(), "e2")
 	if e1.ImagePath != "images/series-poster.jpg" {
 		t.Fatalf("e1 image = %q, want series poster", e1.ImagePath)
 	}
@@ -403,28 +404,28 @@ func TestMissingEpisodeStillUsesSeriesPoster(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	series, _ := db.GetItem("s1")
+	series, _ := db.GetItem(context.Background(), "s1")
 	series.TmdbID = "123"
-	if err := db.UpsertItem(series); err != nil {
+	if err := db.UpsertItem(context.Background(), series); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetItemImage("s1", "primary", "images/series-poster.jpg"); err != nil {
+	if err := db.SetItemImage(context.Background(), "s1", "primary", "images/series-poster.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateEpisodeMetadata("e1", "第一集", "", "", 0, "images/series-poster.jpg", "", ""); err != nil {
+	if err := db.UpdateEpisodeMetadata(context.Background(), "e1", "第一集", "", "", 0, "images/series-poster.jpg", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	before := time.Now().Unix()
-	seasons, err := db.SeriesSeasonsMissingEpisodeStill(before)
+	seasons, err := db.SeriesSeasonsMissingEpisodeStill(context.Background(), before)
 	if err != nil || len(seasons) != 1 || seasons[0].SeasonID != "se1" {
 		t.Fatalf("missing stills = %+v %v", seasons, err)
 	}
 
-	if err := db.UpdateItemImage("e1", "images/e1-primary-123.jpg"); err != nil {
+	if err := db.UpdateItemImage(context.Background(), "e1", "images/e1-primary-123.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	if seasons, err := db.SeriesSeasonsMissingEpisodeStill(before); err != nil || len(seasons) != 0 {
+	if seasons, err := db.SeriesSeasonsMissingEpisodeStill(context.Background(), before); err != nil || len(seasons) != 0 {
 		t.Fatalf("uploaded cover should not be treated as missing still: %+v %v", seasons, err)
 	}
 }
@@ -433,16 +434,16 @@ func TestSeriesSeasonsForStills(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	series, _ := db.GetItem("s1")
+	series, _ := db.GetItem(context.Background(), "s1")
 	series.TmdbID = "123"
-	if err := db.UpsertItem(series); err != nil {
+	if err := db.UpsertItem(context.Background(), series); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateEpisodeMetadata("e1", "第一集", "", "", 0, "", "", ""); err != nil {
+	if err := db.UpdateEpisodeMetadata(context.Background(), "e1", "第一集", "", "", 0, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
-	seasons, err := db.SeriesSeasonsForStills()
+	seasons, err := db.SeriesSeasonsForStills(context.Background())
 	if err != nil || len(seasons) != 1 || seasons[0].SeasonID != "se1" || seasons[0].TmdbID != "123" {
 		t.Fatalf("seasons = %+v %v", seasons, err)
 	}
@@ -452,17 +453,17 @@ func TestEpisodeStillPaths(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.SetItemImage("s1", "primary", "images/series-poster.jpg"); err != nil {
+	if err := db.SetItemImage(context.Background(), "s1", "primary", "images/series-poster.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemImage("e1", "images/still-old.jpg"); err != nil {
+	if err := db.UpdateItemImage(context.Background(), "e1", "images/still-old.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateItemImage("e2", "images/e2-primary-123.jpg"); err != nil {
+	if err := db.UpdateItemImage(context.Background(), "e2", "images/e2-primary-123.jpg"); err != nil {
 		t.Fatal(err)
 	}
 
-	paths, err := db.EpisodeStillPaths()
+	paths, err := db.EpisodeStillPaths(context.Background())
 	if err != nil || len(paths) != 1 || paths[0] != "images/still-old.jpg" {
 		t.Fatalf("still paths = %v %v", paths, err)
 	}
@@ -472,18 +473,18 @@ func TestResetSeriesScrape(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.SetItemTmdbID("s1", "456"); err != nil {
+	if err := db.SetItemTmdbID(context.Background(), "s1", "456"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE items SET scraped_at = 1 WHERE id IN ('s1','se1','e1')`); err != nil {
 		t.Fatal(err)
 	}
 
-	ids, err := db.SeasonIDsForSeries("s1")
+	ids, err := db.SeasonIDsForSeries(context.Background(), "s1")
 	if err != nil || len(ids) != 1 || ids[0] != "se1" {
 		t.Fatalf("season ids = %v %v", ids, err)
 	}
-	if err := db.ResetSeriesScrape("s1"); err != nil {
+	if err := db.ResetSeriesScrape(context.Background(), "s1"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -494,7 +495,7 @@ func TestResetSeriesScrape(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("%d items still marked scraped", n)
 	}
-	series, _ := db.GetItem("s1")
+	series, _ := db.GetItem(context.Background(), "s1")
 	if series.TmdbID != "456" {
 		t.Fatalf("tmdb id = %q, want 456", series.TmdbID)
 	}

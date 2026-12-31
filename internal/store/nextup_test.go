@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strconv"
 	"testing"
 	"time"
@@ -8,7 +9,7 @@ import (
 
 func seedEpisode(t *testing.T, db *DB, id, seriesID, seasonID string, season, episode int) {
 	t.Helper()
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID:                id,
 		LibraryID:         "lib",
 		ParentID:          seasonID,
@@ -26,7 +27,7 @@ func seedEpisode(t *testing.T, db *DB, id, seriesID, seasonID string, season, ep
 
 func nextUpIDs(t *testing.T, db *DB, userID, seriesID string) []string {
 	t.Helper()
-	items, _, err := db.NextUp(userID, 50, 0, seriesID, nil, 0)
+	items, _, err := db.NextUp(context.Background(), userID, 50, 0, seriesID, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestNextUp(t *testing.T) {
 	}
 
 	// 看完 e1 → 下一集 e2
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
 	if ids := nextUpIDs(t, db, "u1", ""); len(ids) != 1 || ids[0] != "e2" {
@@ -55,7 +56,7 @@ func TestNextUp(t *testing.T) {
 	}
 
 	// e2 看到一半 → 还是 e2
-	if err := db.UpsertPlaystate("u1", "e2", 6000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e2", 6000, false); err != nil {
 		t.Fatal(err)
 	}
 	if ids := nextUpIDs(t, db, "u1", ""); len(ids) != 1 || ids[0] != "e2" {
@@ -63,7 +64,7 @@ func TestNextUp(t *testing.T) {
 	}
 
 	// 看完 e2 → e3
-	if err := db.SetPlayed("u1", "e2", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e2", true); err != nil {
 		t.Fatal(err)
 	}
 	if ids := nextUpIDs(t, db, "u1", ""); len(ids) != 1 || ids[0] != "e3" {
@@ -71,7 +72,7 @@ func TestNextUp(t *testing.T) {
 	}
 
 	// 全看完 → 空
-	if err := db.SetPlayed("u1", "e3", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e3", true); err != nil {
 		t.Fatal(err)
 	}
 	if ids := nextUpIDs(t, db, "u1", ""); len(ids) != 0 {
@@ -89,11 +90,11 @@ func TestNextUpLimit(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
 
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
 
-	items, total, err := db.NextUp("u1", 1, 0, "", nil, 0)
+	items, total, err := db.NextUp(context.Background(), "u1", 1, 0, "", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestNextUpLimit(t *testing.T) {
 		t.Fatalf("limit page: total=%d items=%v", total, items)
 	}
 
-	items, total, err = db.NextUp("u1", 1, 1, "", nil, 0)
+	items, total, err = db.NextUp(context.Background(), "u1", 1, 1, "", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,14 +118,14 @@ func TestNextUpResumable(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
 
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "e2", 6000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e2", 6000, false); err != nil {
 		t.Fatal(err)
 	}
 
-	items, _, err := db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: false})
+	items, _, err := db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestNextUpResumable(t *testing.T) {
 	}
 
 	// 官方默认 true 仍返回看到一半的 e2。
-	items, _, err = db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: true})
+	items, _, err = db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,10 +143,10 @@ func TestNextUpResumable(t *testing.T) {
 	}
 
 	// e2 看完后，resumable=false 应该给出 e3。
-	if err := db.SetPlayed("u1", "e2", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e2", true); err != nil {
 		t.Fatal(err)
 	}
-	items, _, err = db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: false})
+	items, _, err = db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 50, IncludeResumable: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +161,12 @@ func TestNextUpRewatching(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
 	for _, id := range []string{"e1", "e2", "e3"} {
-		if err := db.SetPlayed("u1", id, true); err != nil {
+		if err := db.SetPlayed(context.Background(), "u1", id, true); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	items, _, err := db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50})
+	items, _, err := db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +179,7 @@ func TestNextUpRewatching(t *testing.T) {
 		time.Now().Unix()+10); err != nil {
 		t.Fatal(err)
 	}
-	items, _, err = db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 50, IncludeRewatching: true})
+	items, _, err = db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 50, IncludeRewatching: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,11 +193,11 @@ func TestNextUpDateCutoff(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
 
-	items, _, err := db.NextUpQuery(NextUpOptions{
+	items, _, err := db.NextUpQuery(context.Background(), NextUpOptions{
 		UserID: "u1", Limit: 50, DateCutoff: time.Now().Unix() + 3600,
 	})
 	if err != nil {
@@ -206,7 +207,7 @@ func TestNextUpDateCutoff(t *testing.T) {
 		t.Fatalf("future cutoff = %v, want empty", items)
 	}
 
-	items, _, err = db.NextUpQuery(NextUpOptions{
+	items, _, err = db.NextUpQuery(context.Background(), NextUpOptions{
 		UserID: "u1", Limit: 50, DateCutoff: time.Now().Unix() - 3600,
 	})
 	if err != nil {
@@ -222,10 +223,10 @@ func TestNextUpSeriesIgnoresCutoff(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
-	items, _, err := db.NextUpQuery(NextUpOptions{
+	items, _, err := db.NextUpQuery(context.Background(), NextUpOptions{
 		UserID: "u1", Limit: 50, SeriesID: "s1",
 		DateCutoff: time.Now().Unix() + 3600,
 	})
@@ -243,10 +244,10 @@ func TestNextUpBatchSeriesOrder(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
 	for _, sid := range []string{"s2", "s3"} {
-		if err := db.UpsertItem(&Item{ID: sid, LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: sid, SortName: sid}); err != nil {
+		if err := db.UpsertItem(context.Background(), &Item{ID: sid, LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: sid, SortName: sid}); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.UpsertItem(&Item{ID: sid + "se", LibraryID: "lib", ParentID: sid, Type: TypeSeason, Name: "第 1 季", SeriesID: sid, IndexNumber: 1}); err != nil {
+		if err := db.UpsertItem(context.Background(), &Item{ID: sid + "se", LibraryID: "lib", ParentID: sid, Type: TypeSeason, Name: "第 1 季", SeriesID: sid, IndexNumber: 1}); err != nil {
 			t.Fatal(err)
 		}
 		seedEpisode(t, db, sid+"e1", sid, sid+"se", 1, 1)
@@ -262,7 +263,7 @@ func TestNextUpBatchSeriesOrder(t *testing.T) {
 		{"s3e1", now - 100},
 	}
 	for _, st := range steps {
-		if err := db.SetPlayed("u1", st.item, true); err != nil {
+		if err := db.SetPlayed(context.Background(), "u1", st.item, true); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`UPDATE playstates SET updated_at = ? WHERE user_id = 'u1' AND item_id = ?`, st.at, st.item); err != nil {
@@ -270,7 +271,7 @@ func TestNextUpBatchSeriesOrder(t *testing.T) {
 		}
 	}
 
-	items, total, err := db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 10})
+	items, total, err := db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,17 +292,17 @@ func TestNextUpBatchRewatching(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedEpisode(t, db, "e3", "s1", "se1", 1, 3)
 	for _, sid := range []string{"s2"} {
-		if err := db.UpsertItem(&Item{ID: sid, LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: sid, SortName: sid}); err != nil {
+		if err := db.UpsertItem(context.Background(), &Item{ID: sid, LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: sid, SortName: sid}); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.UpsertItem(&Item{ID: sid + "se", LibraryID: "lib", ParentID: sid, Type: TypeSeason, Name: "第 1 季", SeriesID: sid, IndexNumber: 1}); err != nil {
+		if err := db.UpsertItem(context.Background(), &Item{ID: sid + "se", LibraryID: "lib", ParentID: sid, Type: TypeSeason, Name: "第 1 季", SeriesID: sid, IndexNumber: 1}); err != nil {
 			t.Fatal(err)
 		}
 		seedEpisode(t, db, sid+"e1", sid, sid+"se", 1, 1)
 		seedEpisode(t, db, sid+"e2", sid, sid+"se", 1, 2)
 	}
 	for _, id := range []string{"e1", "e2", "e3", "s2e1", "s2e2"} {
-		if err := db.SetPlayed("u1", id, true); err != nil {
+		if err := db.SetPlayed(context.Background(), "u1", id, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -324,7 +325,7 @@ func TestNextUpBatchRewatching(t *testing.T) {
 		}
 	}
 
-	items, total, err := db.NextUpQuery(NextUpOptions{UserID: "u1", Limit: 10, IncludeRewatching: true})
+	items, total, err := db.NextUpQuery(context.Background(), NextUpOptions{UserID: "u1", Limit: 10, IncludeRewatching: true})
 	if err != nil {
 		t.Fatal(err)
 	}

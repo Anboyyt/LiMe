@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // seedSimilarFixture 建 4 部电影 + 1 部剧集，类型标签和演员交错，
 // 用来验证相似推荐按「类型交集 → 同演员 → 年份」排序，且不跨类型。
@@ -14,7 +17,7 @@ func seedSimilarFixture(t *testing.T, db *DB) {
 		{ID: "m4", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "完全不同", SortName: "m4"},
 	}
 	for _, it := range extra {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
@@ -40,7 +43,7 @@ func TestSimilarItemsRanksAndStaysInType(t *testing.T) {
 	db := newTestDB(t)
 	seedSimilarFixture(t, db)
 
-	items, err := db.SimilarItems("m1", 10)
+	items, err := db.SimilarItems(context.Background(), "m1", 10)
 	if err != nil {
 		t.Fatalf("SimilarItems: %v", err)
 	}
@@ -56,7 +59,7 @@ func TestSimilarItemsRanksAndStaysInType(t *testing.T) {
 	}
 
 	// 剧集只推剧集：s1 没有同类剧集，应返回空而不是电影。
-	series, err := db.SimilarItems("s1", 10)
+	series, err := db.SimilarItems(context.Background(), "s1", 10)
 	if err != nil {
 		t.Fatalf("SimilarItems(series): %v", err)
 	}
@@ -70,7 +73,7 @@ func TestSimilarItemsEpisodeUsesSeries(t *testing.T) {
 	db := newTestDB(t)
 	seedSimilarFixture(t, db)
 
-	items, err := db.SimilarItems("e1", 10)
+	items, err := db.SimilarItems(context.Background(), "e1", 10)
 	if err != nil {
 		t.Fatalf("SimilarItems(episode): %v", err)
 	}
@@ -89,7 +92,7 @@ func TestSimilarItemsFallsBackWithoutGenres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, err := db.SimilarItems("m1", 10)
+	items, err := db.SimilarItems(context.Background(), "m1", 10)
 	if err != nil {
 		t.Fatalf("SimilarItems: %v", err)
 	}

@@ -186,7 +186,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 
 	workers := cfg.ProbeWorkers
 	if workers <= 0 {
-		workers = 2
+		workers = 4
 	}
 	if workers > 32 {
 		workers = 32
@@ -263,7 +263,7 @@ func (p *Prober) ReloadSegmentRules() {
 	if p == nil {
 		return
 	}
-	rules, err := p.db.ListLibrarySegmentRules()
+	rules, err := p.db.ListLibrarySegmentRules(context.Background())
 	if err != nil {
 		p.log.Warn("load library segment rules failed", "err", err)
 		return
@@ -401,13 +401,13 @@ func (p *Prober) FullProgress() (int, int) {
 		return 0, 0
 	}
 	var total int
-	if v, err := p.db.GetSetting("probe_full_total"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "probe_full_total"); err == nil && v != "" {
 		total, _ = strconv.Atoi(v)
 	}
 	if total <= 0 {
 		return 0, 0
 	}
-	pending := p.db.ProbePendingTotal()
+	pending := p.db.ProbePendingTotal(context.Background())
 	done := total - pending
 	if done < 0 {
 		done = 0
@@ -433,16 +433,16 @@ func (p *Prober) requestFullProbe(immediate bool) error {
 	if p == nil || !p.enabled {
 		return fmt.Errorf("probe disabled")
 	}
-	if err := p.db.SetSetting("probe_full_requested", "true"); err != nil {
+	if err := p.db.SetSetting(p.baseCtx(), "probe_full_requested", "true"); err != nil {
 		return err
 	}
-	if err := p.db.SetSetting("probe_full_immediate", strconv.FormatBool(immediate)); err != nil {
+	if err := p.db.SetSetting(p.baseCtx(), "probe_full_immediate", strconv.FormatBool(immediate)); err != nil {
 		return err
 	}
 	p.fullRequested.Store(true)
 	p.fullImmediate.Store(immediate)
-	total := p.db.ProbePendingTotal()
-	_ = p.db.SetSetting("probe_full_total", strconv.Itoa(total))
+	total := p.db.ProbePendingTotal(context.Background())
+	_ = p.db.SetSetting(p.baseCtx(), "probe_full_total", strconv.Itoa(total))
 	if immediate {
 		p.log.Info("instant probe full requested", "pending", total)
 	} else {
@@ -459,9 +459,9 @@ func (p *Prober) CancelFullProbe() error {
 	}
 	p.fullRequested.Store(false)
 	p.fullImmediate.Store(false)
-	err := p.db.SetSetting("probe_full_requested", "false")
-	_ = p.db.SetSetting("probe_full_immediate", "false")
-	_ = p.db.SetSetting("probe_full_total", "0")
+	err := p.db.SetSetting(p.baseCtx(), "probe_full_requested", "false")
+	_ = p.db.SetSetting(p.baseCtx(), "probe_full_immediate", "false")
+	_ = p.db.SetSetting(p.baseCtx(), "probe_full_total", "0")
 	p.log.Info("probe full cancelled")
 	p.wakeScheduler()
 	return err
@@ -476,21 +476,21 @@ func (p *Prober) finishFullProbeIfDone() {
 	if p == nil || !p.fullRequested.Load() {
 		return
 	}
-	total := p.db.ProbePendingTotal()
+	total := p.db.ProbePendingTotal(context.Background())
 	if total > 0 {
 		return
 	}
 	p.fullRequested.Store(false)
 	p.fullImmediate.Store(false)
-	_ = p.db.SetSetting("probe_full_requested", "false")
-	_ = p.db.SetSetting("probe_full_immediate", "false")
-	_ = p.db.SetSetting("probe_full_total", "0")
+	_ = p.db.SetSetting(p.baseCtx(), "probe_full_requested", "false")
+	_ = p.db.SetSetting(p.baseCtx(), "probe_full_immediate", "false")
+	_ = p.db.SetSetting(p.baseCtx(), "probe_full_total", "0")
 	p.log.Info("probe full done")
 }
 
 func (p *Prober) ingestLimit() int {
 	n := p.ingestMax
-	if v, err := p.db.GetSetting("probe_ingest_max"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "probe_ingest_max"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil && x >= 0 {
 			n = x
 		}
@@ -503,7 +503,7 @@ func (p *Prober) ingestLimit() int {
 
 func (p *Prober) recentDaysValue() int {
 	n := p.recentDays
-	if v, err := p.db.GetSetting("probe_recent_days"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "probe_recent_days"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil && x > 0 {
 			n = x
 		}
@@ -813,16 +813,16 @@ func (p *Prober) StartWarmup(cfg WarmupConfig) {
 	if p == nil || !p.enabled {
 		return
 	}
-	if err := p.db.ResetStaleFingerprintRuns(); err != nil {
+	if err := p.db.ResetStaleFingerprintRuns(context.Background()); err != nil {
 		p.log.Warn("reset stale fingerprint runs failed", "err", err)
 	}
-	if err := p.db.ResetStaleSegmentTargets(); err != nil {
+	if err := p.db.ResetStaleSegmentTargets(context.Background()); err != nil {
 		p.log.Warn("reset stale segment targets failed", "err", err)
 	}
 	p.SetWarmupConfig(cfg)
-	if v, err := p.db.GetSetting("probe_full_requested"); err == nil && (v == "true" || v == "1") {
+	if v, err := p.db.GetSetting(p.baseCtx(), "probe_full_requested"); err == nil && (v == "true" || v == "1") {
 		p.fullRequested.Store(true)
-		if iv, err := p.db.GetSetting("probe_full_immediate"); err == nil && (iv == "true" || iv == "1") {
+		if iv, err := p.db.GetSetting(p.baseCtx(), "probe_full_immediate"); err == nil && (iv == "true" || iv == "1") {
 			p.fullImmediate.Store(true)
 		}
 	}
@@ -861,7 +861,7 @@ func (p *Prober) runIngestSweep() {
 			continue
 		}
 		since := time.Now().Add(-7 * 24 * time.Hour).Unix()
-		srcs, err := p.db.SourcesRecentIngest(since, 200)
+		srcs, err := p.db.SourcesRecentIngest(p.baseCtx(), since, 200)
 		if err != nil {
 			p.log.Warn("ingest probe sweep query failed", "err", err)
 			if !p.sleep(5 * time.Minute) {
@@ -915,7 +915,7 @@ func (p *Prober) runDoViBackfill() {
 			}
 			continue
 		}
-		srcs, err := p.db.SourcesDoViReprobe(100)
+		srcs, err := p.db.SourcesDoViReprobe(p.baseCtx(), 100)
 		if err != nil {
 			p.log.Warn("dovi backfill query failed", "err", err)
 			if !p.sleep(10 * time.Minute) {
@@ -991,7 +991,7 @@ func (p *Prober) runRuntimeBackfill() {
 			}
 			continue
 		}
-		srcs, err := p.db.SourcesMissingRuntime(5)
+		srcs, err := p.db.SourcesMissingRuntime(p.baseCtx(), 5)
 		if err != nil {
 			p.log.Warn("runtime backfill query failed", "err", err)
 			if !p.sleep(5 * time.Minute) {
@@ -1060,7 +1060,7 @@ func (p *Prober) runSegmentTargets() {
 			}
 			continue
 		}
-		t, err := p.db.NextQueuedSegmentTarget()
+		t, err := p.db.NextQueuedSegmentTarget(context.Background())
 		if err != nil {
 			p.log.Warn("segment target query failed", "err", err)
 			if !p.waitSegmentTarget(time.Minute) {
@@ -1082,7 +1082,7 @@ func (p *Prober) runSegmentTargets() {
 			}
 			continue
 		}
-		_ = p.db.SetSegmentTargetStatus(t.SeriesID, t.Season, "running", "")
+		_ = p.db.SetSegmentTargetStatus(p.baseCtx(), t.SeriesID, t.Season, "running", "")
 		p.log.Info("segment target started", "series", t.SeriesID, "season", t.Season)
 		if !p.sleep(10 * time.Second) {
 			return
@@ -1143,7 +1143,7 @@ func (p *Prober) SetSegmentsEnabled(on bool) {
 // segmentConcurrency 返回指纹分析并发数：面板设置优先，其次环境变量，范围 1-8。
 func (p *Prober) segmentConcurrency() int {
 	n := p.segConcurrency
-	if v, err := p.db.GetSetting("segment_concurrency"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "segment_concurrency"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -1159,7 +1159,7 @@ func (p *Prober) segmentConcurrency() int {
 
 // segmentPreferLowBitrate 表示同一集有多版本时是否优先选体积最小的片源。
 func (p *Prober) segmentPreferLowBitrate() bool {
-	if v, err := p.db.GetSetting("segment_prefer_low_bitrate"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "segment_prefer_low_bitrate"); err == nil && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			return b
 		}
@@ -1314,7 +1314,7 @@ func (p *Prober) WarmSeries(seriesID string, limit int) {
 		return
 	}
 	go func() {
-		srcs, err := p.db.SourcesForSeriesWarm(seriesID, limit)
+		srcs, err := p.db.SourcesForSeriesWarm(p.baseCtx(), seriesID, limit)
 		if err != nil {
 			p.log.Warn("series warm query failed", "series", seriesID, "err", err)
 			return
@@ -1406,12 +1406,12 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 	p.segTrigMu.Unlock()
 
 	go func() {
-		if it, err := p.db.GetItem(itemID); err == nil && it != nil && it.ParentIndexNumber >= 0 {
+		if it, err := p.db.GetItem(p.baseCtx(), itemID); err == nil && it != nil && it.ParentIndexNumber >= 0 {
 			p.PrefetchExternalSeason(seriesID, it.ParentIndexNumber, it.IndexNumber, 40)
 		}
 		// 一次最多排 50 集，避免长剧看到 10 分钟后瞬间压几百个章节请求；
 		// 第二档触发和夜间 active 回填会继续补齐。
-		srcs, err := p.db.SourcesForSeriesSegmentBackfill(seriesID, 50)
+		srcs, err := p.db.SourcesForSeriesSegmentBackfill(p.baseCtx(), seriesID, 50)
 		if err != nil {
 			p.log.Warn("series segment query failed", "series", seriesID, "err", err)
 			return
@@ -1432,11 +1432,11 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 		// 章节跑完还没有任何片段，说明这季没有可用的章节名，
 		// 再用音频指纹补。已经能从章节拿到片段的季不重复烧带宽。
 		WaitAll(chans, 3*time.Minute)
-		it, err := p.db.GetItem(itemID)
+		it, err := p.db.GetItem(p.baseCtx(), itemID)
 		if err != nil || it == nil || it.ParentIndexNumber <= 0 {
 			return
 		}
-		if total, covered, cerr := p.db.SeasonSegmentCoverage(seriesID, it.ParentIndexNumber); cerr == nil &&
+		if total, covered, cerr := p.db.SeasonSegmentCoverage(p.baseCtx(), seriesID, it.ParentIndexNumber); cerr == nil &&
 			total > 0 && covered*2 >= total {
 			return
 		}
@@ -1453,7 +1453,7 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || len(itemIDs) == 0 {
 		return 0
 	}
-	srcs, err := p.db.PrimarySourcesForItems(itemIDs)
+	srcs, err := p.db.PrimarySourcesForItems(p.baseCtx(), itemIDs)
 	if err != nil {
 		p.log.Warn("ingest source query failed", "items", len(itemIDs), "err", err)
 		return 0
@@ -1542,14 +1542,14 @@ func (p *Prober) fingerprintIngested(itemIDs []string, chans []<-chan struct{}) 
 	}
 	groups := make(map[seasonKey][]string)
 	for _, id := range itemIDs {
-		it, err := p.db.GetItem(id)
+		it, err := p.db.GetItem(p.baseCtx(), id)
 		if err != nil || it == nil || it.Type != store.TypeEpisode || it.SeriesID == "" || it.ParentIndexNumber < 0 {
 			continue
 		}
-		if done, _ := p.db.SegmentAnalysisDone(id); !done {
+		if done, _ := p.db.SegmentAnalysisDone(p.baseCtx(), id); !done {
 			continue
 		}
-		segs, err := p.db.MediaSegmentsForItem(id, nil)
+		segs, err := p.db.MediaSegmentsForItem(p.baseCtx(), id, nil)
 		if err != nil || len(segs) > 0 {
 			continue
 		}
@@ -1579,7 +1579,7 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 		mode = "favorites"
 	}
 
-	srcs, err := p.db.SourcesForProbeWarmup(since, limit, mode)
+	srcs, err := p.db.SourcesForProbeWarmup(p.baseCtx(), since, limit, mode)
 	if err != nil {
 		p.log.Warn("nightly probe query failed", "err", err)
 		return 0
@@ -1622,7 +1622,7 @@ func (p *Prober) QueueSegmentBackfill(limit int) int {
 	if strings.EqualFold(scope, "recent") {
 		since = time.Now().Add(-7 * 24 * time.Hour).Unix()
 	}
-	srcs, err := p.db.SourcesForSegmentWarmup(since, limit, scope)
+	srcs, err := p.db.SourcesForSegmentWarmup(p.baseCtx(), since, limit, scope)
 	if err != nil {
 		p.log.Warn("segment backfill query failed", "err", err)
 		return 0
@@ -1642,7 +1642,7 @@ func (p *Prober) QueueSeriesSegments(seriesID string, limit int) int {
 	if p == nil || !p.enabled || !p.segmentsOn.Load() || seriesID == "" {
 		return 0
 	}
-	srcs, err := p.db.SourcesForSeriesSegmentBackfill(seriesID, limit)
+	srcs, err := p.db.SourcesForSeriesSegmentBackfill(p.baseCtx(), seriesID, limit)
 	if err != nil {
 		p.log.Warn("series segment query failed", "series", seriesID, "err", err)
 		return 0
@@ -1670,7 +1670,7 @@ func (p *Prober) warmupSegmentsOnce(limit int, scope string) int {
 		mode = "active"
 	}
 
-	srcs, err := p.db.SourcesForSegmentWarmup(since, limit, mode)
+	srcs, err := p.db.SourcesForSegmentWarmup(p.baseCtx(), since, limit, mode)
 	if err != nil {
 		p.log.Warn("nightly segment query failed", "err", err)
 		return 0
@@ -1869,7 +1869,7 @@ func (p *Prober) probeOne(id string, critical, force bool) {
 	if p.paused.Load() || p.stopped() {
 		return
 	}
-	src, err := p.db.GetMediaSource(id)
+	src, err := p.db.GetMediaSource(p.baseCtx(), id)
 	if err != nil {
 		// 批量入库后实时监控删除文件时，队列里的片源可能已经被删掉；
 		// 这是正常竞态，不应当成探测失败刷 WARN（一次删除几百个会刷屏）。
@@ -1890,7 +1890,7 @@ func (p *Prober) probeOne(id string, critical, force bool) {
 		if p.stopped() {
 			return
 		}
-		_ = p.db.SetProbeResult(id, "failed", 0)
+		_ = p.db.SetProbeResult(p.baseCtx(), id, "failed", 0)
 		p.noteProbeFailure(classifyProbeFailure(err), src.ItemID, err.Error())
 		return
 	}
@@ -1900,17 +1900,17 @@ func (p *Prober) probeOne(id string, critical, force bool) {
 		if p.stopped() {
 			return
 		}
-		_ = p.db.SetProbeResult(id, "failed", 0)
+		_ = p.db.SetProbeResult(p.baseCtx(), id, "failed", 0)
 		p.noteProbeFailure(failNoStreams, src.ItemID, "ffprobe returned no streams")
 		return
 	}
 	ticks := secondsToTicks(parseFloat(res.Format.Duration))
 	// 轨道、探测状态和条目时长一次事务写入，减少并发探测时的写锁竞争。
-	if err := p.db.SaveProbeSuccess(id, src.ItemID, streams, ticks); err != nil {
+	if err := p.db.SaveProbeSuccess(p.baseCtx(), id, src.ItemID, streams, ticks); err != nil {
 		if p.stopped() {
 			return
 		}
-		_ = p.db.SetProbeResult(id, "failed", 0)
+		_ = p.db.SetProbeResult(p.baseCtx(), id, "failed", 0)
 		p.noteProbeFailure(classifyProbeFailure(err), src.ItemID, err.Error())
 		return
 	}
@@ -1929,18 +1929,18 @@ func (p *Prober) segmentOne(sourceID string) {
 	if !p.segmentsOn.Load() || p.stopped() {
 		return
 	}
-	src, err := p.db.GetMediaSource(sourceID)
+	src, err := p.db.GetMediaSource(p.baseCtx(), sourceID)
 	if err != nil || src == nil || strings.TrimSpace(src.URL) == "" {
 		return
 	}
-	item, err := p.db.GetItem(src.ItemID)
+	item, err := p.db.GetItem(p.baseCtx(), src.ItemID)
 	if err != nil || item == nil {
 		return
 	}
 	if item.Type != store.TypeEpisode && item.Type != store.TypeMovie {
 		return
 	}
-	if done, err := p.db.SegmentAnalysisDone(item.ID); err == nil && done {
+	if done, err := p.db.SegmentAnalysisDone(p.baseCtx(), item.ID); err == nil && done {
 		return
 	}
 
@@ -1949,7 +1949,7 @@ func (p *Prober) segmentOne(sourceID string) {
 		if p.stopped() {
 			return
 		}
-		_ = p.db.SetSegmentAnalysisFailure(item.ID, "chapter", firstLine(err.Error()))
+		_ = p.db.SetSegmentAnalysisFailure(p.baseCtx(), item.ID, "chapter", firstLine(err.Error()))
 		p.log.Warn("segment chapter probe failed", "item", item.ID, "err", err)
 		return
 	}
@@ -1992,14 +1992,14 @@ func (p *Prober) runChapters(rawURL string) (*ffprobeResult, error) {
 
 // saveChapters 是探测完成后的顺手调用，条目类型/状态检查后落库。
 func (p *Prober) saveChapters(src *store.MediaSource, chapters []ffChapter) {
-	item, err := p.db.GetItem(src.ItemID)
+	item, err := p.db.GetItem(p.baseCtx(), src.ItemID)
 	if err != nil || item == nil {
 		return
 	}
 	if item.Type != store.TypeEpisode && item.Type != store.TypeMovie {
 		return
 	}
-	if done, err := p.db.SegmentAnalysisDone(item.ID); err == nil && done {
+	if done, err := p.db.SegmentAnalysisDone(p.baseCtx(), item.ID); err == nil && done {
 		return
 	}
 	if err := p.saveChaptersForItem(item, chapters); err != nil {
@@ -2017,7 +2017,7 @@ func (p *Prober) saveChaptersForItem(item *store.Item, chapters []ffChapter) err
 	if len(segs) == 0 {
 		note = "no named intro/outro chapters (or disabled by library rule)"
 	}
-	if err := p.db.ReplaceMediaSegments(item.ID, segs, "chapter", note); err != nil {
+	if err := p.db.ReplaceMediaSegments(p.baseCtx(), item.ID, segs, "chapter", note); err != nil {
 		return err
 	}
 	if len(segs) > 0 {

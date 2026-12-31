@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -27,10 +28,10 @@ func TestScanRenameKeepsMediaSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("剧集", root, "tvshows"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "剧集", root, "tvshows"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -51,14 +52,14 @@ func TestScanRenameKeepsMediaSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, _, err := db.QueryItems(store.ItemQuery{Recursive: true, Types: []string{store.TypeEpisode}})
+	items, _, err := db.QueryItems(context.Background(), store.ItemQuery{Recursive: true, Types: []string{store.TypeEpisode}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(items) != 1 {
 		t.Fatalf("episodes = %d, want 1", len(items))
 	}
-	srcs, err := db.MediaSourcesByItem(items[0].ID)
+	srcs, err := db.MediaSourcesByItem(context.Background(), items[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}

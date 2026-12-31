@@ -65,7 +65,7 @@ func (h *Handler) webAttention(w http.ResponseWriter, r *http.Request) {
 	case "":
 		// 只要计数
 	case "notmdb":
-		items, err := h.db.ItemsMissingTmdbID(limit)
+		items, err := h.db.ItemsMissingTmdbID(r.Context(), limit)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -75,7 +75,7 @@ func (h *Handler) webAttention(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["NoTmdb"] = items
 	case "failures":
-		items, err := h.db.ScrapeFailures(limit)
+		items, err := h.db.ScrapeFailures(r.Context(), limit)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -85,7 +85,7 @@ func (h *Handler) webAttention(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["Failures"] = items
 	case "missing":
-		items, err := h.db.ItemsMissingArtwork(limit)
+		items, err := h.db.ItemsMissingArtwork(r.Context(), limit)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -95,7 +95,7 @@ func (h *Handler) webAttention(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["MissingArt"] = items
 	case "dups":
-		items, err := h.db.DuplicateTmdbGroups(limit / 2)
+		items, err := h.db.DuplicateTmdbGroups(r.Context(), limit/2)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return

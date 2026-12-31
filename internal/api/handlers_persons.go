@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -44,7 +45,7 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		h.log.Error("persons: load library access", "err", aerr)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -58,7 +59,7 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 		parentID = strings.TrimSpace(v.Get("parentId"))
 	}
 	if parentID != "" {
-		if !h.canAccessLibrary(user, parentID) {
+		if !h.canAccessLibrary(r.Context(), user, parentID) {
 			writeError(w, http.StatusForbidden, "Forbidden")
 			return
 		}
@@ -70,9 +71,9 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 	var total int
 	var err error
 	if parentID != "" {
-		list, total, err = h.db.ListLibraryPersons(parentID, v.Get("SearchTerm"), start, limit)
+		list, total, err = h.db.ListLibraryPersons(r.Context(), parentID, v.Get("SearchTerm"), start, limit)
 	} else {
-		list, total, err = h.db.ListPersonsInLibraries(v.Get("SearchTerm"), start, limit, allowed, all)
+		list, total, err = h.db.ListPersonsInLibraries(r.Context(), v.Get("SearchTerm"), start, limit, allowed, all)
 	}
 	if err != nil {
 		h.log.Error("list persons", "err", err)
@@ -92,7 +93,7 @@ func (h *Handler) persons(w http.ResponseWriter, r *http.Request) {
 
 // personByName 给客户端提供演员基础信息；路径参数可能是名字，也可能是 ID。
 func (h *Handler) personByName(w http.ResponseWriter, r *http.Request) {
-	p, err := h.lookupPerson(r.PathValue("name"))
+	p, err := h.lookupPerson(r.Context(), r.PathValue("name"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "person not found")
 		return
@@ -106,7 +107,7 @@ func (h *Handler) personImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "image not found")
 		return
 	}
-	p, err := h.lookupPerson(r.PathValue("name"))
+	p, err := h.lookupPerson(r.Context(), r.PathValue("name"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "person not found")
 		return
@@ -115,13 +116,13 @@ func (h *Handler) personImage(w http.ResponseWriter, r *http.Request) {
 }
 
 // lookupPerson 同时接受演员名和 32 位 ID；Jellyfin 客户端的路由参数两种都用。
-func (h *Handler) lookupPerson(key string) (*store.PersonImage, error) {
+func (h *Handler) lookupPerson(ctx context.Context, key string) (*store.PersonImage, error) {
 	if looksLikePersonID(key) {
-		if p, err := h.db.PersonImageByID(key); err == nil {
+		if p, err := h.db.PersonImageByID(ctx, key); err == nil {
 			return p, nil
 		}
 	}
-	return h.db.PersonImageByName(key)
+	return h.db.PersonImageByName(ctx, key)
 }
 
 func looksLikePersonID(s string) bool {

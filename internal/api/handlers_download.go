@@ -31,17 +31,17 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	itemID := r.PathValue("itemId")
-	it, err := h.db.GetItem(itemID)
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	if !h.canAccessLibrary(user, it.LibraryID) || !ratingAllowed(user, it) {
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
 
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), itemID)
 	if err != nil {
 		h.log.Error("load media sources", "item", itemID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -52,7 +52,7 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, s := range sources {
-		h.refreshSourceFromSTRM(s)
+		h.refreshSourceFromSTRM(r.Context(), s)
 	}
 
 	sourceID := queryAny(r, "MediaSourceId", "mediaSourceId", "MediaSourceID")

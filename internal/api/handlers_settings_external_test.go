@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +14,11 @@ import (
 func TestWebSettingsSegmentExternal(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("extadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "extadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

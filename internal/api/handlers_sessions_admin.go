@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -36,7 +37,7 @@ func (h *Handler) webSessionDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing session id")
 		return
 	}
-	if err := h.db.DeletePlaybackSession(id); err != nil {
+	if err := h.db.DeletePlaybackSession(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -49,7 +50,7 @@ func (h *Handler) webSessionDelete(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) runLoginLogPrune() {
 	time.Sleep(3 * time.Minute)
 	for {
-		if n, err := h.db.PruneLoginLogs(time.Now().Add(-store.LoginLogRetention)); err != nil {
+		if n, err := h.db.PruneLoginLogs(context.Background(), time.Now().Add(-store.LoginLogRetention)); err != nil {
 			h.log.Warn("prune login log", "err", err)
 		} else if n > 0 {
 			h.log.Info("pruned login log", "rows", n)
@@ -61,7 +62,7 @@ func (h *Handler) runLoginLogPrune() {
 // recordLogin 写一条登录流水。用户不存在时 userID 为空，只记用户名。
 func (h *Handler) recordLogin(r *http.Request, name, userID string, ok bool, reason string) {
 	a := parseAuth(r)
-	if err := h.db.AddLoginLog(&store.LoginLog{
+	if err := h.db.AddLoginLog(r.Context(), &store.LoginLog{
 		UserID:   userID,
 		UserName: name,
 		IP:       h.clientIPString(r),
@@ -103,7 +104,7 @@ func (h *Handler) webLoginLog(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := r.URL.Query().Get("userId")
 
-	rows, err := h.db.LoginLogs(userID, limit)
+	rows, err := h.db.LoginLogs(r.Context(), userID, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

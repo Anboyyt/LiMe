@@ -34,7 +34,7 @@ func (h *Handler) webSourceNameFormat(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		if err := h.db.SetSetting(sourceNameFormatKey, string(raw)); err != nil {
+		if err := h.db.SetSetting(r.Context(), sourceNameFormatKey, string(raw)); err != nil {
 			h.log.Error("save source name format", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return

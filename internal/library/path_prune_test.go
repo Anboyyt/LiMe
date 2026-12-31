@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -27,10 +28,10 @@ func TestScanPrunesRemovedLibraryPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.CreateLibrary("测试库", []string{dirA, dirB}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "测试库", []string{dirA, dirB}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestScanPrunesRemovedLibraryPath(t *testing.T) {
 	}
 
 	countItems := func() int {
-		_, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+		_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,16 +58,16 @@ func TestScanPrunesRemovedLibraryPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash, _ := store.HashPassword("pw")
-	user, err := db.CreateUser("u1", hash, false)
+	user, err := db.CreateUser(context.Background(), "u1", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate(user.ID, sharedID, 4321, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), user.ID, sharedID, 4321, false); err != nil {
 		t.Fatal(err)
 	}
 
 	// 从库里移除 A，只留 B。
-	if err := db.UpdateLibrary(lib.ID, "测试库", []string{dirB}, "movies"); err != nil {
+	if err := db.UpdateLibrary(context.Background(), lib.ID, "测试库", []string{dirB}, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sc.ScanLibrary(lib.ID); err != nil {
@@ -76,14 +77,14 @@ func TestScanPrunesRemovedLibraryPath(t *testing.T) {
 	if got := countItems(); got != 1 {
 		t.Fatalf("items after removing path A = %d, want 1", got)
 	}
-	paths, err := db.SourcePathsUnder(dirB)
+	paths, err := db.SourcePathsUnder(context.Background(), dirB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) != 1 || !filepath.IsAbs(paths[0]) {
 		t.Fatalf("sources under B = %v", paths)
 	}
-	states, err := db.Playstates(user.ID, []string{sharedID})
+	states, err := db.Playstates(context.Background(), user.ID, []string{sharedID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +108,10 @@ func TestFastScanDoesNotPruneRemovedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.CreateLibrary("测试库", []string{dirA, dirB}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "测试库", []string{dirA, dirB}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +121,14 @@ func TestFastScanDoesNotPruneRemovedPath(t *testing.T) {
 	if _, err := sc.ScanAll(); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateLibrary(lib.ID, "测试库", []string{dirB}, "movies"); err != nil {
+	if err := db.UpdateLibrary(context.Background(), lib.ID, "测试库", []string{dirB}, "movies"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sc.ScanLibraryFast(lib.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}

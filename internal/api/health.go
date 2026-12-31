@@ -56,35 +56,59 @@ func cachedMem() (alloc, sys uint64) {
 // deepHealthDBTimeout 是 /health/deep 等待数据库应答的上限。
 const deepHealthDBTimeout = 2 * time.Second
 
-// probeWithTimeout 在独立 goroutine 里执行 probe，最多等 timeout。
-// 慢盘/写锁竞争时 SQLite 驱动不一定能及时响应 context 取消，只靠
-// QueryRowContext 的超时会把整个健康检查拖到几十秒。
-func probeWithTimeout(ctx context.Context, timeout time.Duration, probe func(context.Context) error) (err error, timedOut bool) {
-	done := make(chan error, 1)
-	go func() { done <- probe(ctx) }()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+// dbPingCall 是一次共享的 SELECT 1 探测；done 在查询真正返回后关闭。
+// ok/latency 只在关闭 done 之前写，等待方从 done 读到结果。
+type dbPingCall struct {
+	done    chan struct{}
+	ok      bool
+	latency time.Duration
+}
+
+// dbPing 探测数据库能否在超时内应答。同一时刻只跑一个 SELECT 1：并发
+// 健康检查（容器 healthcheck、面板轮询、监控）等同一个结果，避免之前
+// 「第二个并发请求直接判超时」误报 503。探测卡在 SQLite 里时新请求
+// 等满 ctx 后返回 timedOut，且不会再新建查询堆积 goroutine。
+//
+// ctx 只约束调用方自己的等待时长；真正的查询用独立超时，不跟随某个
+// 调用方的连接断开而取消（否则第一个客户端断开会让所有等待方判失败）。
+func (h *Handler) dbPing(ctx context.Context, timeout time.Duration) (ok bool, latency time.Duration, timedOut bool) {
+	if _, has := ctx.Deadline(); !has && timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	h.dbPingMu.Lock()
+	call := h.dbPingCall
+	if call == nil {
+		call = &dbPingCall{done: make(chan struct{})}
+		h.dbPingCall = call
+		go h.runDBPing(timeout, call)
+	}
+	h.dbPingMu.Unlock()
+
 	select {
-	case err := <-done:
-		return err, false
-	case <-timer.C:
-		return nil, true
+	case <-call.done:
+		return call.ok, call.latency, false
+	case <-ctx.Done():
+		return false, 0, true
 	}
 }
 
-// dbPing 探测数据库能否在超时内应答。上一次探测还卡在 SQLite 里时直接判
-// 超时，不再新建 goroutine，避免每次健康检查都堆积一个卡死的查询。
-func (h *Handler) dbPing(ctx context.Context, timeout time.Duration) (ok bool, latency time.Duration, timedOut bool) {
-	if !h.dbPingBusy.CompareAndSwap(false, true) {
-		return false, 0, true
-	}
+func (h *Handler) runDBPing(timeout time.Duration, call *dbPingCall) {
+	pctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	start := time.Now()
-	err, timedOut := probeWithTimeout(ctx, timeout, func(ctx context.Context) error {
-		defer h.dbPingBusy.Store(false)
-		var one int
-		return h.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
-	})
-	return !timedOut && err == nil, time.Since(start), timedOut
+	var one int
+	err := h.db.QueryRowContext(pctx, `SELECT 1`).Scan(&one)
+	call.latency = time.Since(start)
+	call.ok = err == nil
+
+	h.dbPingMu.Lock()
+	if h.dbPingCall == call {
+		h.dbPingCall = nil
+	}
+	h.dbPingMu.Unlock()
+	close(call.done)
 }
 
 // deepHealth 给容器 healthcheck 和排查用：确认数据库能应答，同时带一份

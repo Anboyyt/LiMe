@@ -52,12 +52,12 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	var probeMS, resolveMS int64
 
 	itemID := r.PathValue("itemId")
-	it, err := h.db.GetItem(itemID)
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	if !h.canAccessLibrary(user, it.LibraryID) || !ratingAllowed(user, it) {
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -110,7 +110,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), itemID)
 	if err != nil {
 		h.log.Error("load media sources", "item", itemID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -121,7 +121,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, s := range sources {
-		h.refreshSourceFromSTRM(s)
+		h.refreshSourceFromSTRM(r.Context(), s)
 	}
 
 	// 首次播放时等待 ffprobe，让客户端当次就拿到完整轨道信息：
@@ -150,7 +150,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			probeMS = time.Since(probeStart).Milliseconds()
 			// 探测结果只写回了数据库，已加载的 source 还是旧值（时长 0）。
 			// 重新读一次，让本次响应就能拿到刚探测到的时长/轨道。
-			if fresh, ferr := h.db.MediaSourcesByItem(itemID); ferr == nil && len(fresh) > 0 {
+			if fresh, ferr := h.db.MediaSourcesByItem(r.Context(), itemID); ferr == nil && len(fresh) > 0 {
 				sources = fresh
 			}
 		}
@@ -215,7 +215,7 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// VidHub 切集时会沿用播放器当前位置，给出明确的起点能避免它
 	// 把上一集的进度带到下一集（表现为进度条从几分钟处开始）。
 	var startTicks int64
-	if states, err := h.db.Playstates(user.ID, []string{itemID}); err == nil {
+	if states, err := h.db.Playstates(r.Context(), user.ID, []string{itemID}); err == nil {
 		if ps, ok := states[itemID]; ok && !ps.Played && ps.PositionTicks > 0 {
 			startTicks = ps.PositionTicks
 		}
@@ -331,13 +331,13 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "当前不在允许的播放时段内")
 			return
 		}
-		if it, err := h.db.GetItem(itemID); err == nil &&
-			(!h.canAccessLibrary(streamUser, it.LibraryID) || !ratingAllowed(streamUser, it)) {
+		if it, err := h.db.GetItem(r.Context(), itemID); err == nil &&
+			(!h.canAccessLibrary(r.Context(), streamUser, it.LibraryID) || !ratingAllowed(streamUser, it)) {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
 	}
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), itemID)
 	if err != nil {
 		h.log.Error("load media sources", "item", itemID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -365,7 +365,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 			h.prober.Enqueue(s)
 		}
 	}
-	h.refreshSourceFromSTRM(src)
+	h.refreshSourceFromSTRM(r.Context(), src)
 	if strings.TrimSpace(src.URL) == "" {
 		writeError(w, http.StatusNotFound, "empty media url")
 		return
@@ -397,7 +397,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 		failedSource := src.ID
 		for i, cand := range candidates {
 			if i > 0 {
-				h.refreshSourceFromSTRM(cand)
+				h.refreshSourceFromSTRM(r.Context(), cand)
 			}
 			loc := h.streamLocation(r, cand.URL)
 			if strings.TrimSpace(loc) == "" {
@@ -700,7 +700,7 @@ func (h *Handler) serveLocalMedia(w http.ResponseWriter, r *http.Request, path s
 		return
 	}
 	path = filepath.Clean(path)
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -741,7 +741,7 @@ func (h *Handler) serveLocalMedia(w http.ResponseWriter, r *http.Request, path s
 	http.ServeContent(w, r, filepath.Base(path), st.ModTime(), f)
 }
 
-func (h *Handler) refreshSourceFromSTRM(src *store.MediaSource) {
+func (h *Handler) refreshSourceFromSTRM(ctx context.Context, src *store.MediaSource) {
 	if src == nil || src.StrmPath == "" || src.Cloud == "local" {
 		return
 	}
@@ -797,7 +797,7 @@ func (h *Handler) refreshSourceFromSTRM(src *store.MediaSource) {
 	src.StrmSize = size
 	src.StrmCTime = ctime
 
-	if err := h.db.UpsertMediaSource(src); err != nil {
+	if err := h.db.UpsertMediaSource(ctx, src); err != nil {
 		h.log.Warn("refresh strm source failed", "item", src.ItemID, "source", src.ID, "err", err)
 		return
 	}
@@ -872,7 +872,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		writeError(w, http.StatusBadRequest, "missing ItemId")
 		return
 	}
-	it, err := h.db.GetItem(itemID)
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
 		// 客户端可能缓存了已删除条目的 ID（例如删库/重扫后）。
 		// 这里返回 204 而不是 404，避免播放器整页报「连接失败」。
@@ -881,7 +881,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		return
 	}
 	// 进度上报也要走库权限/分级校验，不能给看不到的条目写播放状态。
-	if !h.canAccessLibrary(user, it.LibraryID) || !ratingAllowed(user, it) {
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -898,7 +898,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		deviceID = a.DeviceID
 	}
 	if deviceID == "" && a.Token != "" {
-		deviceID = h.db.DeviceIDByToken(a.Token)
+		deviceID = h.db.DeviceIDByToken(r.Context(), a.Token)
 	}
 
 	sessionID := body.PlaySessionId
@@ -915,7 +915,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	// 记录暂停/恢复需要先知道上一次的状态（upsert 会覆盖）。
 	pausedBefore := false
 	if event == playbackProgress {
-		if v, found, err := h.db.PlaybackSessionPaused(sessionID); err == nil && found {
+		if v, found, err := h.db.PlaybackSessionPaused(r.Context(), sessionID); err == nil && found {
 			pausedBefore = v
 		}
 	}
@@ -925,7 +925,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		// 部分客户端暂停/停止上报时 PositionTicks 为 0，直接用会把已有的
 		// 续播位置清零，回退到数据库里最后一次记录。
 		// 开始播放时 0 是合法的（用户选择从头播放），不回退。
-		if states, err := h.db.Playstates(user.ID, []string{itemID}); err == nil {
+		if states, err := h.db.Playstates(r.Context(), user.ID, []string{itemID}); err == nil {
 			if ps, ok := states[itemID]; ok && ps.PositionTicks > 0 {
 				position = ps.PositionTicks
 			}
@@ -961,11 +961,11 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	}
 	// 播放会话与观看进度合并在同一事务里提交，心跳只写一次 WAL。
 	if event == playbackStop {
-		if err := h.db.SavePlaybackProgress(nil, sessionID, user.ID, itemID, position, played); err != nil {
+		if err := h.db.SavePlaybackProgress(r.Context(), nil, sessionID, user.ID, itemID, position, played); err != nil {
 			h.log.Warn("save playback progress", "id", sessionID, "item", itemID, "err", err)
 		}
 	} else {
-		if err := h.db.SavePlaybackProgress(&store.PlaybackSession{
+		if err := h.db.SavePlaybackProgress(r.Context(), &store.PlaybackSession{
 			ID:            sessionID,
 			UserID:        user.ID,
 			DeviceID:      deviceID,
@@ -984,7 +984,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	// 播放入口不一定经过 PlaybackInfo/stream（客户端可能直接用列表里的
 	// 直链 CDN 地址播放），但进度上报一定会到。这里兜底探测当前条目和
 	// 片源，否则播过的媒体信息只能等夜间探测补。
-	h.probePlayedItem(itemID, body.MediaSourceId)
+	h.probePlayedItem(r.Context(), itemID, body.MediaSourceId)
 
 	// 开始播放时只预热当前剧的少量未探测集，避免一集起播就把整部剧
 	// 几十集同时压给 PanSave，反而把正在播放的直链解析堵死。
@@ -1008,7 +1008,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 	}
 
 	// 播放开始/暂停/继续/停止写一条历史，保留一周。
-	h.recordPlaybackHistory(user, a, deviceID, it, event, position, body.IsPaused, pausedBefore)
+	h.recordPlaybackHistory(r.Context(), user, a, deviceID, it, event, position, body.IsPaused, pausedBefore)
 
 	// Telegram 播放通知（异步，不阻塞客户端上报）。
 	h.notifyPlayback(user, a, sessionID, it, body.MediaSourceId, event, position, body.IsPaused, pausedBefore)
@@ -1026,7 +1026,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 		h.sessions.broadcastMessage(wsMessage{
 			MessageType: kind,
 			MessageId:   store.MustRandomHex(16),
-			Data: h.playbackSessionInfo(user, a, sessionID, deviceID, itemID,
+			Data: h.playbackSessionInfo(r.Context(), user, a, sessionID, deviceID, itemID,
 				body.PositionTicks, body.IsPaused),
 		}, user.ID)
 	}
@@ -1042,7 +1042,7 @@ func (h *Handler) saveProgress(w http.ResponseWriter, r *http.Request, event pla
 // 进度心跳通常 10 秒一次，同一片源 5 分钟内没必要重复查库和入队。
 const probePlayedThrottle = 5 * time.Minute
 
-func (h *Handler) probePlayedItem(itemID, mediaSourceID string) {
+func (h *Handler) probePlayedItem(ctx context.Context, itemID, mediaSourceID string) {
 	if h == nil || h.prober == nil || !h.prober.Enabled() {
 		return
 	}
@@ -1066,7 +1066,7 @@ func (h *Handler) probePlayedItem(itemID, mediaSourceID string) {
 	h.probePlayedAt[key] = now
 	h.probePlayedMu.Unlock()
 
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(ctx, itemID)
 	if err != nil || len(sources) == 0 {
 		return
 	}
@@ -1086,7 +1086,7 @@ func (h *Handler) probePlayedItem(itemID, mediaSourceID string) {
 
 // playbackSessionInfo 用上报内容构造单条会话信息，供 PlaybackStart/Stopped
 // 主动消息使用。停止时会话记录已经删了，不能依赖 sessionSnapshot。
-func (h *Handler) playbackSessionInfo(user *store.User, a authInfo, sessionID, deviceID, itemID string, ticks int64, paused bool) *dto.SessionInfoDto {
+func (h *Handler) playbackSessionInfo(ctx context.Context, user *store.User, a authInfo, sessionID, deviceID, itemID string, ticks int64, paused bool) *dto.SessionInfoDto {
 	info := &dto.SessionInfoDto{
 		Id:                    sessionID,
 		UserId:                user.ID,
@@ -1110,14 +1110,14 @@ func (h *Handler) playbackSessionInfo(user *store.User, a authInfo, sessionID, d
 			RepeatMode:    "RepeatNone",
 		},
 	}
-	if it, err := h.db.GetItem(itemID); err == nil {
+	if it, err := h.db.GetItem(ctx, itemID); err == nil {
 		info.NowPlayingItem = h.itemToDto(it, nil)
 	}
 	return info
 }
 
 // recordPlaybackHistory 只记状态变化的点，不记每 10 秒一次的进度心跳。
-func (h *Handler) recordPlaybackHistory(user *store.User, a authInfo, deviceID string, it *store.Item, event playbackEvent, position int64, paused, pausedBefore bool) {
+func (h *Handler) recordPlaybackHistory(ctx context.Context, user *store.User, a authInfo, deviceID string, it *store.Item, event playbackEvent, position int64, paused, pausedBefore bool) {
 	var name string
 	switch event {
 	case playbackStart:
@@ -1138,7 +1138,7 @@ func (h *Handler) recordPlaybackHistory(user *store.User, a authInfo, deviceID s
 		return
 	}
 
-	err := h.db.AddPlaybackHistory(&store.PlaybackHistory{
+	err := h.db.AddPlaybackHistory(ctx, &store.PlaybackHistory{
 		UserID:        user.ID,
 		UserName:      user.Name,
 		DeviceID:      deviceID,
@@ -1188,7 +1188,7 @@ func (h *Handler) cachedSessionSnapshot() ([]*dto.SessionInfoDto, error) {
 	if !h.sessionSnapAt.IsZero() && time.Since(h.sessionSnapAt) < sessionSnapshotTTL {
 		return h.sessionSnap, nil
 	}
-	snap, err := h.sessionSnapshot(nil)
+	snap, err := h.sessionSnapshot(context.Background(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1217,8 +1217,8 @@ func (h *Handler) sessionSnapshotForUser(user *store.User) ([]*dto.SessionInfoDt
 
 // sessionSnapshot 构造会话快照，HTTP /Sessions 和 WebSocket 推送共用。
 // user 为 nil 时不做过滤；非管理员只看自己的会话。
-func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, error) {
-	sessions, err := h.db.ListPlaybackSessions()
+func (h *Handler) sessionSnapshot(ctx context.Context, user *store.User) ([]*dto.SessionInfoDto, error) {
+	sessions, err := h.db.ListPlaybackSessions(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -1241,7 +1241,7 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 	}
 	statesByUser := make(map[string]map[string]store.Playstate, len(itemsByUser))
 	for uid, ids := range itemsByUser {
-		states, err := h.db.Playstates(uid, ids)
+		states, err := h.db.Playstates(ctx, uid, ids)
 		if err != nil {
 			h.log.Warn("load playstates", "user", uid, "err", err)
 			continue
@@ -1251,7 +1251,7 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 
 	// 条目和剧集/季名也批量取：每个会话单独 GetItem/ItemsByIDs 会在
 	// 多会话 + 多个 WebSocket 订阅者时放大成 N 倍查询。
-	itemsByID, _ := h.db.ItemsByIDs(itemIDs)
+	itemsByID, _ := h.db.ItemsByIDs(ctx, itemIDs)
 	relatedIDs := make([]string, 0, len(sessions))
 	for _, s := range sessions {
 		it := itemsByID[s.ItemID]
@@ -1267,7 +1267,7 @@ func (h *Handler) sessionSnapshot(user *store.User) ([]*dto.SessionInfoDto, erro
 	}
 	var relatedByID map[string]*store.Item
 	if len(relatedIDs) > 0 {
-		relatedByID, _ = h.db.ItemsByIDs(relatedIDs)
+		relatedByID, _ = h.db.ItemsByIDs(ctx, relatedIDs)
 	}
 
 	out := make([]*dto.SessionInfoDto, 0, len(sessions))

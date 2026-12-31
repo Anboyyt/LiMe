@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func (h *Handler) filterOptionsFor(libraryIDs []string) (filterOptions, error) {
 	}
 	h.filterMu.Unlock()
 
-	opts, err := h.loadFilterOptions(libraryIDs)
+	opts, err := h.loadFilterOptions(context.Background(), libraryIDs)
 	if err != nil {
 		return filterOptions{}, err
 	}
@@ -54,16 +55,16 @@ func (h *Handler) filterOptionsFor(libraryIDs []string) (filterOptions, error) {
 	return opts, nil
 }
 
-func (h *Handler) loadFilterOptions(libraryIDs []string) (filterOptions, error) {
-	genres, err := h.db.GenreNamesIn(libraryIDs)
+func (h *Handler) loadFilterOptions(ctx context.Context, libraryIDs []string) (filterOptions, error) {
+	genres, err := h.db.GenreNamesIn(ctx, libraryIDs)
 	if err != nil {
 		return filterOptions{}, err
 	}
-	years, err := h.db.ProductionYearsIn(libraryIDs)
+	years, err := h.db.ProductionYearsIn(ctx, libraryIDs)
 	if err != nil {
 		return filterOptions{}, err
 	}
-	ratings, err := h.db.OfficialRatingsIn(libraryIDs)
+	ratings, err := h.db.OfficialRatingsIn(ctx, libraryIDs)
 	if err != nil {
 		return filterOptions{}, err
 	}
@@ -71,7 +72,7 @@ func (h *Handler) loadFilterOptions(libraryIDs []string) (filterOptions, error) 
 }
 
 func (h *Handler) refreshFilterOptions(key string, libraryIDs []string) {
-	opts, err := h.loadFilterOptions(libraryIDs)
+	opts, err := h.loadFilterOptions(context.Background(), libraryIDs)
 	h.filterMu.Lock()
 	delete(h.filterInflight, key)
 	if err == nil {

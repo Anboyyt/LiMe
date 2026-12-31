@@ -16,7 +16,7 @@ func (h *Handler) virtualFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -49,7 +49,7 @@ func (h *Handler) virtualFoldersQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -107,7 +107,7 @@ func (h *Handler) selectableMediaFolders(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -266,7 +266,8 @@ func (h *Handler) itemRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go func() {
-		n, err := h.scanner.RefreshItem(id)
+		// 后台刷新：不能用 r.Context()，handler 返回后请求 ctx 立即取消。
+		n, err := h.scanner.RefreshItem(h.baseCtx(), id)
 		if err != nil {
 			h.log.Error("refresh item", "item", id, "err", err)
 			return

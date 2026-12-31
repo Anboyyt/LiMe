@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,7 +98,7 @@ func (h *Handler) fillScrapeSettingsView(out map[string]any) {
 	if len(hints) > 0 {
 		firstHint = hints[0]
 	}
-	proxy, _ := h.db.GetSetting("tmdb_proxy")
+	proxy, _ := h.db.GetSetting(context.Background(), "tmdb_proxy")
 	if proxy == "" {
 		proxy = h.cfg.TMDBProxy
 	}
@@ -160,15 +161,15 @@ func (h *Handler) fillPlaybackSettingsView(out map[string]any) {
 }
 
 func (h *Handler) fillScheduleSettingsView(out map[string]any) {
-	scanDaily, _ := h.db.GetSetting("scan_daily_at")
+	scanDaily, _ := h.db.GetSetting(context.Background(), "scan_daily_at")
 	if scanDaily == "" {
 		scanDaily = h.cfg.ScanDailyAt
 	}
-	scrapeDaily, _ := h.db.GetSetting("scrape_daily_at")
+	scrapeDaily, _ := h.db.GetSetting(context.Background(), "scrape_daily_at")
 	if scrapeDaily == "" {
 		scrapeDaily = h.cfg.ScrapeDailyAt
 	}
-	colDaily, _ := h.db.GetSetting("collection_daily_at")
+	colDaily, _ := h.db.GetSetting(context.Background(), "collection_daily_at")
 	if strings.TrimSpace(colDaily) == "" {
 		colDaily = DefaultCollectionDailyAt
 	} else if strings.EqualFold(strings.TrimSpace(colDaily), "off") {
@@ -178,7 +179,7 @@ func (h *Handler) fillScheduleSettingsView(out map[string]any) {
 	out["ScrapeDailyAt"] = scrapeDaily
 	out["CollectionDailyAt"] = colDaily
 	coverDaily := DefaultCoverDailyAt
-	if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := h.db.GetSetting(context.Background(), "cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 		coverDaily = v
 	}
 	out["CoverDailyAt"] = coverDaily
@@ -213,7 +214,7 @@ func (h *Handler) fillProbeSettingsView(out map[string]any) {
 
 func (h *Handler) fillSegmentSettingsView(out map[string]any) {
 	segmentPending := h.segmentPendingCached()
-	targetCounts, _ := h.db.SegmentTargetCounts()
+	targetCounts, _ := h.db.SegmentTargetCounts(context.Background())
 	out["SegmentExtract"] = h.segmentExtractEnabled()
 	out["SegmentScope"] = h.segmentScopeValue()
 	out["SegmentAutoAfter"] = shortDuration(h.segmentAutoAfter())
@@ -233,7 +234,7 @@ func (h *Handler) fillSegmentSettingsView(out map[string]any) {
 
 func (h *Handler) fillBackupSettingsView(out map[string]any) {
 	backupAt := h.cfg.BackupDailyAt
-	if v, err := h.db.GetSetting("backup_daily_at"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "backup_daily_at"); err == nil && v != "" {
 		if strings.EqualFold(v, "off") {
 			backupAt = ""
 		} else {
@@ -241,12 +242,12 @@ func (h *Handler) fillBackupSettingsView(out map[string]any) {
 		}
 	}
 	backupKeep := h.cfg.BackupKeep
-	if v, err := h.db.GetSetting("backup_keep"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "backup_keep"); err == nil && v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			backupKeep = n
 		}
 	}
-	backupDir, _ := h.db.GetSetting("backup_dir")
+	backupDir, _ := h.db.GetSetting(context.Background(), "backup_dir")
 	backupDir = strings.TrimSpace(backupDir)
 	out["BackupDailyAt"] = backupAt
 	out["BackupKeep"] = backupKeep
@@ -286,7 +287,7 @@ func (h *Handler) fillNotifySettingsView(out map[string]any) {
 
 	ingestTG := h.ingestTGConfig()
 	ingestCfg := h.ingestNotifySettings()
-	ingestMode, _ := h.db.GetSetting("ingest_tg_mode")
+	ingestMode, _ := h.db.GetSetting(context.Background(), "ingest_tg_mode")
 	if ingestMode == "" {
 		ingestMode = "playback"
 	}
@@ -305,7 +306,7 @@ func (h *Handler) fillNotifySettingsView(out map[string]any) {
 
 // settingDurationLabel 读取库里存的时长并格式化成短标签；空值或非法值回退默认值。
 func (h *Handler) settingDurationLabel(key string, def time.Duration) string {
-	v, _ := h.db.GetSetting(key)
+	v, _ := h.db.GetSetting(context.Background(), key)
 	if v == "" {
 		return shortDuration(def)
 	}
@@ -441,7 +442,7 @@ func writeSettingsError(w http.ResponseWriter, err error) {
 
 // saveSetting 写库并把底层错误统一成 500「save setting failed」。
 func (h *Handler) saveSetting(key, value string) error {
-	if err := h.db.SetSetting(key, value); err != nil {
+	if err := h.db.SetSetting(context.Background(), key, value); err != nil {
 		return errSaveSetting
 	}
 	return nil
@@ -491,7 +492,7 @@ func (h *Handler) updateWebSettings(w http.ResponseWriter, r *http.Request) {
 // 返回最终生效的 key 列表与代理，供最后统一同步给 scraper。
 func (h *Handler) applyTMDBAndScrapeSettings(p *webSettingsPayload) (keys []string, proxy string, err error) {
 	keys = h.tmdbKeys()
-	proxy, _ = h.db.GetSetting("tmdb_proxy")
+	proxy, _ = h.db.GetSetting(context.Background(), "tmdb_proxy")
 	if proxy == "" {
 		proxy = h.cfg.TMDBProxy
 	}
@@ -508,7 +509,7 @@ func (h *Handler) applyTMDBAndScrapeSettings(p *webSettingsPayload) (keys []stri
 			return nil, "", err
 		}
 		// 清掉旧版单 key 设置，避免下次启动又覆盖回来。
-		_ = h.db.SetSetting("tmdb_api_key", "")
+		_ = h.db.SetSetting(context.Background(), "tmdb_api_key", "")
 	}
 	if p.Proxy != nil {
 		proxy = strings.TrimSpace(*p.Proxy)

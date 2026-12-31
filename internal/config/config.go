@@ -266,7 +266,7 @@ func Load() Config {
 		ScrapeDailyAt:              strings.TrimSpace(os.Getenv("LIME_SCRAPE_DAILY_AT")),
 		RealtimeMonitor:            getbool("LIME_REALTIME_MONITOR", true),
 		ProbeEnabled:               getbool("LIME_PROBE_ENABLED", true),
-		ProbeWorkers:               getint("LIME_PROBE_WORKERS", 2),
+		ProbeWorkers:               getint("LIME_PROBE_WORKERS", 4),
 		ProbeTimeout:               getduration("LIME_PROBE_TIMEOUT", 30*time.Second),
 		ProbeSyncWait:              getduration("LIME_PROBE_SYNC_WAIT", 3*time.Second),
 		ProbeWarmup:                getboolAny(true, "LIME_PROBE_NIGHTLY_ENABLED", "LIME_PROBE_WARMUP"),

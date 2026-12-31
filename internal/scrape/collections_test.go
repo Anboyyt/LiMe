@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO libraries (id,name,path,kind,created_at) VALUES ('lib','测试','/strm','movies',?)`,
@@ -36,12 +37,12 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 		{ID: "m5", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "合集已从 TMDB 删除", TmdbID: "59"},
 	}
 	for _, m := range movies {
-		if err := db.UpsertItem(m); err != nil {
+		if err := db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// 剧集不参与合集回填。
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: "lib", ParentID: "lib", Type: store.TypeSeries, Name: "剧集", TmdbID: "99",
 	}); err != nil {
 		t.Fatal(err)
@@ -124,7 +125,7 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	}
 
 	// m1 → 系列一，m2 独立影片无映射，m3 → 系列二；都标记为已检查。
-	byItem, err := db.CollectionsForItems([]string{"m1", "m2", "m3"})
+	byItem, err := db.CollectionsForItems(context.Background(), []string{"m1", "m2", "m3"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,12 +138,12 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	if len(byItem["m3"]) != 1 || byItem["m3"][0].TmdbID != "20" {
 		t.Fatalf("m3 collections = %+v", byItem["m3"])
 	}
-	if n, err := db.CountMoviesMissingCollectionCheck(); err != nil || n != 0 {
+	if n, err := db.CountMoviesMissingCollectionCheck(context.Background()); err != nil || n != 0 {
 		t.Fatalf("missing checks = %d, err = %v", n, err)
 	}
 
 	// TMDB 404 的电影要标记已检查且不挂合集；合集详情 404 的合集也要标记已同步。
-	by404, err := db.CollectionsForItems([]string{"m4", "m5"})
+	by404, err := db.CollectionsForItems(context.Background(), []string{"m4", "m5"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +153,11 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	if len(by404["m5"]) != 1 || by404["m5"][0].TmdbID != "30" || !by404["m5"][0].MetadataChecked {
 		t.Fatalf("m5 collection = %+v", by404["m5"])
 	}
-	c30, err := db.GetCollection(store.CollectionIDForTMDB("30"))
+	c30, err := db.GetCollection(context.Background(), store.CollectionIDForTMDB("30"))
 	if err != nil || c30 == nil || !c30.MetadataChecked {
 		t.Fatalf("404 collection should be marked checked: %+v err=%v", c30, err)
 	}
-	if n, err := db.CountCollectionsNeedingDetails(); err != nil || n != 0 {
+	if n, err := db.CountCollectionsNeedingDetails(context.Background()); err != nil || n != 0 {
 		t.Fatalf("collections needing details = %d, err = %v", n, err)
 	}
 
@@ -199,13 +200,13 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	}
 
 	// 电影改了合集归属：重新检查时旧映射被替换，不会同时挂在两个合集下。
-	if err := db.ClearItemCollectionCheck("m1"); err != nil {
+	if err := db.ClearItemCollectionCheck(context.Background(), "m1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.applyMovieCollection("m1", &tmdb.CollectionRef{ID: 20, Name: "系列二"}); err != nil {
 		t.Fatal(err)
 	}
-	byItem, err = db.CollectionsForItems([]string{"m1"})
+	byItem, err = db.CollectionsForItems(context.Background(), []string{"m1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +217,7 @@ func TestCollectionBackfillLinksAndFetchesDetails(t *testing.T) {
 	if err := s.applyMovieCollection("m1", nil); err != nil {
 		t.Fatal(err)
 	}
-	if byItem, _ := db.CollectionsForItems([]string{"m1"}); len(byItem["m1"]) != 0 {
+	if byItem, _ := db.CollectionsForItems(context.Background(), []string{"m1"}); len(byItem["m1"]) != 0 {
 		t.Fatalf("m1 after unlink = %+v", byItem["m1"])
 	}
 }

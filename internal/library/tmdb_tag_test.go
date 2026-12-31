@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -77,10 +78,10 @@ func TestScanTmdbTagFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
@@ -88,11 +89,11 @@ func TestScanTmdbTagFormats(t *testing.T) {
 		t.Fatalf("scan: %v", err)
 	}
 
-	libs, err := db.ListLibraries()
+	libs, err := db.ListLibraries(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestScanTmdbTagFormats(t *testing.T) {
 
 	// 旧写法双版本必须仍归并成同一个条目、两个片源。
 	movie := byTmdb["11801"]
-	sources, err := db.MediaSourcesByItem(movie.ID)
+	sources, err := db.MediaSourcesByItem(context.Background(), movie.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

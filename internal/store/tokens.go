@@ -1,17 +1,18 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
 )
 
-func (d *DB) CreateToken(userID, deviceID string) (string, error) {
+func (d *DB) CreateToken(ctx context.Context, userID, deviceID string) (string, error) {
 	token, err := randomHex(16) // 32 hex 字符
 	if err != nil {
 		return "", err
 	}
-	_, err = d.Exec(
+	_, err = d.ExecContext(ctx,
 		`INSERT INTO access_tokens (token, user_id, device_id, created_at) VALUES (?, ?, ?, ?)`,
 		token, userID, deviceID, time.Now().Unix(),
 	)
@@ -30,17 +31,17 @@ type authCacheEntry struct {
 
 // invalidateAuthCache 清空 token 鉴权缓存。用户/令牌相关写操作后调用，
 // 保证改密码、禁用、删 token、改权限立即生效。
-func (d *DB) invalidateAuthCache() {
+func (d *DB) invalidateAuthCache(ctx context.Context) {
 	if d == nil {
 		return
 	}
 	d.authMu.Lock()
 	d.authCache = nil
 	d.authMu.Unlock()
-	d.invalidateLibraryAccessCache()
+	d.invalidateLibraryAccessCache(ctx)
 }
 
-func (d *DB) UserByToken(token string) (*User, error) {
+func (d *DB) UserByToken(ctx context.Context, token string) (*User, error) {
 	if token == "" {
 		return nil, ErrNotFound
 	}
@@ -54,7 +55,7 @@ func (d *DB) UserByToken(token string) (*User, error) {
 	d.authMu.Unlock()
 
 	// 单条查询同时校验 token 有效期并取用户，避免 token + user 两次往返。
-	user, err := d.scanUser(d.QueryRow(
+	user, err := d.scanUser(ctx, d.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users
 		 WHERE id = (SELECT user_id FROM access_tokens
 		             WHERE token = ? AND (expires_at IS NULL OR expires_at > ?))`,
@@ -91,12 +92,12 @@ func (d *DB) UserByToken(token string) (*User, error) {
 
 // DeviceIDByToken 返回 token 绑定的设备 ID。客户端请求 stream 时不一定带
 // 设备头，用登录时记下的这份能补上，PanSave 的副本分配靠它区分设备。
-func (d *DB) DeviceIDByToken(token string) string {
+func (d *DB) DeviceIDByToken(ctx context.Context, token string) string {
 	if token == "" {
 		return ""
 	}
 	var id string
-	_ = d.QueryRow(`SELECT device_id FROM access_tokens WHERE token = ?`, token).Scan(&id)
+	_ = d.QueryRowContext(ctx, `SELECT device_id FROM access_tokens WHERE token = ?`, token).Scan(&id)
 	return id
 }
 
@@ -111,7 +112,7 @@ type APIToken struct {
 }
 
 // CreateAPIToken 创建 API Key；expiresAt 为 nil 表示永久有效。
-func (d *DB) CreateAPIToken(userID, app string, expiresAt *time.Time) (string, error) {
+func (d *DB) CreateAPIToken(ctx context.Context, userID, app string, expiresAt *time.Time) (string, error) {
 	token, err := randomHex(16)
 	if err != nil {
 		return "", err
@@ -120,7 +121,7 @@ func (d *DB) CreateAPIToken(userID, app string, expiresAt *time.Time) (string, e
 	if expiresAt != nil {
 		exp = expiresAt.Unix()
 	}
-	_, err = d.Exec(
+	_, err = d.ExecContext(ctx,
 		`INSERT INTO access_tokens (token, user_id, device_id, name, created_at, expires_at)
 		 VALUES (?, ?, 'api-key', ?, ?, ?)`,
 		token, userID, app, time.Now().Unix(), exp,
@@ -132,8 +133,8 @@ func (d *DB) CreateAPIToken(userID, app string, expiresAt *time.Time) (string, e
 }
 
 // ListAPITokens 只列 API Key，不列登录 token。
-func (d *DB) ListAPITokens() ([]*APIToken, error) {
-	rows, err := d.Query(`
+func (d *DB) ListAPITokens(ctx context.Context) ([]*APIToken, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT t.token, t.user_id, COALESCE(u.name, ''), t.name, t.created_at, t.expires_at
 FROM access_tokens t
 LEFT JOIN users u ON u.id = t.user_id
@@ -165,21 +166,21 @@ ORDER BY t.created_at DESC`)
 }
 
 // DeleteTokensForUserExcept 改密码后让其他设备重新登录，保留当前会话。
-func (d *DB) DeleteTokensForUserExcept(userID, keep string) error {
-	_, err := d.Exec(`DELETE FROM access_tokens WHERE user_id = ? AND token <> ?`, userID, keep)
-	d.invalidateAuthCache()
+func (d *DB) DeleteTokensForUserExcept(ctx context.Context, userID, keep string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = ? AND token <> ?`, userID, keep)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
-func (d *DB) DeleteToken(token string) error {
-	_, err := d.Exec(`DELETE FROM access_tokens WHERE token = ?`, token)
-	d.invalidateAuthCache()
+func (d *DB) DeleteToken(ctx context.Context, token string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM access_tokens WHERE token = ?`, token)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
 // DeleteAPIToken 只删除 API Key，避免 /Auth/Keys 误删登录 token。
-func (d *DB) DeleteAPIToken(token string) error {
-	res, err := d.Exec(
+func (d *DB) DeleteAPIToken(ctx context.Context, token string) error {
+	res, err := d.ExecContext(ctx,
 		`DELETE FROM access_tokens WHERE token = ? AND name <> ''`,
 		token,
 	)
@@ -193,12 +194,12 @@ func (d *DB) DeleteAPIToken(token string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	d.invalidateAuthCache()
+	d.invalidateAuthCache(ctx)
 	return nil
 }
 
-func (d *DB) DeleteTokensForUser(userID string) error {
-	_, err := d.Exec(`DELETE FROM access_tokens WHERE user_id = ?`, userID)
-	d.invalidateAuthCache()
+func (d *DB) DeleteTokensForUser(ctx context.Context, userID string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = ?`, userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }

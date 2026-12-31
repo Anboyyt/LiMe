@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -54,7 +55,7 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 		if peopleCap > 10 {
 			peopleCap = 10
 		}
-		list, _, err := h.db.ListPersons(term, 0, peopleCap)
+		list, _, err := h.db.ListPersons(r.Context(), term, 0, peopleCap)
 		if err != nil {
 			h.log.Error("search hints persons", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
@@ -87,7 +88,7 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 			q.Recursive = true
 		}
 
-		allowed, all, aerr := h.allowedLibraries(user)
+		allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 		if aerr != nil {
 			h.log.Error("search hints library access", "err", aerr)
 			writeError(w, http.StatusInternalServerError, "internal error")
@@ -98,8 +99,11 @@ func (h *Handler) searchHints(w http.ResponseWriter, r *http.Request) {
 		}
 		applyRatingLimit(user, &q)
 
-		items, _, err := h.db.QueryItems(q)
+		items, _, err := h.db.QueryItems(r.Context(), q)
 		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
 			h.log.Error("search hints items", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -159,13 +163,13 @@ func (h *Handler) itemSearchHint(it *store.Item, term string) dto.SearchHint {
 // searchPersonMatchMode 读取演员兜底匹配强度：off / exact / prefix / contains。
 // 新键 search_person_match 优先；老库只有布尔 search_person_fallback 时兼容读取。
 func (h *Handler) searchPersonMatchMode() string {
-	if v, err := h.db.GetSetting("search_person_match"); err == nil {
+	if v, err := h.db.GetSetting(context.Background(), "search_person_match"); err == nil {
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "off", "exact", "prefix", "contains":
 			return strings.ToLower(strings.TrimSpace(v))
 		}
 	}
-	v, err := h.db.GetSetting("search_person_fallback")
+	v, err := h.db.GetSetting(context.Background(), "search_person_fallback")
 	if err != nil {
 		return "exact"
 	}
@@ -184,7 +188,7 @@ func (h *Handler) searchPersonFallback() bool {
 
 // searchMatchOrder 读取演员作品与片名的先后，默认片名优先。
 func (h *Handler) searchMatchOrder() string {
-	v, err := h.db.GetSetting("search_match_order")
+	v, err := h.db.GetSetting(context.Background(), "search_match_order")
 	if err == nil && strings.EqualFold(strings.TrimSpace(v), "person") {
 		return "person"
 	}
@@ -193,7 +197,7 @@ func (h *Handler) searchMatchOrder() string {
 
 // searchPersonActorOnly 读取兜底是否只认演员署名，默认是。
 func (h *Handler) searchPersonActorOnly() bool {
-	v, err := h.db.GetSetting("search_person_actor_only")
+	v, err := h.db.GetSetting(context.Background(), "search_person_actor_only")
 	if err != nil {
 		return true
 	}
@@ -216,7 +220,7 @@ func (h *Handler) searchPersonNames(term string) []string {
 	if mode != "exact" {
 		limit = 20
 	}
-	names, err := h.db.PersonNamesMatching(term, mode, h.searchPersonActorOnly(), limit)
+	names, err := h.db.PersonNamesMatching(context.Background(), term, mode, h.searchPersonActorOnly(), limit)
 	if err != nil {
 		h.log.Error("search person names", "err", err)
 		return nil

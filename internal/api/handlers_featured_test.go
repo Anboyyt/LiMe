@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -12,7 +13,7 @@ import (
 // 首页大图候选：只返回有背景图的条目，按入库时间倒序，2:3 海报不算。
 func TestWebFeaturedRequiresBackdrop(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func TestWebFeaturedRequiresBackdrop(t *testing.T) {
 			CommunityRating: 10, CreatedAt: base.Add(24 * time.Hour)},
 	}
 	for _, it := range items {
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -60,11 +61,11 @@ func TestWebFeaturedRequiresBackdrop(t *testing.T) {
 // 全库都没有背景图时返回空数组，前端直接不显示 hero。
 func TestWebFeaturedEmptyWithoutBackdrop(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "只有海报", SortName: "只有海报", ImagePath: "img/poster.jpg",
 	}); err != nil {

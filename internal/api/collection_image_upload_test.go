@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -52,7 +53,7 @@ func deleteImage(t *testing.T, env *testEnv, tok, path string) *httptest.Respons
 // 删除后回落到自动生成的合集封面。
 func TestUploadCollectionsViewImage(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestUploadCollectionsViewImage(t *testing.T) {
 		{ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "第一部", SortName: "第一部"},
 		{ID: "m2", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "第二部", SortName: "第二部"},
 	} {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,7 +123,7 @@ func TestUploadCollectionsViewImage(t *testing.T) {
 // 写 collections.poster_path / backdrop_path 并加锁，TMDB 回填不再覆盖；删除后回落成员图。
 func TestUploadBoxSetCollectionImage(t *testing.T) {
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,12 +131,12 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 		{ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "第一部", SortName: "第一部"},
 		{ID: "m2", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "第二部", SortName: "第二部"},
 	} {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
 	writeTestJPEG(t, env.cfg.DataDir, "images/m1.jpg", color.RGBA{R: 10, G: 200, B: 10, A: 255})
-	if err := env.db.SetItemImage("m1", "primary", "images/m1.jpg"); err != nil {
+	if err := env.db.SetItemImage(context.Background(), "m1", "primary", "images/m1.jpg"); err != nil {
 		t.Fatal(err)
 	}
 	created := colDo(t, env, http.MethodPost, "/web/api/collections", tok, `{"Name":"系列合集","ItemIds":["m1","m2"]}`)
@@ -149,7 +150,7 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	if rr := uploadImage(t, env, tok, "/emby/Items/"+cid+"/Images/Primary", first); rr.Code != http.StatusNoContent {
 		t.Fatalf("upload boxset cover = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	col, err := env.db.GetCollection(cid)
+	col, err := env.db.GetCollection(context.Background(), cid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,10 +167,10 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	}
 
 	// 2. TMDB 回填只补没锁定的 backdrop，不能覆盖已上传的 poster。
-	if err := env.db.UpdateCollectionDetails(cid, "系列合集", "新简介", "images/tmdb-poster.jpg", "images/tmdb-backdrop.jpg"); err != nil {
+	if err := env.db.UpdateCollectionDetails(context.Background(), cid, "系列合集", "新简介", "images/tmdb-poster.jpg", "images/tmdb-backdrop.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	col, _ = env.db.GetCollection(cid)
+	col, _ = env.db.GetCollection(context.Background(), cid)
 	if !col.PosterLocked || col.PosterPath == "images/tmdb-poster.jpg" {
 		t.Fatalf("locked poster overwritten: %+v", col)
 	}
@@ -182,7 +183,7 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	if rr := uploadImage(t, env, tok, "/emby/Items/"+cid+"/Images/Backdrop", backdrop); rr.Code != http.StatusNoContent {
 		t.Fatalf("upload boxset backdrop = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	col, _ = env.db.GetCollection(cid)
+	col, _ = env.db.GetCollection(context.Background(), cid)
 	if !col.BackdropLocked || !strings.HasPrefix(col.BackdropPath, "collection-images/") {
 		t.Fatalf("backdrop not locked: %+v", col)
 	}
@@ -190,10 +191,10 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), backdrop) {
 		t.Fatalf("get boxset backdrop = %d, bytes equal = %v", got.Code, bytes.Equal(got.Body.Bytes(), backdrop))
 	}
-	if err := env.db.UpdateCollectionDetails(cid, "系列合集", "新简介", "images/other-p.jpg", "images/other-b.jpg"); err != nil {
+	if err := env.db.UpdateCollectionDetails(context.Background(), cid, "系列合集", "新简介", "images/other-p.jpg", "images/other-b.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	col, _ = env.db.GetCollection(cid)
+	col, _ = env.db.GetCollection(context.Background(), cid)
 	if !strings.HasPrefix(col.BackdropPath, "collection-images/") || !strings.HasPrefix(col.PosterPath, "collection-images/") {
 		t.Fatalf("locked artwork overwritten: %+v", col)
 	}
@@ -205,7 +206,7 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	if rr := uploadImage(t, env, tok, "/emby/Items/"+cid+"/Images/Primary", second); rr.Code != http.StatusNoContent {
 		t.Fatalf("re-upload boxset cover = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	col, _ = env.db.GetCollection(cid)
+	col, _ = env.db.GetCollection(context.Background(), cid)
 	if col.PosterPath == oldPoster {
 		t.Fatal("poster path did not change on re-upload")
 	}
@@ -222,7 +223,7 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	if rr := deleteImage(t, env, tok, "/emby/Items/"+cid+"/Images/Primary"); rr.Code != http.StatusNoContent {
 		t.Fatalf("delete boxset cover = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	col, _ = env.db.GetCollection(cid)
+	col, _ = env.db.GetCollection(context.Background(), cid)
 	if col.PosterPath != "" || col.PosterLocked {
 		t.Fatalf("collection after delete = %+v", col)
 	}
@@ -242,7 +243,7 @@ func TestUploadBoxSetCollectionImage(t *testing.T) {
 	if rr := deleteImage(t, env, tok, "/emby/Items/"+cid+"/Images/Backdrop"); rr.Code != http.StatusNoContent {
 		t.Fatalf("delete boxset backdrop = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	col, _ = env.db.GetCollection(cid)
+	col, _ = env.db.GetCollection(context.Background(), cid)
 	if col.BackdropPath != "" || col.BackdropLocked {
 		t.Fatalf("backdrop not cleared: %+v", col)
 	}
@@ -262,7 +263,7 @@ func TestUploadBoxSetCollectionAPNG(t *testing.T) {
 	defer func() { convertAPNG = oldConvert }()
 
 	env, tok := newUploadAdminEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +271,7 @@ func TestUploadBoxSetCollectionAPNG(t *testing.T) {
 		{ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "第一部", SortName: "第一部"},
 		{ID: "m2", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "第二部", SortName: "第二部"},
 	} {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -286,7 +287,7 @@ func TestUploadBoxSetCollectionAPNG(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		col, err := env.db.GetCollection(cid)
+		col, err := env.db.GetCollection(context.Background(), cid)
 		if err != nil {
 			t.Fatal(err)
 		}

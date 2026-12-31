@@ -12,19 +12,19 @@ func (h *Handler) userLibraries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("userId")
-	if _, err := h.db.GetUserByID(id); err != nil {
+	if _, err := h.db.GetUserByID(r.Context(), id); err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
 
 	switch r.Method {
 	case http.MethodGet:
-		libs, err := h.db.ListLibraries()
+		libs, err := h.db.ListLibraries(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		access, err := h.db.LibraryAccess(id)
+		access, err := h.db.LibraryAccess(r.Context(), id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -50,7 +50,7 @@ func (h *Handler) userLibraries(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if err := h.db.SetLibraryAccess(id, p.LibraryIds); err != nil {
+		if err := h.db.SetLibraryAccess(r.Context(), id, p.LibraryIds); err != nil {
 			writeError(w, http.StatusInternalServerError, "save access failed")
 			return
 		}

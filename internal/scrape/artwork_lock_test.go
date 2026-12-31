@@ -23,7 +23,7 @@ func newArtworkTestDB(t *testing.T) *store.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO libraries (id,name,path,kind,created_at) VALUES ('lib','测试','/strm','mixed',?)`,
@@ -68,24 +68,24 @@ func TestScrapeMovieKeepsLockedArtwork(t *testing.T) {
 		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "锁定片", TmdbID: "123"},
 		{ID: "m2", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "普通片", TmdbID: "124"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const customPoster = "images/m1-primary-1.png"
 	const customBackdrop = "images/m1-backdrop-1.png"
-	if _, err := db.ReplaceArtwork("m1", "primary", customPoster, true); err != nil {
+	if _, err := db.ReplaceArtwork(context.Background(), "m1", "primary", customPoster, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ReplaceArtwork("m1", "backdrop", customBackdrop, true); err != nil {
+	if _, err := db.ReplaceArtwork(context.Background(), "m1", "backdrop", customBackdrop, true); err != nil {
 		t.Fatal(err)
 	}
 
-	it1, _ := db.GetItem("m1")
+	it1, _ := db.GetItem(context.Background(), "m1")
 	if err := s.scrapeMovie(context.Background(), it1); err != nil {
 		t.Fatal(err)
 	}
-	got1, _ := db.GetItem("m1")
+	got1, _ := db.GetItem(context.Background(), "m1")
 	if got1.ImagePath != customPoster || got1.BackdropPath != customBackdrop {
 		t.Fatalf("locked artwork overwritten: poster=%q backdrop=%q", got1.ImagePath, got1.BackdropPath)
 	}
@@ -96,11 +96,11 @@ func TestScrapeMovieKeepsLockedArtwork(t *testing.T) {
 		t.Fatalf("metadata not updated: overview=%q scraped_at=%d", got1.Overview, got1.ScrapedAt)
 	}
 
-	it2, _ := db.GetItem("m2")
+	it2, _ := db.GetItem(context.Background(), "m2")
 	if err := s.scrapeMovie(context.Background(), it2); err != nil {
 		t.Fatal(err)
 	}
-	got2, _ := db.GetItem("m2")
+	got2, _ := db.GetItem(context.Background(), "m2")
 	if got2.ImagePath == "" || got2.BackdropPath == "" {
 		t.Fatalf("unlocked movie artwork not filled: %+v", got2)
 	}
@@ -131,23 +131,23 @@ func TestRestoreArtwork(t *testing.T) {
 		{ID: "s1", LibraryID: "lib", ParentID: "lib", Type: store.TypeSeries, Name: "剧", TmdbID: "456"},
 		{ID: "se1", LibraryID: "lib", ParentID: "s1", Type: store.TypeSeason, Name: "第 1 季", SeriesID: "s1", TmdbID: "456"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const oldPoster, oldBackdrop = "images/m1-primary-1.png", "images/m1-backdrop-1.png"
-	if _, err := db.ReplaceArtwork("m1", "primary", oldPoster, true); err != nil {
+	if _, err := db.ReplaceArtwork(context.Background(), "m1", "primary", oldPoster, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ReplaceArtwork("m1", "backdrop", oldBackdrop, true); err != nil {
+	if _, err := db.ReplaceArtwork(context.Background(), "m1", "backdrop", oldBackdrop, true); err != nil {
 		t.Fatal(err)
 	}
 	const customSeries = "images/s1-primary-1.png"
-	if _, err := db.ReplaceArtwork("s1", "primary", customSeries, true); err != nil {
+	if _, err := db.ReplaceArtwork(context.Background(), "s1", "primary", customSeries, true); err != nil {
 		t.Fatal(err)
 	}
 	// 模拟季继承剧集自定义封面。
-	if err := db.SetItemImage("se1", "primary", ""); err != nil {
+	if err := db.SetItemImage(context.Background(), "se1", "primary", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE items SET image_path = ? WHERE id = 'se1'`, customSeries); err != nil {
@@ -161,7 +161,7 @@ func TestRestoreArtwork(t *testing.T) {
 	if rel == "" || rel == oldPoster || !strings.HasPrefix(rel, "images/") {
 		t.Fatalf("restored poster rel = %q", rel)
 	}
-	got, _ := db.GetItem("m1")
+	got, _ := db.GetItem(context.Background(), "m1")
 	if got.ImagePath != rel || got.PosterLocked {
 		t.Fatalf("m1 after restore = poster %q locked %v", got.ImagePath, got.PosterLocked)
 	}
@@ -176,7 +176,7 @@ func TestRestoreArtwork(t *testing.T) {
 	if rel == "" || rel == oldBackdrop {
 		t.Fatalf("restored backdrop rel = %q", rel)
 	}
-	got, _ = db.GetItem("m1")
+	got, _ = db.GetItem(context.Background(), "m1")
 	if got.BackdropPath != rel || got.BackdropLocked {
 		t.Fatalf("m1 after backdrop restore = %q locked=%v", got.BackdropPath, got.BackdropLocked)
 	}
@@ -189,8 +189,8 @@ func TestRestoreArtwork(t *testing.T) {
 	if rel == "" || rel == customSeries {
 		t.Fatalf("series restored poster rel = %q", rel)
 	}
-	gotSeries, _ := db.GetItem("s1")
-	gotSeason, _ := db.GetItem("se1")
+	gotSeries, _ := db.GetItem(context.Background(), "s1")
+	gotSeason, _ := db.GetItem(context.Background(), "se1")
 	if gotSeries.ImagePath != rel || gotSeries.PosterLocked {
 		t.Fatalf("series after restore = %q locked=%v", gotSeries.ImagePath, gotSeries.PosterLocked)
 	}
@@ -199,7 +199,7 @@ func TestRestoreArtwork(t *testing.T) {
 	}
 
 	// TMDB 没有图：清空并解锁。
-	if _, err := db.ReplaceArtwork("m2", "primary", "images/m2-primary-1.png", true); err != nil {
+	if _, err := db.ReplaceArtwork(context.Background(), "m2", "primary", "images/m2-primary-1.png", true); err != nil {
 		t.Fatal(err)
 	}
 	rel, err = s.RestoreArtwork(context.Background(), "m2", "primary")
@@ -209,7 +209,7 @@ func TestRestoreArtwork(t *testing.T) {
 	if rel != "" {
 		t.Fatalf("no-source restore rel = %q", rel)
 	}
-	got2, _ := db.GetItem("m2")
+	got2, _ := db.GetItem(context.Background(), "m2")
 	if got2.ImagePath != "" || got2.PosterLocked {
 		t.Fatalf("m2 after no-source restore = %q locked=%v", got2.ImagePath, got2.PosterLocked)
 	}

@@ -46,11 +46,11 @@ func TestStreamCacheServesHeadAndTail(t *testing.T) {
 		c.StreamCacheMB = 1
 		c.StreamCacheMaxMB = 64
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -62,7 +62,7 @@ func TestStreamCacheServesHeadAndTail(t *testing.T) {
 		URL: "http://127.0.0.1:1/should-not-be-called", Container: "mkv",
 		Size: size, FileName: "m1.mkv",
 	}
-	if err := f.env.db.UpsertMediaSource(src); err != nil {
+	if err := f.env.db.UpsertMediaSource(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
 
@@ -127,8 +127,8 @@ func TestStreamCacheContinuesUpstream(t *testing.T) {
 		c.StreamCacheMB = 1
 		c.StreamCacheMaxMB = 64
 	})
-	lib, _ := f.env.db.UpsertLibrary("电影", "/strm", "movies")
-	_ = f.env.db.UpsertItem(&store.Item{
+	lib, _ := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
+	_ = f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	})
@@ -137,7 +137,7 @@ func TestStreamCacheContinuesUpstream(t *testing.T) {
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm",
 		URL: upstream.URL + "/m1.mkv", Container: "mkv", Size: size, FileName: "m1.mkv",
 	}
-	_ = f.env.db.UpsertMediaSource(src)
+	_ = f.env.db.UpsertMediaSource(context.Background(), src)
 
 	headPath := f.env.api.streamCachePath(src, false)
 	_ = os.MkdirAll(filepath.Dir(headPath), 0o755)

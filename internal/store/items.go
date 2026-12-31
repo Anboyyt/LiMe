@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -93,19 +94,19 @@ type Item struct {
 
 // execer 让同一段 SQL 既能在 *sql.DB 上执行，也能在事务里执行。
 type execer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	QueryRow(query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func (d *DB) UpsertItem(it *Item) error { return upsertItem(d.DB, it) }
+func (d *DB) UpsertItem(ctx context.Context, it *Item) error { return upsertItem(ctx, d, it) }
 
-func upsertItem(e execer, it *Item) error {
+func upsertItem(ctx context.Context, e execer, it *Item) error {
 	now := time.Now().Unix()
 	if it.CreatedAt.IsZero() {
 		it.CreatedAt = time.Unix(now, 0)
 	}
 
-	_, err := e.Exec(`
+	_, err := e.ExecContext(ctx, `
 INSERT INTO items (
   id, library_id, parent_id, type, name, original_title, sort_name,
   sort_key, pinyin, pinyin_abbr, overview,
@@ -186,24 +187,24 @@ ON CONFLICT(id) DO UPDATE SET
 
 // MarkTreeScraped 把季及其下属单集标记为已处理。
 // 用于 TMDB 返回 404 的情况（例如第 0 季 / Specials 不存在），避免每天重试。
-func (d *DB) MarkTreeScraped(seasonID string) error {
-	_, err := d.Exec(`UPDATE items SET scraped_at = ? WHERE (id = ? OR parent_id = ?) AND scraped_at = 0`,
+func (d *DB) MarkTreeScraped(ctx context.Context, seasonID string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET scraped_at = ? WHERE (id = ? OR parent_id = ?) AND scraped_at = 0`,
 		time.Now().Unix(), seasonID, seasonID)
 	return err
 }
 
 // SetItemImage 写入刮削下载的图片路径（Primary / Backdrop / Logo）。
 // 手工上传锁定（poster_locked / backdrop_locked）的图不会被覆盖。
-func (d *DB) SetItemImage(id, imageType, rel string) error {
+func (d *DB) SetItemImage(ctx context.Context, id, imageType, rel string) error {
 	switch strings.ToLower(imageType) {
 	case "primary":
-		_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, rel, id)
+		_, err := d.ExecContext(ctx, `UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, rel, id)
 		return err
 	case "backdrop":
-		_, err := d.Exec(`UPDATE items SET backdrop_path = ? WHERE id = ? AND backdrop_locked = 0`, rel, id)
+		_, err := d.ExecContext(ctx, `UPDATE items SET backdrop_path = ? WHERE id = ? AND backdrop_locked = 0`, rel, id)
 		return err
 	case "logo":
-		_, err := d.Exec(`UPDATE items SET logo_path = ? WHERE id = ?`, rel, id)
+		_, err := d.ExecContext(ctx, `UPDATE items SET logo_path = ? WHERE id = ?`, rel, id)
 		return err
 	default:
 		return ErrNotFound
@@ -229,19 +230,19 @@ func artworkColumns(kind string) (col, lockCol string, ok bool) {
 // 剧集（Series）换图时在同一事务里级联：季/单集里仍指向旧剧集图的继承图
 // 一起改到新路径（或清空），否则 DTO / 图片端点按「和剧集海报不同」误判成
 // 单集自有剧照，继续显示旧封面。子项自己的独立图不会被误伤。
-func (d *DB) ReplaceArtwork(id, kind, newRel string, lock bool) (string, error) {
+func (d *DB) ReplaceArtwork(ctx context.Context, id, kind, newRel string, lock bool) (string, error) {
 	col, lockCol, ok := artworkColumns(kind)
 	if !ok {
 		return "", ErrNotFound
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var typ, old string
-	err = tx.QueryRow(`SELECT type, COALESCE(`+col+`, '') FROM items WHERE id = ?`, id).Scan(&typ, &old)
+	err = tx.QueryRowContext(ctx, `SELECT type, COALESCE(`+col+`, '') FROM items WHERE id = ?`, id).Scan(&typ, &old)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -252,7 +253,7 @@ func (d *DB) ReplaceArtwork(id, kind, newRel string, lock bool) (string, error) 
 	if lock {
 		lockVal = 1
 	}
-	if _, err := tx.Exec(`UPDATE items SET `+col+` = ?, `+lockCol+` = ? WHERE id = ?`, newRel, lockVal, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE items SET `+col+` = ?, `+lockCol+` = ? WHERE id = ?`, newRel, lockVal, id); err != nil {
 		return "", err
 	}
 	if typ == TypeSeries && old != "" && old != newRel {
@@ -261,7 +262,7 @@ func (d *DB) ReplaceArtwork(id, kind, newRel string, lock bool) (string, error) 
 		// 改过多次后子项可能还拿着更早的 TMDB 图，一并同步到新值。
 		var err error
 		if col == "image_path" {
-			_, err = tx.Exec(`
+			_, err = tx.ExecContext(ctx, `
 UPDATE items SET image_path = ?
  WHERE ((type = ? AND parent_id = ?) OR (type = ? AND series_id = ?))
    AND poster_locked = 0
@@ -272,7 +273,7 @@ UPDATE items SET image_path = ?
 			// 子项自己上传/本地 fanart 的背景图不能被误伤。
 			tmdbJPG := "images/" + strings.Repeat("[0-9a-f]", 24) + ".jpg"
 			tmdbPNG := "images/" + strings.Repeat("[0-9a-f]", 24) + ".png"
-			_, err = tx.Exec(`
+			_, err = tx.ExecContext(ctx, `
 UPDATE items SET backdrop_path = ?
  WHERE ((type = ? AND parent_id = ?) OR (type = ? AND series_id = ?))
    AND backdrop_locked = 0
@@ -304,11 +305,11 @@ type CustomArtworkItem struct {
 }
 
 // CustomArtworkItems 返回手工上传过封面或背景图的电影/剧集，最近更新的在前。
-func (d *DB) CustomArtworkItems(limit int) ([]CustomArtworkItem, error) {
+func (d *DB) CustomArtworkItems(ctx context.Context, limit int) ([]CustomArtworkItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 500
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT id, type, name, production_year, COALESCE(image_path, ''), COALESCE(backdrop_path, ''),
        poster_locked, backdrop_locked
   FROM items
@@ -367,7 +368,7 @@ const MetadataIncompleteWindow = 14 * 24 * time.Hour
 
 // UpdateItemMetadata 写回电影/剧集/季的刮削结果，并打上 scraped_at。
 // 注意不要动 updated_at：扫描器靠它判断条目是否还存在。
-func (d *DB) UpdateItemMetadata(id string, m MetadataUpdate) error {
+func (d *DB) UpdateItemMetadata(ctx context.Context, id string, m MetadataUpdate) error {
 	score := RatingScore(m.OfficialRating)
 	now := time.Now().Unix()
 	// 资料不全时连 genres/rating/runtime 的检查时间也不推进，
@@ -378,7 +379,7 @@ func (d *DB) UpdateItemMetadata(id string, m MetadataUpdate) error {
 		incomplete = 1
 	}
 	windowStart := now - int64(MetadataIncompleteWindow/time.Second)
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 UPDATE items SET
   overview         = CASE WHEN ? <> '' THEN ? ELSE overview END,
   original_title   = CASE WHEN ? <> '' THEN ? ELSE original_title END,
@@ -444,8 +445,8 @@ type EpisodeMetadataUpdate struct {
 }
 
 // UpdateEpisodeMetadata 写回单集的标题/简介/首播日期，并继承所属剧集的海报和分级。
-func (d *DB) UpdateEpisodeMetadata(id, name, overview, premiereDate string, runTimeTicks int64, imagePath, backdropPath, officialRating string) error {
-	return d.UpdateEpisodeMetadataMany([]EpisodeMetadataUpdate{{
+func (d *DB) UpdateEpisodeMetadata(ctx context.Context, id, name, overview, premiereDate string, runTimeTicks int64, imagePath, backdropPath, officialRating string) error {
+	return d.UpdateEpisodeMetadataMany(ctx, []EpisodeMetadataUpdate{{
 		ID: id, Name: name, Overview: overview, PremiereDate: premiereDate,
 		RunTimeTicks: runTimeTicks, ImagePath: imagePath, BackdropPath: backdropPath,
 		OfficialRating: officialRating,
@@ -455,16 +456,16 @@ func (d *DB) UpdateEpisodeMetadata(id, name, overview, premiereDate string, runT
 // UpdateEpisodeMetadataMany 在一个事务里写入一批单集元数据。
 // 整季刮削原来每集单独提交：几十集会产生几十次写锁竞争，和播放进度写入
 // 抢锁；合并成一个事务后只拿一次写锁，也减少 FTS 触发器的重复提交开销。
-func (d *DB) UpdateEpisodeMetadataMany(updates []EpisodeMetadataUpdate) error {
+func (d *DB) UpdateEpisodeMetadataMany(ctx context.Context, updates []EpisodeMetadataUpdate) error {
 	if len(updates) == 0 {
 		return nil
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`
+	stmt, err := tx.PrepareContext(ctx, `
 UPDATE items SET
   name            = CASE WHEN ? <> '' THEN ? ELSE name END,
   overview        = CASE WHEN ? <> '' THEN ? ELSE overview END,
@@ -484,7 +485,7 @@ WHERE id = ?`)
 	now := time.Now().Unix()
 	for _, u := range updates {
 		score := RatingScore(u.OfficialRating)
-		if _, err := stmt.Exec(
+		if _, err := stmt.ExecContext(ctx,
 			u.Name, u.Name,
 			u.Overview, u.Overview,
 			u.PremiereDate, u.PremiereDate,
@@ -503,13 +504,13 @@ WHERE id = ?`)
 
 // UpdateItemRating 只补分级，不动其他元数据。
 // 即使 rating 为空也记一次尝试时间：TMDB 没分级的条目不用每天重试。
-func (d *DB) UpdateItemRating(id, rating string) error {
+func (d *DB) UpdateItemRating(ctx context.Context, id, rating string) error {
 	now := time.Now().Unix()
 	if rating == "" {
-		_, err := d.Exec(`UPDATE items SET rating_checked_at = ? WHERE id = ?`, now, id)
+		_, err := d.ExecContext(ctx, `UPDATE items SET rating_checked_at = ? WHERE id = ?`, now, id)
 		return err
 	}
-	_, err := d.Exec(`UPDATE items SET official_rating = ?, rating_score = ?, rating_checked_at = ? WHERE id = ?`,
+	_, err := d.ExecContext(ctx, `UPDATE items SET official_rating = ?, rating_score = ?, rating_checked_at = ? WHERE id = ?`,
 		rating, RatingScore(rating), now, id)
 	return err
 }
@@ -517,36 +518,36 @@ func (d *DB) UpdateItemRating(id, rating string) error {
 // StampItemRatingCheck 记录「查过分级但 TMDB 没有」的检查时间。
 // 调用方传入错峰后的时间戳（向前抖动），让大批缺分级条目在之后一段时间内
 // 分散复查，而不是同一天集中重查。不修改 official_rating。
-func (d *DB) StampItemRatingCheck(id string, checkedAt int64) error {
+func (d *DB) StampItemRatingCheck(ctx context.Context, id string, checkedAt int64) error {
 	if checkedAt <= 0 {
 		checkedAt = time.Now().Unix()
 	}
-	_, err := d.Exec(`UPDATE items SET rating_checked_at = ? WHERE id = ?`, checkedAt, id)
+	_, err := d.ExecContext(ctx, `UPDATE items SET rating_checked_at = ? WHERE id = ?`, checkedAt, id)
 	return err
 }
 
 // MarkEpisodesChecked 记录一批单集「已尝试从季详情补全、但 TMDB 没有对应集」。
 // checkedAt 是下次允许复查的基准时间（调用方会按冷却期与抖动算好），
 // 不修改 scraped_at，这些单集仍是未刮削状态，冷却到期后会重新进入候选。
-func (d *DB) MarkEpisodesChecked(ids []string, checkedAt int64) error {
+func (d *DB) MarkEpisodesChecked(ctx context.Context, ids []string, checkedAt int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	if checkedAt <= 0 {
 		checkedAt = time.Now().Unix()
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`UPDATE items SET episode_checked_at = ? WHERE id = ? AND scraped_at = 0`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE items SET episode_checked_at = ? WHERE id = ? AND scraped_at = 0`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, id := range ids {
-		if _, err := stmt.Exec(checkedAt, id); err != nil {
+		if _, err := stmt.ExecContext(ctx, checkedAt, id); err != nil {
 			return err
 		}
 	}
@@ -554,8 +555,8 @@ func (d *DB) MarkEpisodesChecked(ids []string, checkedAt int64) error {
 }
 
 // EpisodeIDsBySeason 返回某一季下所有单集 ID（用于刮削后给未匹配的单集盖章）。
-func (d *DB) EpisodeIDsBySeason(seasonID string) ([]string, error) {
-	rows, err := d.Query(`SELECT id FROM items WHERE type = 'Episode' AND season_id = ? ORDER BY parent_index_number, index_number`, seasonID)
+func (d *DB) EpisodeIDsBySeason(ctx context.Context, seasonID string) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `SELECT id FROM items WHERE type = 'Episode' AND season_id = ? ORDER BY parent_index_number, index_number`, seasonID)
 	if err != nil {
 		return nil, err
 	}
@@ -572,8 +573,8 @@ func (d *DB) EpisodeIDsBySeason(seasonID string) ([]string, error) {
 }
 
 // ItemsMissingPeopleAvatars 返回已刮过、但演员数据还是旧格式（没有头像标记）的条目。
-func (d *DB) ItemsMissingPeopleAvatars(typ string) ([]*Item, error) {
-	rows, err := d.Query(`
+func (d *DB) ItemsMissingPeopleAvatars(ctx context.Context, typ string) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at > 0 AND people <> ''
   AND people NOT LIKE '%"ImageTag"%'
@@ -585,19 +586,19 @@ ORDER BY sort_name`, typ)
 }
 
 // UpdateItemPeople 只更新演员 JSON。
-func (d *DB) UpdateItemPeople(id, people string) error {
+func (d *DB) UpdateItemPeople(ctx context.Context, id, people string) error {
 	if people == "" {
 		return nil
 	}
-	_, err := d.Exec(`UPDATE items SET people = ? WHERE id = ?`, people, id)
+	_, err := d.ExecContext(ctx, `UPDATE items SET people = ? WHERE id = ?`, people, id)
 	return err
 }
 
 // ItemsMissingLogo 返回已刮过、但还没尝试过 logo 的电影/剧集。
 // 老库升级后靠它一次性补 ClearLogo；TMDB 没有 logo 的条目也会置 logo_checked，
 // 不会每天重复请求。
-func (d *DB) ItemsMissingLogo(typ string) ([]*Item, error) {
-	rows, err := d.Query(`
+func (d *DB) ItemsMissingLogo(ctx context.Context, typ string) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at > 0 AND logo_checked = 0
 ORDER BY sort_name`, typ)
@@ -608,15 +609,15 @@ ORDER BY sort_name`, typ)
 }
 
 // UpdateItemLogo 写回 logo 路径并标记已尝试；logoPath 为空表示 TMDB 没有 logo。
-func (d *DB) UpdateItemLogo(id, logoPath string) error {
-	_, err := d.Exec(`UPDATE items SET logo_path = ?, logo_checked = 1 WHERE id = ?`, logoPath, id)
+func (d *DB) UpdateItemLogo(ctx context.Context, id, logoPath string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET logo_path = ?, logo_checked = 1 WHERE id = ?`, logoPath, id)
 	return err
 }
 
 // ItemsMissingOfficialRating 返回已刮过但分级仍为空、且距上次尝试已超过
 // checkedBefore 的条目，用于老库补全。
-func (d *DB) ItemsMissingOfficialRating(typ string, checkedBefore int64) ([]*Item, error) {
-	rows, err := d.Query(`
+func (d *DB) ItemsMissingOfficialRating(ctx context.Context, typ string, checkedBefore int64) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at > 0 AND official_rating = ''
   AND rating_checked_at < ?
@@ -628,8 +629,8 @@ ORDER BY sort_name`, typ, checkedBefore)
 }
 
 // PropagateSeriesRatings 把剧集分级继承给还没分级的季和单集。
-func (d *DB) PropagateSeriesRatings() (int64, error) {
-	res, err := d.Exec(`
+func (d *DB) PropagateSeriesRatings(ctx context.Context) (int64, error) {
+	res, err := d.ExecContext(ctx, `
 UPDATE items SET
   official_rating = COALESCE((
     SELECT s.official_rating FROM items s
@@ -647,11 +648,11 @@ WHERE type IN ('Season', 'Episode') AND official_rating = '' AND series_id <> ''
 }
 
 // BackfillRatingScores 给老库补齐 rating_score（迁移只加了列，没法在 SQL 里做映射）。
-func (d *DB) BackfillRatingScores() error {
+func (d *DB) BackfillRatingScores(ctx context.Context) error {
 	// 显式指定部分索引 idx_items_rating_score_zero：ANALYZE 后优化器会误选
 	// idx_items_rating_score(rating_score)，把 27 万条 rating_score=0 全扫一遍
 	// （NAS 冷盘启动回填从 3ms 退化到 1m39s）。
-	rows, err := d.Query(`SELECT DISTINCT official_rating FROM items INDEXED BY idx_items_rating_score_zero
+	rows, err := d.QueryContext(ctx, `SELECT DISTINCT official_rating FROM items INDEXED BY idx_items_rating_score_zero
  WHERE official_rating <> '' AND rating_score = 0`)
 	if err != nil {
 		return err
@@ -674,7 +675,7 @@ func (d *DB) BackfillRatingScores() error {
 		if score == 0 {
 			continue
 		}
-		if _, err := d.Exec(`UPDATE items SET rating_score = ? WHERE official_rating = ? AND rating_score = 0`, score, r); err != nil {
+		if _, err := d.ExecContext(ctx, `UPDATE items SET rating_score = ? WHERE official_rating = ? AND rating_score = 0`, score, r); err != nil {
 			return err
 		}
 	}
@@ -683,34 +684,34 @@ func (d *DB) BackfillRatingScores() error {
 
 // UpdateItemRuntime 只补时长，不动其他元数据。
 // 即使 ticks 为 0 也记一次尝试时间，避免 TMDB 无时长时每天重试。
-func (d *DB) UpdateItemRuntime(id string, ticks int64) error {
+func (d *DB) UpdateItemRuntime(ctx context.Context, id string, ticks int64) error {
 	now := time.Now().Unix()
 	if ticks <= 0 {
-		_, err := d.Exec(`UPDATE items SET runtime_checked_at = ? WHERE id = ?`, now, id)
+		_, err := d.ExecContext(ctx, `UPDATE items SET runtime_checked_at = ? WHERE id = ?`, now, id)
 		return err
 	}
-	_, err := d.Exec(`UPDATE items SET run_time_ticks = ?, runtime_checked_at = ? WHERE id = ?`,
+	_, err := d.ExecContext(ctx, `UPDATE items SET run_time_ticks = ?, runtime_checked_at = ? WHERE id = ?`,
 		ticks, now, id)
 	return err
 }
 
 // MarkSeasonStillsChecked 记录某一季的单集剧照已经补过一轮。
-func (d *DB) MarkSeasonStillsChecked(seasonID string) error {
-	_, err := d.Exec(`UPDATE items SET episode_stills_checked_at = ? WHERE id = ?`,
+func (d *DB) MarkSeasonStillsChecked(ctx context.Context, seasonID string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET episode_stills_checked_at = ? WHERE id = ?`,
 		time.Now().Unix(), seasonID)
 	return err
 }
 
 // MarkSeasonRuntimeChecked 记录某一季的单集时长已经补过一轮。
-func (d *DB) MarkSeasonRuntimeChecked(seasonID string) error {
-	_, err := d.Exec(`UPDATE items SET episode_runtime_checked_at = ? WHERE id = ?`,
+func (d *DB) MarkSeasonRuntimeChecked(ctx context.Context, seasonID string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET episode_runtime_checked_at = ? WHERE id = ?`,
 		time.Now().Unix(), seasonID)
 	return err
 }
 
 // ItemsForScrape 返回还没刮削过、且带 TMDB ID 的条目。
-func (d *DB) ItemsForScrape(typ string) ([]*Item, error) {
-	rows, err := d.Query(`
+func (d *DB) ItemsForScrape(ctx context.Context, typ string) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at = 0
 ORDER BY sort_name`, typ)
@@ -722,8 +723,8 @@ ORDER BY sort_name`, typ)
 
 // ItemsMissingRuntime 返回已刮过但时长仍为空、且距上次尝试已超过
 // checkedBefore 的条目（电影用）。
-func (d *DB) ItemsMissingRuntime(typ string, checkedBefore int64) ([]*Item, error) {
-	rows, err := d.Query(`
+func (d *DB) ItemsMissingRuntime(ctx context.Context, typ string, checkedBefore int64) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at > 0 AND run_time_ticks = 0
   AND runtime_checked_at < ?
@@ -735,11 +736,11 @@ ORDER BY sort_name`, typ, checkedBefore)
 }
 
 // LibraryPosterCandidates 返回库内最近的有海报条目，供自动生成库封面。
-func (d *DB) LibraryPosterCandidates(libraryID string, limit int) ([]*Item, error) {
+func (d *DB) LibraryPosterCandidates(ctx context.Context, libraryID string, limit int) ([]*Item, error) {
 	if limit <= 0 {
 		limit = 5
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE library_id = ? AND image_path <> '' AND type IN ('Movie', 'Series')
 ORDER BY created_at DESC LIMIT ?`, libraryID, limit)
@@ -761,8 +762,8 @@ ORDER BY created_at DESC LIMIT ?`, libraryID, limit)
 
 // ItemsMissingGenres 返回已刮削、但还没有类型/演员、且距上次尝试已超过
 // checkedBefore 的条目。
-func (d *DB) ItemsMissingGenres(typ string, checkedBefore int64) ([]*Item, error) {
-	rows, err := d.Query(`
+func (d *DB) ItemsMissingGenres(ctx context.Context, typ string, checkedBefore int64) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at > 0 AND genres = ''
   AND genres_checked_at < ?
@@ -774,10 +775,10 @@ ORDER BY sort_name`, typ, checkedBefore)
 }
 
 // GenreNames 聚合全部库的类型名。
-func (d *DB) GenreNames() ([]string, error) { return d.GenreNamesIn(nil) }
+func (d *DB) GenreNames(ctx context.Context) ([]string, error) { return d.GenreNamesIn(ctx, nil) }
 
 // GenreNamesIn 只聚合指定库的类型名；libraryIDs 为空表示全部。
-func (d *DB) GenreNamesIn(libraryIDs []string) ([]string, error) {
+func (d *DB) GenreNamesIn(ctx context.Context, libraryIDs []string) ([]string, error) {
 	q := `SELECT DISTINCT ig.genre FROM item_genres ig`
 	args := make([]any, 0, len(libraryIDs))
 	if len(libraryIDs) > 0 {
@@ -788,7 +789,7 @@ func (d *DB) GenreNamesIn(libraryIDs []string) ([]string, error) {
 	}
 	q += ` ORDER BY 1`
 
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -808,7 +809,7 @@ func (d *DB) GenreNamesIn(libraryIDs []string) ([]string, error) {
 }
 
 // OfficialRatingsIn 返回库内实际存在的分级，供客户端筛选面板使用。
-func (d *DB) OfficialRatingsIn(libraryIDs []string) ([]string, error) {
+func (d *DB) OfficialRatingsIn(ctx context.Context, libraryIDs []string) ([]string, error) {
 	q := `SELECT DISTINCT official_rating FROM items WHERE official_rating <> ''`
 	args := make([]any, 0, len(libraryIDs))
 	if len(libraryIDs) > 0 {
@@ -819,7 +820,7 @@ func (d *DB) OfficialRatingsIn(libraryIDs []string) ([]string, error) {
 	}
 	q += ` ORDER BY official_rating`
 
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -846,8 +847,8 @@ type SeriesSeason struct {
 
 // SeriesSeasonsMissingEpisodeStill 找出封面仍是剧集海报的单集，
 // 按季聚合后统一去 TMDB 拉剧照。只在「单集封面=剧照」模式下使用。
-func (d *DB) SeriesSeasonsMissingEpisodeStill(checkedBefore int64) ([]SeriesSeason, error) {
-	rows, err := d.Query(`
+func (d *DB) SeriesSeasonsMissingEpisodeStill(ctx context.Context, checkedBefore int64) ([]SeriesSeason, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
 FROM items e
 JOIN items s ON s.id = e.series_id
@@ -876,8 +877,8 @@ LIMIT ?`, checkedBefore, maxBackfillBatch)
 
 // SeriesSeasonsForStills 返回所有已刮削、带 TMDB ID 的季，
 // 用于按当前尺寸重新下载单集剧照。
-func (d *DB) SeriesSeasonsForStills() ([]SeriesSeason, error) {
-	rows, err := d.Query(`
+func (d *DB) SeriesSeasonsForStills(ctx context.Context) ([]SeriesSeason, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
 FROM items e
 JOIN items s ON s.id = e.series_id
@@ -902,8 +903,8 @@ ORDER BY s.tmdb_id, e.parent_index_number`)
 
 // EpisodeStillPaths 返回单集当前引用的、不是剧集海报的刮削图片。
 // 清理时先取这份清单，再把封面改回剧集海报，最后删掉没人再引用的文件。
-func (d *DB) EpisodeStillPaths() ([]string, error) {
-	rows, err := d.Query(`
+func (d *DB) EpisodeStillPaths(ctx context.Context) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT e.image_path
 FROM items e
 JOIN items s ON s.id = e.series_id
@@ -929,11 +930,11 @@ WHERE e.type = 'Episode'
 
 // SetItemTmdbID 修改条目的 TMDB ID，用于面板手动识别。
 // 同时置 tmdb_locked，重扫时目录名里的旧 ID 不会再覆盖它。
-func (d *DB) SetItemTmdbID(id, tmdbID string) error {
-	_, err := d.Exec(`UPDATE items SET tmdb_id = ?, tmdb_locked = 1 WHERE id = ?`, tmdbID, id)
+func (d *DB) SetItemTmdbID(ctx context.Context, id, tmdbID string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET tmdb_id = ?, tmdb_locked = 1 WHERE id = ?`, tmdbID, id)
 	if err == nil {
 		// 换了 TMDB ID，旧的合集归属作废，让下一次合集回填重查。
-		_ = d.ClearItemCollectionCheck(id)
+		_ = d.ClearItemCollectionCheck(ctx, id)
 	}
 	return err
 }
@@ -941,8 +942,8 @@ func (d *DB) SetItemTmdbID(id, tmdbID string) error {
 // SetSeriesTmdbID 修改剧集及其所有季、单集的 TMDB ID。
 // 季/单集在扫描时各自存了一份剧集 ID，只改剧集本身会导致
 // scrapeSeason 继续拿旧 ID 查季，手动识别看起来“只成功了一半”。
-func (d *DB) SetSeriesTmdbID(seriesID, tmdbID string) error {
-	_, err := d.Exec(`
+func (d *DB) SetSeriesTmdbID(ctx context.Context, seriesID, tmdbID string) error {
+	_, err := d.ExecContext(ctx, `
 UPDATE items SET tmdb_id = ?, tmdb_locked = 1
 WHERE id = ?
    OR series_id = ?
@@ -952,17 +953,17 @@ WHERE id = ?
 }
 
 // ResetItemScrape 把单个条目标记为未刮削，让下一次刮削重新拉元数据。
-func (d *DB) ResetItemScrape(id string) error {
-	_, err := d.Exec(`UPDATE items SET scraped_at = 0, metadata_pending_since = 0 WHERE id = ?`, id)
+func (d *DB) ResetItemScrape(ctx context.Context, id string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET scraped_at = 0, metadata_pending_since = 0 WHERE id = ?`, id)
 	if err == nil {
-		_ = d.ClearItemCollectionCheck(id)
+		_ = d.ClearItemCollectionCheck(ctx, id)
 	}
 	return err
 }
 
 // ResetSeriesScrape 把剧集及其所有季、单集标记为未刮削。
-func (d *DB) ResetSeriesScrape(seriesID string) error {
-	_, err := d.Exec(`
+func (d *DB) ResetSeriesScrape(ctx context.Context, seriesID string) error {
+	_, err := d.ExecContext(ctx, `
 UPDATE items SET scraped_at = 0, metadata_pending_since = 0
 WHERE id = ? OR (type = 'Season' AND parent_id = ?) OR (type = 'Episode' AND series_id = ?)`,
 		seriesID, seriesID, seriesID)
@@ -970,8 +971,8 @@ WHERE id = ? OR (type = 'Season' AND parent_id = ?) OR (type = 'Episode' AND ser
 }
 
 // SeasonIDsForSeries 返回一部剧下所有季的 ID。
-func (d *DB) SeasonIDsForSeries(seriesID string) ([]string, error) {
-	rows, err := d.Query(`SELECT id FROM items WHERE type = 'Season' AND parent_id = ? ORDER BY index_number`, seriesID)
+func (d *DB) SeasonIDsForSeries(ctx context.Context, seriesID string) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `SELECT id FROM items WHERE type = 'Season' AND parent_id = ? ORDER BY index_number`, seriesID)
 	if err != nil {
 		return nil, err
 	}
@@ -989,19 +990,19 @@ func (d *DB) SeasonIDsForSeries(seriesID string) ([]string, error) {
 }
 
 // UpdateItemImage 只更新图片，不动其他元数据。
-func (d *DB) UpdateItemImage(id, imagePath string) error {
+func (d *DB) UpdateItemImage(ctx context.Context, id, imagePath string) error {
 	if imagePath == "" {
 		return nil
 	}
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, imagePath, id)
+	_, err := d.ExecContext(ctx, `UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, imagePath, id)
 	return err
 }
 
 // RepointEpisodeImagesToSeriesPoster 把单集封面统一改成剧集海报。
 // 只动刮削下载的图（images/ 下的 <hash>.jpg），面板上传的封面和
 // local: 本地海报保持不变；剧集还没有海报的条目先跳过，等刮削补上。
-func (d *DB) RepointEpisodeImagesToSeriesPoster() (int64, error) {
-	res, err := d.Exec(`
+func (d *DB) RepointEpisodeImagesToSeriesPoster(ctx context.Context) (int64, error) {
+	res, err := d.ExecContext(ctx, `
 UPDATE items
    SET image_path = (SELECT s.image_path FROM items s WHERE s.id = items.series_id)
  WHERE type = 'Episode'
@@ -1022,8 +1023,8 @@ UPDATE items
 }
 
 // SeriesSeasonsMissingEpisodeRuntime 按季聚合缺时长的单集，避免逐集请求 TMDB。
-func (d *DB) SeriesSeasonsMissingEpisodeRuntime(checkedBefore int64) ([]SeriesSeason, error) {
-	rows, err := d.Query(`
+func (d *DB) SeriesSeasonsMissingEpisodeRuntime(ctx context.Context, checkedBefore int64) ([]SeriesSeason, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT COALESCE(se.id, ''), e.series_id, s.tmdb_id, e.parent_index_number
 FROM items e
 JOIN items s ON s.id = e.series_id
@@ -1050,8 +1051,8 @@ LIMIT ?`, checkedBefore, maxBackfillBatch)
 }
 
 // EpisodeByNumber 按剧集 + 季 + 集号找单集。
-func (d *DB) EpisodeByNumber(seriesID string, season, episode int) (*Item, error) {
-	row := d.QueryRow(`
+func (d *DB) EpisodeByNumber(ctx context.Context, seriesID string, season, episode int) (*Item, error) {
+	row := d.QueryRowContext(ctx, `
 SELECT `+itemColumns+` FROM items
 WHERE type = 'Episode' AND series_id = ? AND parent_index_number = ? AND index_number = ?
 LIMIT 1`, seriesID, season, episode)
@@ -1075,12 +1076,12 @@ const itemColumns = `id, library_id, parent_id, type, name, original_title, sort
 // 走 (library_id, type, created_at DESC, series_id) 覆盖索引按入库时间
 // 倒序扫描，同一部剧只取第一次出现，凑够 limit 就停；以前 GROUP BY 扫
 // 整库单集，大库首页「加载更多」要几百毫秒。
-func (d *DB) LatestSeries(libraryID string, limit int) ([]*Item, error) {
+func (d *DB) LatestSeries(ctx context.Context, libraryID string, limit int) ([]*Item, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT series_id
 FROM items INDEXED BY idx_items_lib_type_created
 WHERE library_id = ? AND type = ? AND series_id <> ''
@@ -1115,7 +1116,7 @@ ORDER BY created_at DESC`, libraryID, TypeEpisode)
 	}
 
 	// SQLite 单连接：必须先关掉 rows 再发下一条查询。
-	byID, err := d.ItemsByIDs(ids)
+	byID, err := d.ItemsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -1128,8 +1129,13 @@ ORDER BY created_at DESC`, libraryID, TypeEpisode)
 	return out, nil
 }
 
-func (d *DB) GetItem(id string) (*Item, error) {
-	row := d.QueryRow(`SELECT `+itemColumns+` FROM items WHERE id = ?`, id)
+// GetItem 按 id 取条目，查询随 ctx 取消。
+func (d *DB) GetItem(ctx context.Context, id string) (*Item, error) {
+	return d.getItem(ctx, id)
+}
+
+func (d *DB) getItem(ctx context.Context, id string) (*Item, error) {
+	row := d.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM items WHERE id = ?`, id)
 	it, err := scanItem(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1140,9 +1146,9 @@ func (d *DB) GetItem(id string) (*Item, error) {
 // ItemsByIDs 批量取条目，返回 id → Item 的映射，调用方按自己的顺序排列。
 // GetItemImageInfo 只读图片接口需要的字段，避免每个海报/背景图请求都读取
 // 整条条目（Overview/People 等大字段）。
-func (d *DB) GetItemImageInfo(id string) (*Item, error) {
+func (d *DB) GetItemImageInfo(ctx context.Context, id string) (*Item, error) {
 	var it Item
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT id, library_id, COALESCE(image_path, ''), COALESCE(backdrop_path, ''),
        COALESCE(logo_path, ''), COALESCE(rating_score, 0),
        type, COALESCE(series_id, ''), COALESCE(parent_id, '')
@@ -1158,7 +1164,11 @@ FROM items WHERE id = ?`, id).
 	return &it, nil
 }
 
-func (d *DB) ItemsByIDs(ids []string) (map[string]*Item, error) {
+func (d *DB) ItemsByIDs(ctx context.Context, ids []string) (map[string]*Item, error) {
+	return d.itemsByIDs(context.Background(), ids)
+}
+
+func (d *DB) itemsByIDs(ctx context.Context, ids []string) (map[string]*Item, error) {
 	out := make(map[string]*Item, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -1178,7 +1188,7 @@ func (d *DB) ItemsByIDs(ids []string) (map[string]*Item, error) {
 			args = append(args, id)
 		}
 
-		rows, err := d.Query(q, args...)
+		rows, err := d.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1246,8 +1256,10 @@ type ItemQuery struct {
 	SkipTotal bool
 }
 
-func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
-	where, args, rank := d.buildItemWhere(q)
+// QueryItems 查询列表；SQL 全部带 ctx，客户端断开或请求超时时
+// SQLite 查询被中断，不再继续占用读连接。
+func (d *DB) QueryItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) {
+	where, args, rank := d.buildItemWhere(ctx, q)
 
 	order, orderArgs := buildOrderBy(q)
 	// 搜索先按命中来源排：片名完全相等 > 开头匹配 > 片名其他命中 >
@@ -1270,7 +1282,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	counted := 0
 	earlyCount := randomOrder && q.Limit > 0
 	if earlyCount {
-		if err := d.QueryRow(countSQL, args...).Scan(&counted); err != nil {
+		if err := d.QueryRowContext(ctx, countSQL, args...).Scan(&counted); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1282,7 +1294,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	} else if useLibrarySortCover(q, rank) {
 		libID := q.LibraryID
 		if libID == "" && q.ParentID != "" {
-			if _, err := d.GetLibrary(q.ParentID); err == nil {
+			if _, err := d.getLibrary(ctx, q.ParentID); err == nil {
 				libID = q.ParentID
 			}
 		}
@@ -1292,7 +1304,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			// 先取 id 再回表，冷缓存不再扫全库大字段。
 			from = "items INDEXED BY idx_items_lib_type_sort_cover"
 		}
-	} else if d.useEpisodeOrderCover(q, rank) {
+	} else if d.useEpisodeOrderCover(ctx, q, rank) {
 		// 默认单集排序同样按索引顺序先取一页 id，避免整行回表排序。
 		from = "items INDEXED BY idx_items_lib_type_ep_order"
 		epOrderCover = true
@@ -1304,7 +1316,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 	randomWindow := q.Limit > 0 && strings.Contains(order, "RANDOM()")
 	items := make([]*Item, 0, 32)
 	handled := false
-	if page, ok, err := d.movieSeriesSortPage(q, rank); err != nil {
+	if page, ok, err := d.movieSeriesSortPage(ctx, q, rank); err != nil {
 		return nil, 0, err
 	} else if ok {
 		items = page
@@ -1317,8 +1329,8 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		// （9.5 万集的国产剧要整库扫一遍）。有播放记录的条目只来自当前用户
 		// 自己的 playstates（几千条），先取它们按时间倒序，再用未播放条目补齐。
 		if len(q.Types) == 1 && simpleListFiltersEmpty(q) {
-			if libID, scoped, ok := d.listScope(q); ok && scoped {
-				page, err := d.queryItemsDatePlayedSimple(q, libID, q.Types[0])
+			if libID, scoped, ok := d.listScope(ctx, q); ok && scoped {
+				page, err := d.queryItemsDatePlayedSimple(ctx, q, libID, q.Types[0])
 				if err != nil {
 					return nil, 0, err
 				}
@@ -1327,7 +1339,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			}
 		}
 		if !handled {
-			page, err := d.queryItemsDatePlayedDesc(q, where, args)
+			page, err := d.queryItemsDatePlayedDesc(ctx, q, where, args)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1341,7 +1353,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		// 大库上 ORDER BY RANDOM() 会全表排序。库级单类型随机排序改为从
 		// 覆盖索引里取随机窗口的 id（只读索引，不读整行），再随机挑出
 		// limit 条回表；结果仍是随机的，但不再扫几千行大字段。
-		if page, ok, err := d.sampleLibraryRandom(q, rank, counted); err != nil {
+		if page, ok, err := d.sampleLibraryRandom(ctx, q, rank, counted); err != nil {
 			return nil, 0, err
 		} else if ok {
 			items = page
@@ -1363,7 +1375,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			}
 			inner += fmt.Sprintf(" ORDER BY rowid LIMIT %d OFFSET %s", cand, offset)
 			sqlText := "SELECT * FROM (" + inner + ") ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
-			rows, err := d.Query(sqlText, args...)
+			rows, err := d.QueryContext(ctx, sqlText, args...)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1394,7 +1406,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			idSQL += " WHERE " + strings.Join(where, " AND ")
 		}
 		idSQL += " ORDER BY " + idOrder + fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
-		idRows, err := d.Query(idSQL, queryArgs...)
+		idRows, err := d.QueryContext(ctx, idSQL, queryArgs...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1410,7 +1422,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		if err := idRows.Err(); err != nil {
 			return nil, 0, err
 		}
-		byID, err := d.ItemsByIDs(ids)
+		byID, err := d.itemsByIDs(ctx, ids)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1429,7 +1441,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 		// ORDER BY 里可能带占位符（DatePlayed 的用户 ID），追加在 WHERE 参数之后。
 		queryArgs := append([]any{}, args...)
 		queryArgs = append(queryArgs, orderArgs...)
-		rows, err := d.Query(sqlText, queryArgs...)
+		rows, err := d.QueryContext(ctx, sqlText, queryArgs...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1453,7 +1465,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 			// 第一页没装满：总数就是本页条数，不用再扫一遍。
 			if q.StartIndex <= 0 && q.Limit > 0 && len(items) < q.Limit {
 				total = len(items)
-			} else if err := d.QueryRow(countSQL, args...).Scan(&total); err != nil {
+			} else if err := d.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -1480,7 +1492,7 @@ func simpleListFiltersEmpty(q ItemQuery) bool {
 // listScope 解析简单列表查询的库范围：ParentId 只有指向媒体库且
 // Recursive=true 时才等价于 library_id = ?；否则交给普通查询。
 // 返回 ok=false 表示范围形状不受快速路径支持。
-func (d *DB) listScope(q ItemQuery) (libID string, scoped bool, ok bool) {
+func (d *DB) listScope(ctx context.Context, q ItemQuery) (libID string, scoped bool, ok bool) {
 	if q.LibraryID != "" {
 		if q.ParentID != "" {
 			return "", false, false
@@ -1491,7 +1503,7 @@ func (d *DB) listScope(q ItemQuery) (libID string, scoped bool, ok bool) {
 		if !q.Recursive {
 			return "", false, false
 		}
-		lib, err := d.GetLibrary(q.ParentID)
+		lib, err := d.getLibrary(ctx, q.ParentID)
 		if err != nil {
 			return "", false, false
 		}
@@ -1503,7 +1515,7 @@ func (d *DB) listScope(q ItemQuery) (libID string, scoped bool, ok bool) {
 // movieSeriesSortPage 处理全库范围（不带 ParentId/LibraryId）的 Movie/Series
 // 按名称排序列表：原来要读 22k 条整行（含 overview/people 大字段）再临时排序，
 // 并发时单条几十毫秒。这里只从排序覆盖索引取一页 id 再按 id 回表。
-func (d *DB) movieSeriesSortPage(q ItemQuery, rank *searchRank) ([]*Item, bool, error) {
+func (d *DB) movieSeriesSortPage(ctx context.Context, q ItemQuery, rank *searchRank) ([]*Item, bool, error) {
 	if rank != nil || q.Limit <= 0 || !simpleListFiltersEmpty(q) {
 		return nil, false, nil
 	}
@@ -1555,7 +1567,7 @@ WHERE type IN ('Movie', 'Series') AND type = '` + typ + `' ORDER BY ` + order + 
 		}
 		sqlText := `SELECT id FROM (` + arm(TypeMovie) + ` UNION ALL ` + arm(TypeSeries) +
 			`) ORDER BY ` + orderOuter + ` LIMIT ? OFFSET ?`
-		ids, err = d.queryItemIDs(sqlText, need, need, q.Limit, max0(q.StartIndex))
+		ids, err = d.queryItemIDs(ctx, sqlText, need, need, q.Limit, max0(q.StartIndex))
 	} else {
 		typ := TypeSeries
 		if hasMovie {
@@ -1564,12 +1576,12 @@ WHERE type IN ('Movie', 'Series') AND type = '` + typ + `' ORDER BY ` + order + 
 		cond := "type IN ('Movie', 'Series') AND type = '" + typ + "'"
 		sqlText := `SELECT id FROM items INDEXED BY idx_items_movie_series_sort WHERE ` + cond +
 			` ORDER BY ` + order + fmt.Sprintf(" LIMIT %d OFFSET %d", q.Limit, max0(q.StartIndex))
-		ids, err = d.queryItemIDs(sqlText)
+		ids, err = d.queryItemIDs(ctx, sqlText)
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	items, err := d.itemsByIDsOrdered(ids)
+	items, err := d.itemsByIDsOrdered(ctx, ids)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1579,11 +1591,11 @@ WHERE type IN ('Movie', 'Series') AND type = '` + typ + `' ORDER BY ` + order + 
 // sampleLibraryRandom 是单库单类型随机排序的快速路径：从覆盖索引里读一段
 // 随机窗口的 id（不读整行），再随机挑 limit 条回表。原实现按 rowid 扫整行，
 // 一个 24 条的请求要读 1200 条完整条目，库越大越慢。
-func (d *DB) sampleLibraryRandom(q ItemQuery, rank *searchRank, counted int) ([]*Item, bool, error) {
+func (d *DB) sampleLibraryRandom(ctx context.Context, q ItemQuery, rank *searchRank, counted int) ([]*Item, bool, error) {
 	if rank != nil || q.Limit <= 0 || len(q.Types) != 1 || !simpleListFiltersEmpty(q) {
 		return nil, false, nil
 	}
-	libID, scoped, ok := d.listScope(q)
+	libID, scoped, ok := d.listScope(ctx, q)
 	if !ok || !scoped {
 		return nil, false, nil
 	}
@@ -1604,7 +1616,7 @@ func (d *DB) sampleLibraryRandom(q ItemQuery, rank *searchRank, counted int) ([]
 	if counted > cand {
 		offset = randv2.IntN(counted - cand + 1)
 	}
-	rows, err := d.Query(`SELECT id FROM items INDEXED BY idx_items_lib_type_sort_cover
+	rows, err := d.QueryContext(ctx, `SELECT id FROM items INDEXED BY idx_items_lib_type_sort_cover
 WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, libID, q.Types[0], cand, offset)
 	if err != nil {
 		return nil, false, err
@@ -1626,7 +1638,7 @@ WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, libID, q.Types[0], cand, of
 	if len(ids) > q.Limit {
 		ids = ids[:q.Limit]
 	}
-	items, err := d.itemsByIDsOrdered(ids)
+	items, err := d.itemsByIDsOrdered(ctx, ids)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1637,7 +1649,7 @@ WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, libID, q.Types[0], cand, of
 // 有播放记录的候选只来自当前用户的 playstates（通常几千条），先按
 // playstates(user_id, updated_at) 取出并 join items 过滤；一页取满就直接返回。
 // 不够时再用「无播放记录」的条目按默认名称顺序补齐（它们在倒序里排最后）。
-func (d *DB) queryItemsDatePlayedDesc(q ItemQuery, where []string, args []any) ([]*Item, error) {
+func (d *DB) queryItemsDatePlayedDesc(ctx context.Context, q ItemQuery, where []string, args []any) ([]*Item, error) {
 	whereSQL := ""
 	if len(where) > 0 {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
@@ -1652,13 +1664,13 @@ FROM playstates p INDEXED BY idx_playstates_user_updated WHERE p.user_id = ?) pd
 	pageArgs = append(pageArgs, q.UserID)
 	pageArgs = append(pageArgs, args...)
 	pageArgs = append(pageArgs, q.Limit, max0(q.StartIndex))
-	ids, err := d.queryItemIDs(`SELECT items.id FROM `+playedFrom+whereSQL+
+	ids, err := d.queryItemIDs(ctx, `SELECT items.id FROM `+playedFrom+whereSQL+
 		` ORDER BY pd.last_at DESC, items.id ASC LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return nil, err
 	}
 	if len(ids) == q.Limit {
-		return d.itemsByIDsOrdered(ids)
+		return d.itemsByIDsOrdered(ctx, ids)
 	}
 
 	// 第一页不满时 offset 固定为 0；跨页才需要知道有播放记录的匹配总数。
@@ -1668,7 +1680,7 @@ FROM playstates p INDEXED BY idx_playstates_user_updated WHERE p.user_id = ?) pd
 		countArgs = append(countArgs, q.UserID)
 		countArgs = append(countArgs, args...)
 		var playedTotal int
-		if err := d.QueryRow(`SELECT COUNT(*) FROM `+playedFrom+whereSQL, countArgs...).Scan(&playedTotal); err != nil {
+		if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+playedFrom+whereSQL, countArgs...).Scan(&playedTotal); err != nil {
 			return nil, err
 		}
 		off = q.StartIndex - playedTotal
@@ -1685,7 +1697,7 @@ FROM playstates p INDEXED BY idx_playstates_user_updated WHERE p.user_id = ?) pd
 		unplayedArgs := make([]any, 0, len(args)+3)
 		unplayedArgs = append(unplayedArgs, args...)
 		unplayedArgs = append(unplayedArgs, q.UserID, need, off)
-		extra, err := d.queryItemIDs(`SELECT items.id FROM items`+unplayedWhere+
+		extra, err := d.queryItemIDs(ctx, `SELECT items.id FROM items`+unplayedWhere+
 			` ORDER BY COALESCE(NULLIF(items.sort_key, ''), items.sort_name) ASC, items.name ASC LIMIT ? OFFSET ?`,
 			unplayedArgs...)
 		if err != nil {
@@ -1693,27 +1705,27 @@ FROM playstates p INDEXED BY idx_playstates_user_updated WHERE p.user_id = ?) pd
 		}
 		ids = append(ids, extra...)
 	}
-	return d.itemsByIDsOrdered(ids)
+	return d.itemsByIDsOrdered(ctx, ids)
 }
 
 // queryItemsDatePlayedSimple 是「单库单类型 DatePlayed 倒序」的快速路径：
 // 有播放记录的候选完全来自 playstates 冗余列（library_id/item_type），
 // 不再 join items 回表 2600+ 次（冷缓存约 1.3s）。
-func (d *DB) queryItemsDatePlayedSimple(q ItemQuery, libID, typ string) ([]*Item, error) {
+func (d *DB) queryItemsDatePlayedSimple(ctx context.Context, q ItemQuery, libID, typ string) ([]*Item, error) {
 	pageArgs := []any{q.UserID, libID, typ, q.Limit, max0(q.StartIndex)}
-	ids, err := d.queryItemIDs(`SELECT p.item_id FROM playstates p INDEXED BY idx_playstates_user_updated
+	ids, err := d.queryItemIDs(ctx, `SELECT p.item_id FROM playstates p INDEXED BY idx_playstates_user_updated
 WHERE p.user_id = ? AND p.library_id = ? AND p.item_type = ?
 ORDER BY p.updated_at DESC, p.item_id ASC LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return nil, err
 	}
 	if len(ids) == q.Limit {
-		return d.itemsByIDsOrdered(ids)
+		return d.itemsByIDsOrdered(ctx, ids)
 	}
 	off := 0
 	if q.StartIndex > 0 {
 		var playedTotal int
-		if err := d.QueryRow(`SELECT COUNT(*) FROM playstates p INDEXED BY idx_playstates_user_updated
+		if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM playstates p INDEXED BY idx_playstates_user_updated
 WHERE p.user_id = ? AND p.library_id = ? AND p.item_type = ?`, q.UserID, libID, typ).Scan(&playedTotal); err != nil {
 			return nil, err
 		}
@@ -1723,7 +1735,7 @@ WHERE p.user_id = ? AND p.library_id = ? AND p.item_type = ?`, q.UserID, libID, 
 		}
 	}
 	if need := q.Limit - len(ids); need > 0 {
-		extra, err := d.queryItemIDs(`SELECT items.id FROM items
+		extra, err := d.queryItemIDs(ctx, `SELECT items.id FROM items
 WHERE library_id = ? AND type = ?
   AND NOT EXISTS (SELECT 1 FROM playstates p2 WHERE p2.user_id = ? AND p2.item_id = items.id)
 ORDER BY COALESCE(NULLIF(items.sort_key, ''), items.sort_name) ASC, items.name ASC
@@ -1733,11 +1745,11 @@ LIMIT ? OFFSET ?`, libID, typ, q.UserID, need, off)
 		}
 		ids = append(ids, extra...)
 	}
-	return d.itemsByIDsOrdered(ids)
+	return d.itemsByIDsOrdered(ctx, ids)
 }
 
-func (d *DB) queryItemIDs(query string, args ...any) ([]string, error) {
-	rows, err := d.Query(query, args...)
+func (d *DB) queryItemIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1757,8 +1769,9 @@ func (d *DB) queryItemIDs(query string, args ...any) ([]string, error) {
 // 供 /Items 的「分组显示合集」（GroupItemsIntoCollections / collapseBoxSetItems）
 // 先拿到完整顺序，再把合集成员折叠为合集条目后重新分页；复用同一套 WHERE
 // 与 ORDER BY，不重复实现筛选规则。
-func (d *DB) QueryItemIDs(q ItemQuery) ([]string, error) {
-	where, args, rank := d.buildItemWhere(q)
+// QueryItemIDs 查询列表 id，查询随 ctx 取消。
+func (d *DB) QueryItemIDs(ctx context.Context, q ItemQuery) ([]string, error) {
+	where, args, rank := d.buildItemWhere(ctx, q)
 	order, orderArgs := buildOrderBy(q)
 	if rank != nil {
 		order = rank.expr + ", " + order
@@ -1770,14 +1783,14 @@ func (d *DB) QueryItemIDs(q ItemQuery) ([]string, error) {
 	}
 	// 追加 id 作为相同排序键下的稳定次序，折叠后翻页才不会重复或漏条目。
 	sqlText += ` ORDER BY ` + order + `, id`
-	return d.queryItemIDs(sqlText, append(args, orderArgs...)...)
+	return d.queryItemIDs(ctx, sqlText, append(args, orderArgs...)...)
 }
 
-func (d *DB) itemsByIDsOrdered(ids []string) ([]*Item, error) {
+func (d *DB) itemsByIDsOrdered(ctx context.Context, ids []string) ([]*Item, error) {
 	if len(ids) == 0 {
 		return []*Item{}, nil
 	}
-	byID, err := d.ItemsByIDs(ids)
+	byID, err := d.itemsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -1790,15 +1803,15 @@ func (d *DB) itemsByIDsOrdered(ids []string) ([]*Item, error) {
 	return out, nil
 }
 
-func (d *DB) genreExists(name string) bool {
+func (d *DB) genreExists(ctx context.Context, name string) bool {
 	var one int
-	err := d.QueryRow(`SELECT 1 FROM item_genres WHERE genre = ? LIMIT 1`, name).Scan(&one)
+	err := d.QueryRowContext(ctx, `SELECT 1 FROM item_genres WHERE genre = ? LIMIT 1`, name).Scan(&one)
 	return err == nil
 }
 
 // genreSearchNames 返回搜索词能命中的类型名。
 // 除了原词，还试一次归一化映射，输入「纪录」也能搜到「纪录片」。
-func (d *DB) genreSearchNames(term string) []string {
+func (d *DB) genreSearchNames(ctx context.Context, term string) []string {
 	candidates := []string{term}
 	for _, name := range CanonicalGenres([]string{term}) {
 		if name != term {
@@ -1808,7 +1821,7 @@ func (d *DB) genreSearchNames(term string) []string {
 	out := make([]string, 0, len(candidates))
 	seen := make(map[string]bool, len(candidates))
 	for _, name := range candidates {
-		if seen[name] || !d.genreExists(name) {
+		if seen[name] || !d.genreExists(ctx, name) {
 			continue
 		}
 		seen[name] = true
@@ -1880,7 +1893,7 @@ func useLibrarySortCover(q ItemQuery, rank *searchRank) bool {
 // parent_index_number, index_number, sort_key。原先按 (library_id, type, created_at)
 // 取候选再整行回表做临时排序，大库冷盘 8–28 秒；改走覆盖排序键的
 // idx_items_lib_type_ep_order 索引，先只取一页 id 再回表。
-func (d *DB) useEpisodeOrderCover(q ItemQuery, rank *searchRank) bool {
+func (d *DB) useEpisodeOrderCover(ctx context.Context, q ItemQuery, rank *searchRank) bool {
 	if rank != nil || len(q.SortBy) != 0 || q.NoResults || q.SeriesID != "" || q.SeasonID != "" {
 		return false
 	}
@@ -1903,7 +1916,7 @@ func (d *DB) useEpisodeOrderCover(q ItemQuery, rank *searchRank) bool {
 		return true
 	}
 	if q.ParentID != "" {
-		if _, err := d.GetLibrary(q.ParentID); err == nil {
+		if _, err := d.getLibrary(ctx, q.ParentID); err == nil {
 			return true
 		}
 	}
@@ -1912,7 +1925,7 @@ func (d *DB) useEpisodeOrderCover(q ItemQuery, rank *searchRank) bool {
 
 // buildItemWhere 返回 WHERE 条件、参数和搜索命中来源排序。
 // rank 为 nil 表示本次不是搜索请求。
-func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
+func (d *DB) buildItemWhere(ctx context.Context, q ItemQuery) ([]string, []any, *searchRank) {
 	var where []string
 	var args []any
 	var rank *searchRank
@@ -1943,7 +1956,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 	}
 
 	if q.ParentID != "" {
-		if parent, err := d.GetItem(q.ParentID); err == nil {
+		if parent, err := d.GetItem(ctx, q.ParentID); err == nil {
 			switch parent.Type {
 			case TypeSeries:
 				if q.Recursive {
@@ -1961,7 +1974,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 				}
 			}
 			args = append(args, parent.ID)
-		} else if _, err := d.GetLibrary(q.ParentID); err == nil {
+		} else if _, err := d.GetLibrary(ctx, q.ParentID); err == nil {
 			if q.Recursive {
 				where = append(where, "library_id = ?")
 			} else {
@@ -2081,7 +2094,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 		}
 	}
 	if term := strings.TrimSpace(q.SearchTerm); term != "" {
-		titleCond, titleArgs := d.searchTitleCond(term)
+		titleCond, titleArgs := d.searchTitleCond(ctx, term)
 		conds := []string{titleCond}
 		condArgs := append([]any{}, titleArgs...)
 
@@ -2102,7 +2115,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 		// 搜索词正好是某个类型名时，把该类型的片子也带出来。只做精确
 		// 匹配：类型只有几十个，精确匹配能走 item_genres(genre, item_id)
 		// 索引，也不会把「战」这种单字误当类型前缀污染结果。
-		genreCond, genreArgs := d.genreSearchCond(term)
+		genreCond, genreArgs := d.genreSearchCond(ctx, term)
 		if genreCond != "" {
 			conds = append(conds, genreCond)
 			condArgs = append(condArgs, genreArgs...)
@@ -2154,7 +2167,7 @@ func (d *DB) buildItemWhere(q ItemQuery) ([]string, []any, *searchRank) {
 }
 
 // searchTitleCond 按搜索词长度选择索引，返回标题/原名的匹配条件。
-func (d *DB) searchTitleCond(term string) (string, []any) {
+func (d *DB) searchTitleCond(ctx context.Context, term string) (string, []any) {
 	// 3 个字符以上走 FTS5 trigram；两字走 bigram；单字走 unigram。
 	// 索引不可用（重建失败）时才退回全表 LIKE。
 	n := utf8.RuneCountInString(term)
@@ -2202,8 +2215,8 @@ func actorSearchCond(names []string, actorOnly bool) (string, []any) {
 }
 
 // genreSearchCond 生成类型名精确匹配条件；搜索词不是已知类型时返回空。
-func (d *DB) genreSearchCond(term string) (string, []any) {
-	names := d.genreSearchNames(term)
+func (d *DB) genreSearchCond(ctx context.Context, term string) (string, []any) {
+	names := d.genreSearchNames(ctx, term)
 	if len(names) == 0 {
 		return "", nil
 	}
@@ -2401,7 +2414,7 @@ func isASCIILetters(s string) bool {
 // ItemChildren 统计剧集/季的子项数量，用于补 Jellyfin 的 ChildCount
 // 和 RecursiveItemCount。seasonCounts 是季的集数，seriesSeasons 是
 // 剧的季数，seriesEpisodes 是剧的总集数。
-func (d *DB) ItemChildren(seriesIDs, seasonIDs []string) (map[string]int, map[string]int, map[string]int, error) {
+func (d *DB) ItemChildren(ctx context.Context, seriesIDs, seasonIDs []string) (map[string]int, map[string]int, map[string]int, error) {
 	seasonCounts := make(map[string]int, len(seasonIDs))
 	seriesSeasons := make(map[string]int, len(seriesIDs))
 	seriesEpisodes := make(map[string]int, len(seriesIDs))
@@ -2411,7 +2424,7 @@ func (d *DB) ItemChildren(seriesIDs, seasonIDs []string) (map[string]int, map[st
 		for _, id := range seasonIDs {
 			args = append(args, id)
 		}
-		rows, err := d.Query(`SELECT season_id, COUNT(*) FROM items
+		rows, err := d.QueryContext(ctx, `SELECT season_id, COUNT(*) FROM items
 WHERE type = 'Episode' AND season_id IN (`+placeholders(len(seasonIDs))+`)
 GROUP BY season_id`, args...)
 		if err != nil {
@@ -2437,7 +2450,7 @@ GROUP BY season_id`, args...)
 		for _, id := range seriesIDs {
 			args = append(args, id)
 		}
-		rows, err := d.Query(`SELECT series_id, type, COUNT(*) FROM items INDEXED BY idx_items_series_type
+		rows, err := d.QueryContext(ctx, `SELECT series_id, type, COUNT(*) FROM items INDEXED BY idx_items_series_type
 WHERE series_id <> '' AND series_id IN (`+placeholders(len(seriesIDs))+`) AND type IN ('Episode', 'Season')
 GROUP BY series_id, type`, args...)
 		if err != nil {
@@ -2479,8 +2492,8 @@ func max0(v int) int {
 }
 
 // DeleteItemsNotUpdated 删除本轮扫描没有碰到的条目（文件已被移走的）。
-func (d *DB) DeleteItemsNotUpdated(libraryID string, since int64) (int64, error) {
-	res, err := d.Exec(
+func (d *DB) DeleteItemsNotUpdated(ctx context.Context, libraryID string, since int64) (int64, error) {
+	res, err := d.ExecContext(ctx,
 		`DELETE FROM items WHERE library_id = ? AND updated_at < ?`, libraryID, since,
 	)
 	if err != nil {
@@ -2537,7 +2550,7 @@ type similarCacheEntry struct {
 // SimilarItems 返回与条目相似的条目（排除自己），电影只推电影、剧集只推剧集。
 // 单集/季按所属剧集计算。结果按条目 60 秒进程内缓存：详情页反复打开时
 // 不必每次都对几千个候选回表打分（冷盘时一次要读几十 MB 随机页）。
-func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
+func (d *DB) SimilarItems(ctx context.Context, itemID string, limit int) ([]*Item, error) {
 	if limit <= 0 {
 		limit = 12
 	}
@@ -2551,7 +2564,7 @@ func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
 	}
 	d.similarMu.Unlock()
 
-	items, err := d.similarItems(itemID, limit)
+	items, err := d.similarItems(ctx, itemID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2581,14 +2594,14 @@ func (d *DB) SimilarItems(itemID string, limit int) ([]*Item, error) {
 //
 // 打分 = 类型交集×3 + 同演员数×2 + 评分×0.3 - 年份差×0.2 + 有海报/简介的小加分。
 // 早先只按 created_at 倒序，结果其实是「最近入库的同类片」，和相似度无关。
-func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
-	it, err := d.GetItem(itemID)
+func (d *DB) similarItems(ctx context.Context, itemID string, limit int) ([]*Item, error) {
+	it, err := d.GetItem(ctx, itemID)
 	if err != nil {
 		return nil, err
 	}
 	target := it
 	if (it.Type == TypeEpisode || it.Type == TypeSeason) && it.SeriesID != "" {
-		if series, err := d.GetItem(it.SeriesID); err == nil {
+		if series, err := d.GetItem(ctx, it.SeriesID); err == nil {
 			target = series
 		}
 	}
@@ -2606,7 +2619,7 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	// 没有类型标签就失去可信的相似信号，退回「最近入库的同类型」，
 	// 总比详情页缺一块推荐好。
 	if len(genres) == 0 {
-		return d.recentSameType(target.Type, target.ID, limit)
+		return d.recentSameType(ctx, target.Type, target.ID, limit)
 	}
 
 	var people []string
@@ -2665,7 +2678,7 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	// 两阶段：先只按打分取一页 id，再按 id 回表取完整条目。
 	// 直接 SELECT itemColumns 会把所有候选的 overview/people/genres 都搬出来，
 	// 冷缓存下候选行数一多就慢。先取 id 后只回表最终 limit 条。
-	rows, err := d.Query(`WITH `+strings.Join(ctes, ",\n")+`
+	rows, err := d.QueryContext(ctx, `WITH `+strings.Join(ctes, ",\n")+`
 		SELECT i.id FROM g
 		CROSS JOIN items i INDEXED BY idx_items_sim_cover ON i.id = g.item_id
 		`+peopleJoin+`
@@ -2691,7 +2704,7 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	if len(ids) == 0 {
 		return []*Item{}, nil
 	}
-	byID, err := d.ItemsByIDs(ids)
+	byID, err := d.ItemsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2705,8 +2718,8 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 }
 
 // recentSameType 是相似推荐的兜底：条目没有类型标签时按最近入库取同类型。
-func (d *DB) recentSameType(itemType, excludeID string, limit int) ([]*Item, error) {
-	rows, err := d.Query(`SELECT `+itemColumns+` FROM items
+func (d *DB) recentSameType(ctx context.Context, itemType, excludeID string, limit int) ([]*Item, error) {
+	rows, err := d.QueryContext(ctx, `SELECT `+itemColumns+` FROM items
 		WHERE type = ? AND id <> ?
 		ORDER BY created_at DESC LIMIT ?`, itemType, excludeID, limit)
 	if err != nil {
@@ -2737,11 +2750,11 @@ func toAnyArgs(vals []string) []any {
 }
 
 // SeriesSeasonsForStillsPage 按季 id 游标分页取已刮削、带 TMDB ID 的季。
-func (d *DB) SeriesSeasonsForStillsPage(afterID string, limit int) ([]SeriesSeason, error) {
+func (d *DB) SeriesSeasonsForStillsPage(ctx context.Context, afterID string, limit int) ([]SeriesSeason, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
 FROM items e
 JOIN items s ON s.id = e.series_id
@@ -2766,9 +2779,9 @@ ORDER BY se.id LIMIT ?`, afterID, limit)
 }
 
 // CountSeriesSeasonsForStills 返回需要重下剧照的季总数。
-func (d *DB) CountSeriesSeasonsForStills() (int, error) {
+func (d *DB) CountSeriesSeasonsForStills(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM (
   SELECT DISTINCT se.id
   FROM items e

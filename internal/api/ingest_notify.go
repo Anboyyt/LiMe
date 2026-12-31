@@ -86,7 +86,7 @@ type ingestNotifySettings struct {
 
 // ingestEnabled 是入库通知的总开关。和播放通知完全独立。
 func (h *Handler) ingestEnabled() bool {
-	v, err := h.db.GetSetting("ingest_tg_enabled")
+	v, err := h.db.GetSetting(context.Background(), "ingest_tg_enabled")
 	return err == nil && (v == "true" || v == "1")
 }
 
@@ -103,11 +103,11 @@ func (h *Handler) ingestTGConfig() notify.Config {
 		// nil 表示不按事件过滤，入库通知只有一个事件。
 		Events: nil,
 	}
-	mode, _ := h.db.GetSetting("ingest_tg_mode")
+	mode, _ := h.db.GetSetting(context.Background(), "ingest_tg_mode")
 	if strings.EqualFold(strings.TrimSpace(mode), "custom") {
-		c.Token, _ = h.db.GetSetting("ingest_tg_bot_token")
-		c.ChatID, _ = h.db.GetSetting("ingest_tg_chat_id")
-		c.Proxy, _ = h.db.GetSetting("ingest_tg_proxy")
+		c.Token, _ = h.db.GetSetting(context.Background(), "ingest_tg_bot_token")
+		c.ChatID, _ = h.db.GetSetting(context.Background(), "ingest_tg_chat_id")
+		c.Proxy, _ = h.db.GetSetting(context.Background(), "ingest_tg_proxy")
 	}
 	if c.Token == "" || c.ChatID == "" {
 		c.Enabled = false
@@ -116,7 +116,7 @@ func (h *Handler) ingestTGConfig() notify.Config {
 }
 
 func (h *Handler) ingestPendingCount() int {
-	n, err := h.db.CountPendingIngest(time.Now().Unix())
+	n, err := h.db.CountPendingIngest(context.Background(), time.Now().Unix())
 	if err != nil {
 		return 0
 	}
@@ -130,17 +130,17 @@ func (h *Handler) ingestNotifySettings() ingestNotifySettings {
 		MaxWait:   ingestNotifyDefaultMaxWait,
 		BulkLimit: ingestNotifyDefaultBulkSize,
 	}
-	if v, err := h.db.GetSetting("ingest_tg_delay"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "ingest_tg_delay"); err == nil && v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			cfg.Delay = d
 		}
 	}
-	if v, err := h.db.GetSetting("ingest_tg_max_wait"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "ingest_tg_max_wait"); err == nil && v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			cfg.MaxWait = d
 		}
 	}
-	if v, err := h.db.GetSetting("ingest_tg_bulk_limit"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "ingest_tg_bulk_limit"); err == nil && v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.BulkLimit = n
 		}
@@ -190,7 +190,7 @@ func (h *Handler) processIngestNotifications() {
 	tgOn := cfg.Enabled && h.ingestNotifier != nil && h.ingestNotifier.Configured()
 	hookOn := h.webhook != nil && h.webhook.EventEnabled("ingest")
 	if !tgOn && !hookOn {
-		if n, err := h.db.MarkAllPendingIngestNotified(now.Unix(), now); err == nil && n > 0 {
+		if n, err := h.db.MarkAllPendingIngestNotified(context.Background(), now.Unix(), now); err == nil && n > 0 {
 			h.log.Debug("ingest notify disabled, drained", "sources", n)
 		}
 		return
@@ -203,7 +203,7 @@ func (h *Handler) processIngestNotifications() {
 		delay = 0
 	}
 	cutoff := now.Add(-delay).Unix()
-	count, err := h.db.CountPendingIngest(cutoff)
+	count, err := h.db.CountPendingIngest(context.Background(), cutoff)
 	if err != nil {
 		h.log.Warn("ingest notify count", "err", err)
 		return
@@ -234,7 +234,7 @@ func (h *Handler) processIngestNotifications() {
 			if !ok {
 				return
 			}
-			if _, err := h.db.MarkAllPendingIngestNotified(cutoff, now); err != nil {
+			if _, err := h.db.MarkAllPendingIngestNotified(context.Background(), cutoff, now); err != nil {
 				h.log.Warn("mark bulk ingest notified", "err", err)
 			}
 			return
@@ -253,21 +253,21 @@ func (h *Handler) processIngestNotifications() {
 					return
 				}
 			}
-			if _, err := h.db.MarkAllPendingIngestNotified(cutoff, now); err != nil {
+			if _, err := h.db.MarkAllPendingIngestNotified(context.Background(), cutoff, now); err != nil {
 				h.log.Warn("mark bulk ingest notified", "err", err)
 			}
 			return
 		}
 	}
 
-	pending, err := h.db.PendingIngestSources(cutoff, cfg.BulkLimit+1)
+	pending, err := h.db.PendingIngestSources(context.Background(), cutoff, cfg.BulkLimit+1)
 	if err != nil {
 		h.log.Warn("load pending ingest", "err", err)
 		return
 	}
-	groups, orphanIDs := h.groupIngestSources(pending)
+	groups, orphanIDs := h.groupIngestSources(context.Background(), pending)
 	if len(orphanIDs) > 0 {
-		if err := h.db.MarkIngestNotified(orphanIDs, now); err != nil {
+		if err := h.db.MarkIngestNotified(context.Background(), orphanIDs, now); err != nil {
 			h.log.Warn("mark orphan ingest notified", "err", err)
 		}
 	}
@@ -284,7 +284,7 @@ func (h *Handler) processIngestNotifications() {
 	}
 	seasonCounts := map[string]int{}
 	if len(seasonIDs) > 0 {
-		counts, _, _, err := h.db.ItemChildren(nil, seasonIDs)
+		counts, _, _, err := h.db.ItemChildren(context.Background(), nil, seasonIDs)
 		if err != nil {
 			h.log.Warn("ingest season counts", "err", err)
 		} else {
@@ -339,7 +339,7 @@ func (h *Handler) processIngestNotifications() {
 		if !ok {
 			continue
 		}
-		if err := h.db.MarkIngestNotified(g.sourceIDs(), now); err != nil {
+		if err := h.db.MarkIngestNotified(context.Background(), g.sourceIDs(), now); err != nil {
 			h.log.Warn("mark ingest notified", "item", g.itemName(), "err", err)
 		} else {
 			h.clearIngestRetry(g.key)
@@ -409,7 +409,7 @@ func (g *ingestGroup) sourceIDs() []string {
 }
 
 // groupIngestSources 把待通知片源按「剧 + 季」聚合；电影每部单独一组。
-func (h *Handler) groupIngestSources(pending []store.PendingIngest) ([]*ingestGroup, []string) {
+func (h *Handler) groupIngestSources(ctx context.Context, pending []store.PendingIngest) ([]*ingestGroup, []string) {
 	if len(pending) == 0 {
 		return nil, nil
 	}
@@ -417,7 +417,7 @@ func (h *Handler) groupIngestSources(pending []store.PendingIngest) ([]*ingestGr
 	for _, p := range pending {
 		itemIDs = append(itemIDs, p.ItemID)
 	}
-	items, err := h.db.ItemsByIDs(itemIDs)
+	items, err := h.db.ItemsByIDs(ctx, itemIDs)
 	if err != nil {
 		h.log.Warn("ingest load items", "err", err)
 		return nil, nil
@@ -432,14 +432,14 @@ func (h *Handler) groupIngestSources(pending []store.PendingIngest) ([]*ingestGr
 	}
 	seriesByID := map[string]*store.Item{}
 	if len(seriesIDs) > 0 {
-		if rows, err := h.db.ItemsByIDs(seriesIDs); err == nil {
+		if rows, err := h.db.ItemsByIDs(ctx, seriesIDs); err == nil {
 			seriesByID = rows
 		} else {
 			h.log.Warn("ingest load series", "err", err)
 		}
 	}
 	libsByID := map[string]*store.Library{}
-	if libs, err := h.db.ListLibraries(); err == nil {
+	if libs, err := h.db.ListLibraries(context.Background()); err == nil {
 		for _, lib := range libs {
 			libsByID[lib.ID] = lib
 		}
@@ -849,7 +849,7 @@ func (h *Handler) ingestPhoto(g *ingestGroup) ([]byte, string) {
 		candidates = append(candidates, g.sample)
 	}
 	for _, it := range candidates {
-		if data, name := h.playbackPhoto(it); len(data) > 0 {
+		if data, name := h.playbackPhoto(context.Background(), it); len(data) > 0 {
 			return data, name
 		}
 	}

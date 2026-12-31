@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -72,24 +73,24 @@ func TestLibraryAccessCacheInvalidatedOnUpdate(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	ids, err := db.LibraryAccess("u1")
+	ids, err := db.LibraryAccess(context.Background(), "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(ids) != 0 {
 		t.Fatalf("initial access = %v, want empty", ids)
 	}
-	if err := db.SetLibraryAccess("u1", []string{"lib"}); err != nil {
+	if err := db.SetLibraryAccess(context.Background(), "u1", []string{"lib"}); err != nil {
 		t.Fatal(err)
 	}
-	ids, err = db.LibraryAccess("u1")
+	ids, err = db.LibraryAccess(context.Background(), "u1")
 	if err != nil || len(ids) != 1 || ids[0] != "lib" {
 		t.Fatalf("access after grant = %v, err=%v", ids, err)
 	}
-	if err := db.SetLibraryAccess("u1", nil); err != nil {
+	if err := db.SetLibraryAccess(context.Background(), "u1", nil); err != nil {
 		t.Fatal(err)
 	}
-	ids, err = db.LibraryAccess("u1")
+	ids, err = db.LibraryAccess(context.Background(), "u1")
 	if err != nil || len(ids) != 0 {
 		t.Fatalf("access after revoke = %v, err=%v", ids, err)
 	}

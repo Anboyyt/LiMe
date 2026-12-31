@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -14,17 +15,17 @@ import (
 
 func TestGenresFiltersAndItemMetadata(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影", TmdbID: "1", ProductionYear: 2024,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpdateItemMetadata("m1", store.MetadataUpdate{
+	if err := f.env.db.UpdateItemMetadata(context.Background(), "m1", store.MetadataUpdate{
 		Genres: `["动画","奇幻"]`,
 		People: `[{"Name":"张三","Role":"主角","Type":"Actor"}]`,
 	}); err != nil {

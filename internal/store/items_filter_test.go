@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -13,25 +14,25 @@ func TestQueryItemsPlaybackFilters(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	u, err := db.CreateUser("u1", "hash", false)
+	u, err := db.CreateUser(context.Background(), "u1", "hash", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m2", "m3"} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib",
 			Type: TypeMovie, Name: id, SortName: id, CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.SetPlayed(u.ID, "m1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), u.ID, "m1", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate(u.ID, "m2", 100, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), u.ID, "m2", 100, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetFavorite(u.ID, "m3", true); err != nil {
+	if err := db.SetFavorite(context.Background(), u.ID, "m3", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -39,7 +40,7 @@ func TestQueryItemsPlaybackFilters(t *testing.T) {
 		q.LibraryID = "lib"
 		q.Recursive = true
 		q.UserID = u.ID
-		items, total, err := db.QueryItems(q)
+		items, total, err := db.QueryItems(context.Background(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +68,7 @@ func TestQueryItemsPlaybackFilters(t *testing.T) {
 	fav.LibraryID = "lib"
 	fav.Recursive = true
 	fav.UserID = u.ID
-	items, _, err := db.QueryItems(fav)
+	items, _, err := db.QueryItems(context.Background(), fav)
 	if err != nil {
 		t.Fatal(err)
 	}

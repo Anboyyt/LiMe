@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"net/http"
@@ -26,12 +27,12 @@ func (h *Handler) loadStallSettings() {
 	if cooldown <= 0 {
 		cooldown = 10 * time.Minute
 	}
-	if v, err := h.db.GetSetting(stallAlertKey); err == nil {
+	if v, err := h.db.GetSetting(context.Background(), stallAlertKey); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 			after = time.Duration(n) * time.Second
 		}
 	}
-	if v, err := h.db.GetSetting(stallCooldownKey); err == nil {
+	if v, err := h.db.GetSetting(context.Background(), stallCooldownKey); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 			cooldown = time.Duration(n) * time.Second
 		}
@@ -69,10 +70,10 @@ func (h *Handler) SetStallSettings(after, cooldown time.Duration) error {
 	if cooldown < 30*time.Second || cooldown > 24*time.Hour {
 		return fmt.Errorf("告警冷却应在 30 秒到 24 小时之间")
 	}
-	if err := h.db.SetSetting(stallAlertKey, strconv.Itoa(int(after.Seconds()))); err != nil {
+	if err := h.db.SetSetting(context.Background(), stallAlertKey, strconv.Itoa(int(after.Seconds()))); err != nil {
 		return err
 	}
-	if err := h.db.SetSetting(stallCooldownKey, strconv.Itoa(int(cooldown.Seconds()))); err != nil {
+	if err := h.db.SetSetting(context.Background(), stallCooldownKey, strconv.Itoa(int(cooldown.Seconds()))); err != nil {
 		return err
 	}
 	h.stallCfgMu.Lock()
@@ -248,7 +249,7 @@ func (h *Handler) recoverStall(sessionID string, alertAt time.Time) {
 	if !alertAt.IsZero() {
 		sec = int64(time.Since(alertAt).Seconds())
 	}
-	if err := h.db.RecoverPlaybackStall(sessionID, sec, time.Now().Unix()); err != nil {
+	if err := h.db.RecoverPlaybackStall(context.Background(), sessionID, sec, time.Now().Unix()); err != nil {
 		h.log.Warn("recover playback stall", "session", sessionID, "err", err)
 	}
 }
@@ -274,7 +275,7 @@ func (h *Handler) sendStallAlert(user *store.User, st stallState, it *store.Item
 		PositionTicks: position,
 		CreatedAt:     st.alertAt.Unix(),
 	}
-	if err := h.db.InsertPlaybackStall(row); err != nil {
+	if err := h.db.InsertPlaybackStall(context.Background(), row); err != nil {
 		h.log.Warn("save playback stall", "err", err)
 	}
 
@@ -296,7 +297,7 @@ func (h *Handler) sendStallAlert(user *store.User, st stallState, it *store.Item
 		return
 	}
 	msg := h.formatStallMessage(user, st, it, position, stalled)
-	photo, name := h.playbackPhoto(it)
+	photo, name := h.playbackPhoto(context.Background(), it)
 	h.notifier.NotifyPhoto("stall", msg, photo, name)
 }
 
@@ -314,7 +315,7 @@ func (h *Handler) formatStallMessage(user *store.User, st stallState, it *store.
 	b.WriteString("👤 ")
 	b.WriteString(html.EscapeString(who))
 	b.WriteString("\n")
-	b.WriteString(h.playbackTitleLine(it))
+	b.WriteString(h.playbackTitleLine(context.Background(), it))
 	b.WriteString("\n")
 
 	b.WriteString("⏱ ")
@@ -343,7 +344,7 @@ func (h *Handler) formatStallMessage(user *store.User, st stallState, it *store.
 }
 
 func (h *Handler) sourceLabel(itemID, sourceID string) string {
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(context.Background(), itemID)
 	if err != nil || len(sources) == 0 {
 		return ""
 	}
@@ -401,7 +402,7 @@ func (h *Handler) webStalls(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := atoiDefault(r.URL.Query().Get("limit"), 200)
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
-	rows, err := h.db.ListPlaybackStalls(since, limit)
+	rows, err := h.db.ListPlaybackStalls(r.Context(), since, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

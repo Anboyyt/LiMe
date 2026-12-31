@@ -20,7 +20,7 @@ func (h *Handler) webFeatured(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	items, err := h.db.HeroCandidates(limit)
+	items, err := h.db.HeroCandidates(r.Context(), limit)
 	if err != nil {
 		h.log.Error("featured items", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

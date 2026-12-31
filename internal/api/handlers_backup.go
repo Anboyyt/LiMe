@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,7 +16,7 @@ import (
 
 // backupCompressEnabled 表示备份是否启用 gzip 压缩（设置项 backup_compress，默认关闭）。
 func (h *Handler) backupCompressEnabled() bool {
-	v, err := h.db.GetSetting("backup_compress")
+	v, err := h.db.GetSetting(context.Background(), "backup_compress")
 	if err != nil {
 		return false
 	}
@@ -29,7 +30,7 @@ func (h *Handler) backupCompressEnabled() bool {
 // backupDir 返回实际写备份的目录：面板设置 > LIME_BACKUP_DIR > 数据目录。
 func (h *Handler) backupDir() string {
 	dir := h.cfg.BackupDir
-	if v, err := h.db.GetSetting("backup_dir"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := h.db.GetSetting(context.Background(), "backup_dir"); err == nil && strings.TrimSpace(v) != "" {
 		dir = strings.TrimSpace(v)
 	}
 	if dir == "" {
@@ -41,7 +42,7 @@ func (h *Handler) backupDir() string {
 // backupKeep 返回保留份数：面板设置 > LIME_BACKUP_KEEP。
 func (h *Handler) backupKeep() int {
 	keep := h.cfg.BackupKeep
-	if v, err := h.db.GetSetting("backup_keep"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "backup_keep"); err == nil && v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			keep = n
 		}
@@ -108,8 +109,9 @@ func (h *Handler) doBackup() (name, dir string, size int64, removed int, err err
 func (h *Handler) backupBody() (name, dir string, size int64, removed int, err error) {
 	start := time.Now()
 	dir = h.backupDir()
-	if err = os.MkdirAll(dir, 0o755); err != nil {
-		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
+	// 备份含观看记录/用户配置等隐私数据：目录只给运行用户，文件默认 0600（含 *.gz）。
+	if err = os.MkdirAll(dir, 0o750); err != nil {
+		_ = h.db.RecordTaskRun(context.Background(), "backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
 		h.log.Error("manual backup failed", "dir", dir, "err", err)
 		return "", dir, 0, 0, fmt.Errorf("backup dir unavailable: %w", err)
 	}
@@ -120,12 +122,12 @@ func (h *Handler) backupBody() (name, dir string, size int64, removed int, err e
 	}
 	dest := filepath.Join(dir, name)
 	if compress {
-		err = h.db.BackupToGzip(dest)
+		err = h.db.BackupToGzip(context.Background(), dest)
 	} else {
-		err = h.db.BackupTo(dest)
+		err = h.db.BackupTo(context.Background(), dest)
 	}
 	if err != nil {
-		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
+		_ = h.db.RecordTaskRun(context.Background(), "backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+err.Error())
 		h.log.Error("manual backup failed", "dir", dir, "err", err)
 		return "", dir, 0, 0, fmt.Errorf("backup failed: %w", err)
 	}
@@ -135,7 +137,7 @@ func (h *Handler) backupBody() (name, dir string, size int64, removed int, err e
 	}
 	h.log.Info("database backup created",
 		"file", name, "dir", dir, "mb", size>>20, "dur", time.Since(start).Round(time.Second).String())
-	_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "ok",
+	_ = h.db.RecordTaskRun(context.Background(), "backup", start.Unix(), time.Now().Unix(), "ok",
 		fmt.Sprintf("手动备份 %s（%d MB）", name, size>>20))
 	return name, dir, size, removed, nil
 }

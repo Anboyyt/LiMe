@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"os/exec"
 	"testing"
@@ -26,7 +27,7 @@ func TestProgressQueuesProbeForPlayedItem(t *testing.T) {
 		t.Skip("prober disabled")
 	}
 	it := playbackItem(t, f, "e-probe")
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src-probe", ItemID: it.ID, StrmPath: "/strm/tv/ep-probe.strm",
 		URL: "http://127.0.0.1:1/never.mp4", Cloud: "115",
 	}); err != nil {
@@ -40,7 +41,7 @@ func TestProgressQueuesProbeForPlayedItem(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		srcs, err := f.env.db.MediaSourcesByItem(it.ID)
+		srcs, err := f.env.db.MediaSourcesByItem(context.Background(), it.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +55,7 @@ func TestProgressQueuesProbeForPlayedItem(t *testing.T) {
 
 func playbackItem(t *testing.T, f *userFixture, id string) *store.Item {
 	t.Helper()
-	lib, err := f.env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func playbackItem(t *testing.T, f *userFixture, id string) *store.Item {
 		// 仍能验证「89% 不算看完」；短片会被容差规则判成已看，不适合做边界。
 		RunTimeTicks: 3000 * 10_000_000,
 	}
-	if err := f.env.db.UpsertItem(it); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
 	return it
@@ -85,7 +86,7 @@ func TestProgressAt90PercentMarksPlayed(t *testing.T) {
 		"ItemId": it.ID, "PlaySessionId": session,
 		"PositionTicks": it.RunTimeTicks * 89 / 100,
 	}, f.bobTok)
-	states, err := f.env.db.Playstates(f.bob.ID, []string{it.ID})
+	states, err := f.env.db.Playstates(context.Background(), f.bob.ID, []string{it.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestProgressAt90PercentMarksPlayed(t *testing.T) {
 		"ItemId": it.ID, "PlaySessionId": session,
 		"PositionTicks": it.RunTimeTicks * 90 / 100,
 	}, f.bobTok)
-	states, err = f.env.db.Playstates(f.bob.ID, []string{it.ID})
+	states, err = f.env.db.Playstates(context.Background(), f.bob.ID, []string{it.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,14 +113,14 @@ func TestStopWithZeroPositionUsesLastProgress(t *testing.T) {
 	it := playbackItem(t, f, "e96")
 	session := "sess-96"
 
-	if err := f.env.db.UpsertPlaystate(f.bob.ID, it.ID, it.RunTimeTicks*96/100, false); err != nil {
+	if err := f.env.db.UpsertPlaystate(context.Background(), f.bob.ID, it.ID, it.RunTimeTicks*96/100, false); err != nil {
 		t.Fatal(err)
 	}
 	f.do(http.MethodPost, "/Sessions/Playing/Stopped", map[string]any{
 		"ItemId": it.ID, "PlaySessionId": session, "PositionTicks": 0,
 	}, f.bobTok)
 
-	states, err := f.env.db.Playstates(f.bob.ID, []string{it.ID})
+	states, err := f.env.db.Playstates(context.Background(), f.bob.ID, []string{it.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +147,11 @@ func TestSessionPlayingUnknownItemReturnsNoContent(t *testing.T) {
 // 剧/季本身没有播放进度，客户端上报也要吞掉，不能落库。
 func TestProgressIgnoresSeriesItems(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("剧集2", "/strm/tv2", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "剧集2", "/strm/tv2", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "srv1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeSeries, Name: "某某剧", SortName: "某某剧",
 	}); err != nil {
@@ -163,7 +164,7 @@ func TestProgressIgnoresSeriesItems(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rr.Code)
 	}
-	states, err := f.env.db.Playstates(f.bob.ID, []string{"srv1"})
+	states, err := f.env.db.Playstates(context.Background(), f.bob.ID, []string{"srv1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestProgressAcceptsDashedUUIDItemID(t *testing.T) {
 		"ItemId": dashed, "PlaySessionId": session, "PositionTicks": 600 * 10_000_000,
 	}, f.bobTok)
 
-	states, err := f.env.db.Playstates(f.bob.ID, []string{it.ID})
+	states, err := f.env.db.Playstates(context.Background(), f.bob.ID, []string{it.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -174,11 +175,11 @@ func writeRealCoverJPEG(t *testing.T, dir, rel string) string {
 
 func TestLibraryMinimalCoverGenerated(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.SetSetting("library_cover_style", "minimal"); err != nil {
+	if err := f.env.db.SetSetting(context.Background(), "library_cover_style", "minimal"); err != nil {
 		t.Fatal(err)
 	}
 	writeRealCoverJPEG(t, f.env.cfg.DataDir, "images/cover-real.jpg")
@@ -186,7 +187,7 @@ func TestLibraryMinimalCoverGenerated(t *testing.T) {
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "测试电影", SortName: "测试电影", ImagePath: "images/cover-real.jpg",
 	}
-	if err := f.env.db.UpsertItem(it); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
 
@@ -242,11 +243,11 @@ func TestLibraryMinimalCoverGenerated(t *testing.T) {
 
 func TestLibraryCoverStyleLatest(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.SetSetting("library_cover_style", "latest"); err != nil {
+	if err := f.env.db.SetSetting(context.Background(), "library_cover_style", "latest"); err != nil {
 		t.Fatal(err)
 	}
 	writeRealCoverJPEG(t, f.env.cfg.DataDir, "images/cover-latest.jpg")
@@ -254,7 +255,7 @@ func TestLibraryCoverStyleLatest(t *testing.T) {
 		ID: "m2", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "测试电影", SortName: "测试电影", ImagePath: "images/cover-latest.jpg",
 	}
-	if err := f.env.db.UpsertItem(it); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
 
@@ -274,12 +275,12 @@ func TestLibraryCoverStyleLatest(t *testing.T) {
 func TestLibraryBackdropLocalPath(t *testing.T) {
 	f := newUserFixture(t)
 	mediaDir := t.TempDir()
-	lib, err := f.env.db.UpsertLibrary("艺术", mediaDir, "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "艺术", mediaDir, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 回退到最新单张模式，验证 local: backdrop 的解析。
-	if err := f.env.db.SetSetting("library_cover_style", "latest"); err != nil {
+	if err := f.env.db.SetSetting(context.Background(), "library_cover_style", "latest"); err != nil {
 		t.Fatal(err)
 	}
 	poster := filepath.Join(mediaDir, "poster.jpg")
@@ -293,7 +294,7 @@ func TestLibraryBackdropLocalPath(t *testing.T) {
 		ImagePath:    "local:" + filepath.ToSlash(poster),
 		BackdropPath: "local:" + filepath.ToSlash(fanart),
 	}
-	if err := f.env.db.UpsertItem(it); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
 
@@ -347,7 +348,7 @@ func TestRenderCollageCover(t *testing.T) {
 
 func TestLibraryCollageCoverGenerated(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +360,7 @@ func TestLibraryCollageCoverGenerated(t *testing.T) {
 			Type: store.TypeMovie, Name: fmt.Sprintf("电影 %d", i),
 			SortName: fmt.Sprintf("电影 %d", i), ImagePath: rel,
 		}
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -410,7 +411,7 @@ func decodeImageFileForTest(path string) (image.Image, error) {
 
 func TestCoverTextDefaultsOff(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +426,7 @@ func TestCoverTextDefaultsOff(t *testing.T) {
 	}
 
 	// 显式打开后恢复库名和英文副标题。
-	if err := f.env.db.SetSetting("library_cover_text", "on"); err != nil {
+	if err := f.env.db.SetSetting(context.Background(), "library_cover_text", "on"); err != nil {
 		t.Fatal(err)
 	}
 	meta = f.env.api.coverTitleFor(lib)

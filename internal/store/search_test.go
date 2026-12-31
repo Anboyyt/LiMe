@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -18,14 +19,14 @@ func seedSearchLibrary(t *testing.T, db *DB) {
 func TestSearchIndex(t *testing.T) {
 	db := newTestDB(t)
 	seedSearchLibrary(t, db)
-	rebuilt, err := db.EnsureSearchIndex()
+	rebuilt, err := db.EnsureSearchIndex(context.Background())
 	if err != nil {
 		t.Fatalf("ensure search index: %v", err)
 	}
 	if !rebuilt {
 		t.Fatal("first EnsureSearchIndex should rebuild")
 	}
-	if rebuilt, err = db.EnsureSearchIndex(); err != nil || rebuilt {
+	if rebuilt, err = db.EnsureSearchIndex(context.Background()); err != nil || rebuilt {
 		t.Fatalf("second EnsureSearchIndex rebuilt=%v err=%v, want false/nil", rebuilt, err)
 	}
 
@@ -35,14 +36,14 @@ func TestSearchIndex(t *testing.T) {
 		{ID: "m3", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "三体", SortName: "三体"},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
 
 	search := func(term string) []string {
 		t.Helper()
-		got, total, err := db.QueryItems(ItemQuery{SearchTerm: term})
+		got, total, err := db.QueryItems(context.Background(), ItemQuery{SearchTerm: term})
 		if err != nil {
 			t.Fatalf("search %q: %v", term, err)
 		}
@@ -94,7 +95,7 @@ func TestSearchIndex(t *testing.T) {
 	m1 := items[0]
 	m1.Name = "流浪地球：重制版"
 	m1.SortName = m1.Name
-	if err := db.UpsertItem(m1); err != nil {
+	if err := db.UpsertItem(context.Background(), m1); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	if got := search("重制版"); len(got) != 1 || got[0] != "m1" {
@@ -105,7 +106,7 @@ func TestSearchIndex(t *testing.T) {
 	}
 
 	// 删除后不应再命中。
-	if err := db.DeleteItem("m2"); err != nil {
+	if err := db.DeleteItem(context.Background(), "m2"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if got := search("流浪地球2"); len(got) != 0 {
@@ -117,14 +118,14 @@ func TestSearchIndex(t *testing.T) {
 func TestSearchFallbackWithoutIndex(t *testing.T) {
 	db := newTestDB(t)
 	seedSearchLibrary(t, db)
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "流浪地球", SortName: "流浪地球",
 	}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 
-	got, _, err := db.QueryItems(ItemQuery{SearchTerm: "流浪地球"})
+	got, _, err := db.QueryItems(context.Background(), ItemQuery{SearchTerm: "流浪地球"})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}

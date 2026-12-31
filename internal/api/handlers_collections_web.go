@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -90,7 +91,7 @@ func (h *Handler) webCollectionClientVisible(c *store.Collection) bool {
 	return c.MemberCount >= store.MinCollectionMembers
 }
 
-func (h *Handler) webCollectionViews(cols []*store.Collection) []webCollectionItem {
+func (h *Handler) webCollectionViews(ctx context.Context, cols []*store.Collection) []webCollectionItem {
 	out := make([]webCollectionItem, 0, len(cols))
 	if len(cols) == 0 {
 		return out
@@ -103,7 +104,7 @@ func (h *Handler) webCollectionViews(cols []*store.Collection) []webCollectionIt
 	}
 	art := map[string]store.CollectionArtwork{}
 	if len(needArt) > 0 {
-		if m, err := h.db.CollectionFallbackArtwork(needArt, nil, 0); err == nil {
+		if m, err := h.db.CollectionFallbackArtwork(ctx, needArt, nil, 0); err == nil {
 			art = m
 		}
 	}
@@ -114,13 +115,13 @@ func (h *Handler) webCollectionViews(cols []*store.Collection) []webCollectionIt
 }
 
 // fillCollectionCounts 用全量成员口径重算单合集的成员数与已看数（管理端不受库权限过滤）。
-func (h *Handler) fillCollectionCounts(c *store.Collection, userID string) {
-	if n, err := h.db.CollectionVisibleCount(c.ID, nil, 0); err == nil {
+func (h *Handler) fillCollectionCounts(ctx context.Context, c *store.Collection, userID string) {
+	if n, err := h.db.CollectionVisibleCount(ctx, c.ID, nil, 0); err == nil {
 		c.MemberCount = n
 	}
 	played := 0
-	if members, err := h.db.CollectionMembers(c.ID, nil, 0); err == nil {
-		if states, err := h.db.Playstates(userID, itemIDs(members)); err == nil {
+	if members, err := h.db.CollectionMembers(ctx, c.ID, nil, 0); err == nil {
+		if states, err := h.db.Playstates(ctx, userID, itemIDs(members)); err == nil {
 			for _, m := range members {
 				if ps, ok := states[m.ID]; ok && ps.Played {
 					played++
@@ -167,7 +168,7 @@ func (h *Handler) webCollectionsList(w http.ResponseWriter, r *http.Request, adm
 	if lib := strings.TrimSpace(v.Get("library")); lib != "" {
 		libIDs = []string{lib}
 	}
-	cols, total, err := h.db.ListCollections(store.CollectionFilter{
+	cols, total, err := h.db.ListCollections(r.Context(), store.CollectionFilter{
 		UserID: admin.ID,
 		// 管理端要能看到空合集和单成员合集（新建后还没补成员），否则列表里会凭空消失。
 		MinMembers:    -1,
@@ -186,11 +187,11 @@ func (h *Handler) webCollectionsList(w http.ResponseWriter, r *http.Request, adm
 		return
 	}
 	auto, manual, hidden := 0, 0, 0
-	if a, m, hd, serr := h.db.CollectionStats(); serr == nil {
+	if a, m, hd, serr := h.db.CollectionStats(r.Context()); serr == nil {
 		auto, manual, hidden = a, m, hd
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"Items":                     h.webCollectionViews(cols),
+		"Items":                     h.webCollectionViews(r.Context(), cols),
 		"TotalRecordCount":          total,
 		"CollectionsEnabled":        h.collectionsEnabled(),
 		"CollectionsAutoEnabled":    h.collectionsAutoEnabled(),
@@ -216,12 +217,12 @@ func (h *Handler) webCollectionCreate(w http.ResponseWriter, r *http.Request, ad
 		writeError(w, http.StatusBadRequest, "合集名称不能为空")
 		return
 	}
-	c, err := h.db.CreateManualCollection(name, p.Overview, p.ItemIds)
+	c, err := h.db.CreateManualCollection(r.Context(), name, p.Overview, p.ItemIds)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.fillCollectionCounts(c, admin.ID)
+	h.fillCollectionCounts(r.Context(), c, admin.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"Item": h.webCollectionView(c, store.CollectionArtwork{})})
 }
 
@@ -232,7 +233,7 @@ func (h *Handler) webCollectionByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	c, err := h.db.GetCollection(id)
+	c, err := h.db.GetCollection(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "collection not found")
@@ -243,14 +244,14 @@ func (h *Handler) webCollectionByID(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		h.fillCollectionCounts(c, admin.ID)
-		members, err := h.db.CollectionMembers(c.ID, nil, 0)
+		h.fillCollectionCounts(r.Context(), c, admin.ID)
+		members, err := h.db.CollectionMembers(r.Context(), c.ID, nil, 0)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"Item":  h.webCollectionViews([]*store.Collection{c})[0],
+			"Item":  h.webCollectionViews(r.Context(), []*store.Collection{c})[0],
 			"Items": h.itemsToDto(r, admin, members),
 		})
 	case http.MethodPut:
@@ -260,7 +261,7 @@ func (h *Handler) webCollectionByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "自动合集不支持删除，可改为隐藏或关闭自动合集")
 			return
 		}
-		if err := h.db.DeleteCollection(c.ID); err != nil {
+		if err := h.db.DeleteCollection(r.Context(), c.ID); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -296,25 +297,25 @@ func (h *Handler) webCollectionUpdate(w http.ResponseWriter, r *http.Request, ad
 	}
 	if p.ItemIds != nil {
 		// 手动合集：名称/简介/隐藏与成员替换放在同一个事务里，避免只改了一半。
-		if err := h.db.UpdateManualCollection(c.ID, name, p.Overview, p.Hidden, *p.ItemIds); err != nil {
+		if err := h.db.UpdateManualCollection(r.Context(), c.ID, name, p.Overview, p.Hidden, *p.ItemIds); err != nil {
 			h.log.Error("update manual collection", "collection", c.ID, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	} else if name != nil || p.Overview != nil || p.Hidden != nil {
-		if err := h.db.UpdateCollectionMeta(c.ID, name, p.Overview, p.Hidden); err != nil {
+		if err := h.db.UpdateCollectionMeta(r.Context(), c.ID, name, p.Overview, p.Hidden); err != nil {
 			h.log.Error("update collection meta", "collection", c.ID, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	}
-	updated, err := h.db.GetCollection(c.ID)
+	updated, err := h.db.GetCollection(r.Context(), c.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	h.fillCollectionCounts(updated, admin.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"Item": h.webCollectionViews([]*store.Collection{updated})[0]})
+	h.fillCollectionCounts(r.Context(), updated, admin.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"Item": h.webCollectionViews(r.Context(), []*store.Collection{updated})[0]})
 }
 
 // fillCollectionSettingsView 把合集开关与数量统计写入设置页视图。
@@ -323,7 +324,7 @@ func (h *Handler) fillCollectionSettingsView(out map[string]any) {
 	out["CollectionsAutoEnabled"] = h.collectionsAutoEnabled()
 	out["CollectionsGroupInLibrary"] = h.collectionsGroupInLibrary()
 	auto, manual, hidden := 0, 0, 0
-	if a, m, hd, err := h.db.CollectionStats(); err == nil {
+	if a, m, hd, err := h.db.CollectionStats(context.Background()); err == nil {
 		auto, manual, hidden = a, m, hd
 	}
 	out["CollectionAutoCount"] = auto

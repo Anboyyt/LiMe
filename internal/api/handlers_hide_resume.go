@@ -20,12 +20,12 @@ func (h *Handler) setHideFromResume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	it, err := h.db.GetItem(r.PathValue("itemId"))
+	it, err := h.db.GetItem(r.Context(), r.PathValue("itemId"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	if !h.canAccessLibrary(user, it.LibraryID) || !ratingAllowed(user, it) {
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -46,7 +46,7 @@ func (h *Handler) setHideFromResume(w http.ResponseWriter, r *http.Request) {
 		hide = *body.Hide
 	}
 
-	if err := h.db.SetHideFromResume(user.ID, it.ID, hide); err != nil {
+	if err := h.db.SetHideFromResume(r.Context(), user.ID, it.ID, hide); err != nil {
 		h.log.Error("hide from resume", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

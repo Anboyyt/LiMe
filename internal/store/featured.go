@@ -1,5 +1,7 @@
 package store
 
+import "context"
+
 // HeroCandidates 返回首页大图候选：最近入库、且已经下载了背景图的电影/剧集。
 //
 // 首页大图是 16:9 的满屏图，2:3 海报铺上去只会露出中间一条，所以直接在
@@ -8,7 +10,7 @@ package store
 //
 // 先按 created_at 倒序取最近 500 条，再按媒体库轮转取样：一次批量入库
 // 几百部同一个分类时，首页不会连续几天都只推荐同一类片。
-func (d *DB) HeroCandidates(limit int) ([]*Item, error) {
+func (d *DB) HeroCandidates(ctx context.Context, limit int) ([]*Item, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
@@ -16,7 +18,7 @@ func (d *DB) HeroCandidates(limit int) ([]*Item, error) {
 	// 跳过单集/季，只对电影/剧集回表检查 backdrop_path，避免旧计划扫
 	// 7800+ 行整条条目（含 Overview/People 大字段）。候选池只取 id 和
 	// 库 ID 做轮转，最终只回表这 limit 条。
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT id, library_id
 FROM items INDEXED BY idx_items_created_type
 WHERE type IN (?, ?)
@@ -47,7 +49,7 @@ LIMIT 500`, TypeMovie, TypeSeries)
 	for _, it := range picked {
 		ids = append(ids, it.ID)
 	}
-	byID, err := d.ItemsByIDs(ids)
+	byID, err := d.ItemsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

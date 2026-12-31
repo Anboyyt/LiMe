@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,14 +22,14 @@ func newRetryTestScraper(t *testing.T, handler http.Handler) (*Scraper, *store.D
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO libraries (id,name,path,kind,created_at) VALUES ('lib','测试','/strm','movies',?)`,
 		time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib",
 		Type: store.TypeMovie, Name: "电影", TmdbID: "123",
 	}); err != nil {
@@ -70,7 +71,7 @@ func TestFailedRetryClearsFailureOnSuccess(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	if err := db.RecordScrapeFailure("m1", store.FailureNotFound, "old"); err != nil {
+	if err := db.RecordScrapeFailure(context.Background(), "m1", store.FailureNotFound, "old"); err != nil {
 		t.Fatal(err)
 	}
 	if !s.StartFailedRetry() {
@@ -80,7 +81,7 @@ func TestFailedRetryClearsFailureOnSuccess(t *testing.T) {
 	if st.Succeeded != 1 || st.Failed != 0 {
 		t.Fatalf("status = %+v", st)
 	}
-	fails, err := db.ScrapeFailures(10)
+	fails, err := db.ScrapeFailures(context.Background(), 10)
 	if err != nil || len(fails) != 0 {
 		t.Fatalf("failures = %+v, %v", fails, err)
 	}
@@ -90,7 +91,7 @@ func TestFailedRetryKeepsAndExplainsNotFound(t *testing.T) {
 	s, db := newRetryTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}))
-	if err := db.RecordScrapeFailure("m1", store.FailureNotFound, "old"); err != nil {
+	if err := db.RecordScrapeFailure(context.Background(), "m1", store.FailureNotFound, "old"); err != nil {
 		t.Fatal(err)
 	}
 	if !s.StartFailedRetry() {
@@ -100,7 +101,7 @@ func TestFailedRetryKeepsAndExplainsNotFound(t *testing.T) {
 	if st.Succeeded != 0 || st.Failed != 1 {
 		t.Fatalf("status = %+v", st)
 	}
-	fails, err := db.ScrapeFailures(10)
+	fails, err := db.ScrapeFailures(context.Background(), 10)
 	if err != nil || len(fails) != 1 {
 		t.Fatalf("failures = %+v, %v", fails, err)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -41,19 +42,19 @@ func writeTestJPEG(t *testing.T, dir, rel string, c color.RGBA) {
 func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 	env, viewer, vtok := newAuthedEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	atok, err := env.db.CreateToken(admin.ID, "dev")
+	atok, err := env.db.CreateToken(context.Background(), admin.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libA, err := env.db.UpsertLibrary("A", "/strm/a", "movies")
+	libA, err := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	libB, err := env.db.UpsertLibrary("B", "/strm/b", "movies")
+	libB, err := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 		{ID: "m2", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "第二部", SortName: "第二部"},
 		{ID: "m3", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "第三部", SortName: "第三部"},
 	} {
-		if err := env.db.UpsertItem(m); err != nil {
+		if err := env.db.UpsertItem(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,10 +76,10 @@ func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 		`{"Name":"合集一","ItemIds":["m1","m2"]}`))["Item"].(map[string]any)["Id"].(string)
 	c2 := colDecode(t, colDo(t, env, http.MethodPost, "/web/api/collections", atok,
 		`{"Name":"合集二","ItemIds":["m2","m3"]}`))["Item"].(map[string]any)["Id"].(string)
-	if err := env.db.UpdateCollectionDetails(c1, "合集一", "", "images/p1.jpg", ""); err != nil {
+	if err := env.db.UpdateCollectionDetails(context.Background(), c1, "合集一", "", "images/p1.jpg", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpdateCollectionDetails(c2, "合集二", "", "images/p2.jpg", "images/b2.jpg"); err != nil {
+	if err := env.db.UpdateCollectionDetails(context.Background(), c2, "合集二", "", "images/p2.jpg", "images/b2.jpg"); err != nil {
 		t.Fatal(err)
 	}
 	// 固定创建时间：合集二更新，latest 样式应选它的背景图。
@@ -138,7 +139,7 @@ func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 	}
 
 	// 2. 切到 minimal：tag 跟着变，仍返回 1920x1080 生成封面。
-	if err := env.db.SetSetting("library_cover_style", "minimal"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "library_cover_style", "minimal"); err != nil {
 		t.Fatal(err)
 	}
 	v = viewDTO()
@@ -152,7 +153,7 @@ func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 	}
 
 	// 3. 切到 latest：直接返回最新合集背景图（合集二有背景图）。
-	if err := env.db.SetSetting("library_cover_style", "latest"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "library_cover_style", "latest"); err != nil {
 		t.Fatal(err)
 	}
 	v = viewDTO()
@@ -170,7 +171,7 @@ func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 	}
 
 	// 4. 受限账号只看得到合集二 → 使用独立范围的封面缓存，不返回全局封面。
-	if err := env.db.SetLibraryAccess(viewer.ID, []string{libB.ID}); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, []string{libB.ID}); err != nil {
 		t.Fatal(err)
 	}
 	v = viewDTO()
@@ -181,7 +182,7 @@ func TestCollectionsViewCoverLikeLibraries(t *testing.T) {
 	if rr := getCover("Primary", scopedTag); rr.Code != http.StatusOK {
 		t.Fatalf("restricted cover status = %d", rr.Code)
 	}
-	if err := env.db.SetLibraryAccess(viewer.ID, nil); err != nil {
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 

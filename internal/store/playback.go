@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -58,12 +59,12 @@ type PlaybackSession struct {
 }
 
 // UpsertPlaybackSession 记录/更新一次播放会话。
-func (d *DB) UpsertPlaybackSession(s *PlaybackSession) error {
+func (d *DB) UpsertPlaybackSession(ctx context.Context, s *PlaybackSession) error {
 	now := time.Now().Unix()
 	if s.StartedAt.IsZero() {
 		s.StartedAt = time.Unix(now, 0)
 	}
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playback_sessions (id, user_id, device_id, item_id, position_ticks, is_paused, started_at, updated_at)
 VALUES (?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
@@ -79,18 +80,18 @@ ON CONFLICT(id) DO UPDATE SET
 	return err
 }
 
-func (d *DB) DeletePlaybackSession(id string) error {
-	_, err := d.Exec(`DELETE FROM playback_sessions WHERE id = ?`, id)
+func (d *DB) DeletePlaybackSession(ctx context.Context, id string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM playback_sessions WHERE id = ?`, id)
 	return err
 }
 
 // BackfillPlayedFromProgress 把进度已到阈值、但仍未标记已播的记录补齐。
 // 老版本只在 Stopped 时判定，很多客户端没发或位置为 0，留下了大量「快看完但未播」。
-func (d *DB) BackfillPlayedFromProgress(percent int) (int64, error) {
+func (d *DB) BackfillPlayedFromProgress(ctx context.Context, percent int) (int64, error) {
 	if percent <= 0 {
 		percent = PlayedPercent
 	}
-	res, err := d.Exec(`
+	res, err := d.ExecContext(ctx, `
 UPDATE playstates SET played = 1, position_ticks = 0
 WHERE played = 0 AND position_ticks > 0
   AND EXISTS (
@@ -114,9 +115,9 @@ WHERE played = 0 AND position_ticks > 0
 // ActiveSessionCountExcluding 统计用户在 since 之后仍有心跳的会话数。
 // excludeDevice 用来排除当前设备：同一台机器切集时旧会话还在表里，
 // 不排除会把自己算成多路并发。
-func (d *DB) ActiveSessionCountExcluding(userID, excludeDevice string, since time.Time) (int, error) {
+func (d *DB) ActiveSessionCountExcluding(ctx context.Context, userID, excludeDevice string, since time.Time) (int, error) {
 	var n int
-	err := d.QueryRow(
+	err := d.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM playback_sessions
 		  WHERE user_id = ? AND updated_at > ? AND (? = '' OR device_id <> ?)`,
 		userID, since.Unix(), excludeDevice, excludeDevice,
@@ -125,16 +126,16 @@ func (d *DB) ActiveSessionCountExcluding(userID, excludeDevice string, since tim
 }
 
 // PurgeStalePlaybackSessions 删除超过 TTL 没更新的会话记录。
-func (d *DB) PurgeStalePlaybackSessions(before time.Time) (int64, error) {
-	res, err := d.Exec(`DELETE FROM playback_sessions WHERE updated_at < ?`, before.Unix())
+func (d *DB) PurgeStalePlaybackSessions(ctx context.Context, before time.Time) (int64, error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM playback_sessions WHERE updated_at < ?`, before.Unix())
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
 }
 
-func (d *DB) ListPlaybackSessions() ([]*PlaybackSession, error) {
-	rows, err := d.Query(`
+func (d *DB) ListPlaybackSessions(ctx context.Context) ([]*PlaybackSession, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT s.id, s.user_id, COALESCE(u.name, ''), s.device_id,
        COALESCE(d.name, ''), COALESCE(d.client, ''), COALESCE(d.app_version, ''),
        COALESCE(d.last_ip, ''),
@@ -175,8 +176,8 @@ LIMIT 50`, time.Now().Add(-PlaybackSessionTTL).Unix())
 }
 
 // UpsertPlaystate 写入播放进度。played 一旦为真就不再回退。
-func (d *DB) UpsertPlaystate(userID, itemID string, positionTicks int64, played bool) error {
-	_, err := d.Exec(`
+func (d *DB) UpsertPlaystate(ctx context.Context, userID, itemID string, positionTicks int64, played bool) error {
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, hide_from_resume, updated_at)
 VALUES (?,?,?,?,0,0,?)
 ON CONFLICT(user_id, item_id) DO UPDATE SET
@@ -194,8 +195,8 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
 // 并 upsert 条目观看进度。原来两次独立提交各写一次 WAL，心跳每 10 秒一次，
 // 还会和探测、扫描抢写锁；合并后一次提交完成。
 // session 非空时更新会话；session 为空且 deleteSessionID 非空时删除会话。
-func (d *DB) SavePlaybackProgress(session *PlaybackSession, deleteSessionID, userID, itemID string, positionTicks int64, played bool) error {
-	tx, err := d.Begin()
+func (d *DB) SavePlaybackProgress(ctx context.Context, session *PlaybackSession, deleteSessionID, userID, itemID string, positionTicks int64, played bool) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -207,7 +208,7 @@ func (d *DB) SavePlaybackProgress(session *PlaybackSession, deleteSessionID, use
 		if session.StartedAt.IsZero() {
 			session.StartedAt = time.Unix(now, 0)
 		}
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO playback_sessions (id, user_id, device_id, item_id, position_ticks, is_paused, started_at, updated_at)
 VALUES (?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
@@ -222,11 +223,11 @@ ON CONFLICT(id) DO UPDATE SET
 			return err
 		}
 	case deleteSessionID != "":
-		if _, err := tx.Exec(`DELETE FROM playback_sessions WHERE id = ?`, deleteSessionID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM playback_sessions WHERE id = ?`, deleteSessionID); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, hide_from_resume, updated_at)
 VALUES (?,?,?,?,0,0,?)
 ON CONFLICT(user_id, item_id) DO UPDATE SET
@@ -243,8 +244,8 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
 
 // SetHideFromResume 把条目从「继续观看」里隐藏/恢复。
 // 只改标记，不清 position_ticks，也不动已看和收藏。
-func (d *DB) SetHideFromResume(userID, itemID string, hide bool) error {
-	_, err := d.Exec(`
+func (d *DB) SetHideFromResume(ctx context.Context, userID, itemID string, hide bool) error {
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, hide_from_resume, updated_at)
 VALUES (?,?,0,0,0,?,?)
 ON CONFLICT(user_id, item_id) DO UPDATE SET
@@ -270,7 +271,11 @@ type WatchProgress struct {
 }
 
 // Playstates 批量取播放状态；没有记录的条目不进 map。
-func (d *DB) Playstates(userID string, itemIDs []string) (map[string]Playstate, error) {
+func (d *DB) Playstates(ctx context.Context, userID string, itemIDs []string) (map[string]Playstate, error) {
+	return d.playstates(context.Background(), userID, itemIDs)
+}
+
+func (d *DB) playstates(ctx context.Context, userID string, itemIDs []string) (map[string]Playstate, error) {
 	out := make(map[string]Playstate, len(itemIDs))
 	if userID == "" || len(itemIDs) == 0 {
 		return out, nil
@@ -293,7 +298,7 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 			args = append(args, id)
 		}
 
-		rows, err := d.Query(q, args...)
+		rows, err := d.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -326,7 +331,7 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 // 两个过滤条件都进 SQL，保证 TotalRecordCount 和分页一致。
 // parentID 用变参保持旧调用兼容：库内「继续观看」必须按父级过滤，
 // 否则会把其它库的进度混进来。
-func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating, limit, start int, parentID ...string) ([]string, int, error) {
+func (d *DB) ResumeItemIDs(ctx context.Context, userID string, types, libraryIDs []string, maxRating, limit, start int, parentID ...string) ([]string, int, error) {
 	where := []string{"p.user_id = ?", "p.played = 0", "p.position_ticks > 0", "p.hide_from_resume = 0"}
 	args := []any{userID}
 	if len(types) > 0 {
@@ -347,7 +352,7 @@ func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating,
 	}
 	if len(parentID) > 0 && parentID[0] != "" {
 		pid := parentID[0]
-		if it, err := d.GetItem(pid); err == nil {
+		if it, err := d.GetItem(ctx, pid); err == nil {
 			switch it.Type {
 			case TypeSeries:
 				where = append(where, "i.series_id = ?")
@@ -357,7 +362,7 @@ func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating,
 				where = append(where, "i.parent_id = ?")
 			}
 			args = append(args, it.ID)
-		} else if _, err := d.GetLibrary(pid); err == nil {
+		} else if _, err := d.GetLibrary(ctx, pid); err == nil {
 			where = append(where, "i.library_id = ?")
 			args = append(args, pid)
 		} else {
@@ -375,7 +380,7 @@ func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating,
 		THEN i.series_id ELSE i.id END`
 
 	var total int
-	if err := d.QueryRow(
+	if err := d.QueryRowContext(ctx,
 		`SELECT COUNT(DISTINCT `+resumeGroup+`)
 FROM playstates p JOIN items i ON i.id = p.item_id WHERE `+cond,
 		args...,
@@ -399,7 +404,7 @@ SELECT item_id FROM ranked WHERE rn = 1
 ORDER BY updated_at DESC, item_id
 LIMIT ? OFFSET ?`
 
-	rows, err := d.Query(q, append(args, limit, max0(start))...)
+	rows, err := d.QueryContext(ctx, q, append(args, limit, max0(start))...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -417,8 +422,8 @@ LIMIT ? OFFSET ?`
 }
 
 // SetPlayed 标记已看/未看。标记已看时把进度清零，符合 Jellyfin 的语义。
-func (d *DB) SetPlayed(userID, itemID string, played bool) error {
-	_, err := d.Exec(`
+func (d *DB) SetPlayed(ctx context.Context, userID, itemID string, played bool) error {
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, updated_at)
 VALUES (?,?,0,?,0,?)
 ON CONFLICT(user_id, item_id) DO UPDATE SET
@@ -430,8 +435,8 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
 }
 
 // SetFavorite 切换收藏，不影响进度和已看状态。
-func (d *DB) SetFavorite(userID, itemID string, favorite bool) error {
-	_, err := d.Exec(`
+func (d *DB) SetFavorite(ctx context.Context, userID, itemID string, favorite bool) error {
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, updated_at)
 VALUES (?,?,0,0,?,?)
 ON CONFLICT(user_id, item_id) DO UPDATE SET
@@ -443,7 +448,7 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
 
 // WatchProgress 统计剧集/季下有多少集没看。
 // column 只接受 "series_id" 或 "season_id"（不接受外部输入，调用方写死）。
-func (d *DB) WatchProgress(userID, column string, ids []string) (map[string]WatchProgress, error) {
+func (d *DB) WatchProgress(ctx context.Context, userID, column string, ids []string) (map[string]WatchProgress, error) {
 	out := make(map[string]WatchProgress, len(ids))
 	if userID == "" || len(ids) == 0 {
 		return out, nil
@@ -467,7 +472,7 @@ func (d *DB) WatchProgress(userID, column string, ids []string) (map[string]Watc
 			for _, id := range part {
 				args = append(args, id)
 			}
-			rows, err := d.Query(`SELECT series_id, COUNT(*) FROM items INDEXED BY idx_items_series_type
+			rows, err := d.QueryContext(ctx, `SELECT series_id, COUNT(*) FROM items INDEXED BY idx_items_series_type
 WHERE series_id <> '' AND type = 'Episode' AND series_id IN (`+placeholders(len(part))+`)
 GROUP BY series_id, type`, args...)
 			if err != nil {
@@ -500,7 +505,7 @@ GROUP BY series_id, type`, args...)
 			for _, id := range part {
 				args = append(args, id)
 			}
-			rows, err := d.Query(`SELECT series_id, COUNT(*) FROM playstates INDEXED BY idx_playstates_user_played
+			rows, err := d.QueryContext(ctx, `SELECT series_id, COUNT(*) FROM playstates INDEXED BY idx_playstates_user_played
 WHERE user_id = ? AND played = 1 AND item_type = 'Episode' AND series_id IN (`+placeholders(len(part))+`)
 GROUP BY series_id`, args...)
 			if err != nil {
@@ -555,7 +560,7 @@ GROUP BY i.` + column
 			args = append(args, id)
 		}
 
-		rows, err := d.Query(q, args...)
+		rows, err := d.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -606,14 +611,14 @@ type PlaybackStall struct {
 }
 
 // InsertPlaybackStall 记录一次卡顿。
-func (d *DB) InsertPlaybackStall(s *PlaybackStall) error {
+func (d *DB) InsertPlaybackStall(ctx context.Context, s *PlaybackStall) error {
 	if s.ID == "" {
 		s.ID = MustRandomHex(16)
 	}
 	if s.CreatedAt == 0 {
 		s.CreatedAt = time.Now().Unix()
 	}
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playback_stalls (id, user_id, user_name, device_id, device_name, client,
   session_id, item_id, item_name, item_type, source_id, position_ticks,
   stalled_sec, created_at, recovered_at)
@@ -625,14 +630,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 // RecoverPlaybackStall 把同一会话未恢复的卡顿记录标记为已恢复。
-func (d *DB) RecoverPlaybackStall(sessionID string, stalledSec int64, at int64) error {
+func (d *DB) RecoverPlaybackStall(ctx context.Context, sessionID string, stalledSec int64, at int64) error {
 	if sessionID == "" {
 		return nil
 	}
 	if at == 0 {
 		at = time.Now().Unix()
 	}
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 UPDATE playback_stalls
 SET recovered_at = ?, stalled_sec = CASE WHEN ? > 0 THEN ? ELSE stalled_sec END
 WHERE session_id = ? AND recovered_at = 0`,
@@ -641,11 +646,11 @@ WHERE session_id = ? AND recovered_at = 0`,
 }
 
 // ListPlaybackStalls 返回 since 之后的卡顿记录，新的在前。
-func (d *DB) ListPlaybackStalls(since int64, limit int) ([]*PlaybackStall, error) {
+func (d *DB) ListPlaybackStalls(ctx context.Context, since int64, limit int) ([]*PlaybackStall, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT id, user_id, user_name, device_id, device_name, client, session_id,
        item_id, item_name, item_type, source_id, position_ticks, stalled_sec,
        created_at, recovered_at
@@ -669,8 +674,8 @@ FROM playback_stalls WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?`, si
 }
 
 // PurgePlaybackStalls 清理过旧的卡顿记录，避免长期运行无限增长。
-func (d *DB) PurgePlaybackStalls(before int64) (int64, error) {
-	res, err := d.Exec(`DELETE FROM playback_stalls WHERE created_at < ?`, before)
+func (d *DB) PurgePlaybackStalls(ctx context.Context, before int64) (int64, error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM playback_stalls WHERE created_at < ?`, before)
 	if err != nil {
 		return 0, err
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -17,7 +18,7 @@ import (
 // 背景图，并补上 Jellyfin 的 ParentBackdrop 字段；图片端点也要能回退。
 func TestResumeEpisodeFallsBackToSeriesArtwork(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,23 +27,23 @@ func TestResumeEpisodeFallsBackToSeriesArtwork(t *testing.T) {
 		Name: "测试剧", SortName: "测试剧",
 		ImagePath: "images/series-poster.jpg", BackdropPath: "images/series-bd.jpg",
 	}
-	if err := env.db.UpsertItem(series); err != nil {
+	if err := env.db.UpsertItem(context.Background(), series); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason,
 		Name: "第 1 季", SortName: "Season 01", SeriesID: "s1", IndexNumber: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
 		Name: "第 1 集", SortName: "0001", SeriesID: "s1", SeasonID: "se1",
 		IndexNumber: 1, ParentIndexNumber: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertPlaystate(user.ID, "e1", 100, false); err != nil {
+	if err := env.db.UpsertPlaystate(context.Background(), user.ID, "e1", 100, false); err != nil {
 		t.Fatal(err)
 	}
 	imgDir := filepath.Join(env.cfg.DataDir, "images")
@@ -130,17 +131,17 @@ func TestResumeEpisodeFallsBackToSeriesArtwork(t *testing.T) {
 // 单集有自己的竖版封面但缺背景图时，背景图端点也要回退到剧集背景图。
 func TestEpisodeBackdropFallsBackToSeries(t *testing.T) {
 	env := newTestEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries,
 		Name: "测试剧", SortName: "测试剧", BackdropPath: "images/bd.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeEpisode,
 		Name: "第 1 集", SortName: "0001", SeriesID: "s1", ImagePath: "images/own.jpg",
 	}); err != nil {
@@ -194,31 +195,31 @@ func TestItemModifiedAtUsesProbedAt(t *testing.T) {
 // 宽高比按 16:9 报，不能再写死 2:3。
 func TestEpisodeOwnStillUsesLandscapePrimary(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries,
 		Name: "测试剧", SortName: "测试剧",
 		ImagePath: "images/series-poster.jpg", BackdropPath: "images/series-bd.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason,
 		Name: "第 1 季", SortName: "Season 01", SeriesID: "s1", IndexNumber: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
 		Name: "第 1 集", SortName: "0001", SeriesID: "s1", SeasonID: "se1",
 		IndexNumber: 1, ParentIndexNumber: 1, ImagePath: "images/ep-still.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertPlaystate(user.ID, "e1", 100, false); err != nil {
+	if err := env.db.UpsertPlaystate(context.Background(), user.ID, "e1", 100, false); err != nil {
 		t.Fatal(err)
 	}
 	imgDir := filepath.Join(env.cfg.DataDir, "images")
@@ -279,23 +280,23 @@ func TestEpisodeOwnStillUsesLandscapePrimary(t *testing.T) {
 // 剧集连背景图都没有时，单集才退回剧集竖版海报（2:3），并且不暴露 Thumb。
 func TestEpisodeWithoutBackdropFallsBackToSeriesPoster(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries,
 		Name: "测试剧", SortName: "测试剧", ImagePath: "images/poster.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeEpisode,
 		Name: "第 1 集", SortName: "0001", SeriesID: "s1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertPlaystate(user.ID, "e1", 100, false); err != nil {
+	if err := env.db.UpsertPlaystate(context.Background(), user.ID, "e1", 100, false); err != nil {
 		t.Fatal(err)
 	}
 	imgDir := filepath.Join(env.cfg.DataDir, "images")
@@ -347,18 +348,18 @@ func TestEpisodeWithoutBackdropFallsBackToSeriesPoster(t *testing.T) {
 // 季没有自己的图时继承剧集海报（Primary，2:3）、背景图（Backdrop）和 Thumb。
 func TestSeasonInheritsSeriesArtwork(t *testing.T) {
 	env, _, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries,
 		Name: "测试剧", SortName: "测试剧",
 		ImagePath: "images/poster.jpg", BackdropPath: "images/bd.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason,
 		Name: "第 1 季", SortName: "Season 01", SeriesID: "s1", IndexNumber: 1,
 	}); err != nil {
@@ -424,11 +425,11 @@ func TestSeasonInheritsSeriesArtwork(t *testing.T) {
 // 电影/剧集的横版缩略图（Thumb）直接用背景图，DTO 带 ThumbImageTag，端点可访问。
 func TestMovieExposesThumbBackdrop(t *testing.T) {
 	env, _, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "测试电影", SortName: "测试电影",
 		ImagePath: "images/m-poster.jpg", BackdropPath: "images/m-bd.jpg",

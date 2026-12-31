@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -19,10 +20,10 @@ func TestScanDoneHookFiresOncePerScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,17 +15,17 @@ import (
 // Telegram 持续失败时按组指数退避，成功后清掉退避记录。
 func TestIngestNotifyBackoffOnFailure(t *testing.T) {
 	env := newTestEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "测试电影", SortName: "测试电影", ProductionYear: 2025, TmdbID: "1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertMediaSource(&store.MediaSource{
+	if err := env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/电影/测试电影/测试电影.strm",
 		URL: "http://example/m1", Cloud: "115", Size: 1 << 30, FileName: "测试电影.2025.1080p.WEB-DL.mkv",
 	}); err != nil {
@@ -43,7 +44,7 @@ func TestIngestNotifyBackoffOnFailure(t *testing.T) {
 		"ingest_tg_chat_id":   "-1001",
 		"ingest_tg_delay":     "10s",
 	} {
-		if err := env.db.SetSetting(k, v); err != nil {
+		if err := env.db.SetSetting(context.Background(), k, v); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +77,7 @@ func TestIngestNotifyBackoffOnFailure(t *testing.T) {
 	if !ok || st.failures != 1 {
 		t.Fatalf("retry state = %+v ok=%v, want 1 failure", st, ok)
 	}
-	if n, err := env.db.CountPendingIngest(time.Now().Add(time.Hour).Unix()); err != nil || n != 1 {
+	if n, err := env.db.CountPendingIngest(context.Background(), time.Now().Add(time.Hour).Unix()); err != nil || n != 1 {
 		t.Fatalf("pending after failure = %d, %v; want 1", n, err)
 	}
 
@@ -117,7 +118,7 @@ func TestIngestNotifyBackoffOnFailure(t *testing.T) {
 	if got := requests.Load(); got != 3 {
 		t.Fatalf("after recovery requests = %d, want 3", got)
 	}
-	if n, err := env.db.CountPendingIngest(time.Now().Add(time.Hour).Unix()); err != nil || n != 0 {
+	if n, err := env.db.CountPendingIngest(context.Background(), time.Now().Add(time.Hour).Unix()); err != nil || n != 0 {
 		t.Fatalf("pending after recovery = %d, %v; want 0", n, err)
 	}
 	env.api.ingestRetryMu.Lock()

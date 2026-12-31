@@ -29,19 +29,19 @@ func (h *Handler) tgConfig() notify.Config {
 		Enabled: h.cfg.TelegramNotify,
 		Events:  notify.ParseEvents(h.cfg.TelegramEvents),
 	}
-	if v, err := h.db.GetSetting("tg_bot_token"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tg_bot_token"); err == nil && v != "" {
 		c.Token = v
 	}
-	if v, err := h.db.GetSetting("tg_chat_id"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tg_chat_id"); err == nil && v != "" {
 		c.ChatID = v
 	}
-	if v, err := h.db.GetSetting("tg_proxy"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tg_proxy"); err == nil && v != "" {
 		c.Proxy = v
 	}
-	if v, err := h.db.GetSetting("tg_enabled"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tg_enabled"); err == nil && v != "" {
 		c.Enabled = v == "true" || v == "1"
 	}
-	if v, err := h.db.GetSetting("tg_events"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tg_events"); err == nil && v != "" {
 		c.Events = notify.ParseEvents(v)
 	}
 	return c
@@ -84,7 +84,7 @@ func (h *Handler) notifyPlayback(user *store.User, a authInfo, sessionID string,
 	// 图片解码/缩放放到后台，不拖慢客户端的进度上报。
 	go func() {
 		msg := h.formatPlaybackMessage(name, user, a, it, sourceID, position)
-		photo, photoName := h.playbackPhoto(it)
+		photo, photoName := h.playbackPhoto(context.Background(), it)
 		h.notifier.NotifyPhoto(name, msg, photo, photoName)
 	}()
 }
@@ -141,10 +141,10 @@ func (h *Handler) formatPlaybackMessage(event string, user *store.User, a authIn
 	b.WriteString(html.EscapeString(who))
 	b.WriteString("\n")
 
-	b.WriteString(h.playbackTitleLine(it))
+	b.WriteString(h.playbackTitleLine(context.Background(), it))
 	b.WriteString("\n")
 
-	if cloud := h.playbackCloudName(it.ID, sourceID); cloud != "" {
+	if cloud := h.playbackCloudName(context.Background(), it.ID, sourceID); cloud != "" {
 		b.WriteString("☁️ ")
 		b.WriteString(html.EscapeString(cloud))
 		b.WriteString("\n")
@@ -170,13 +170,13 @@ func (h *Handler) formatPlaybackMessage(event string, user *store.User, a authIn
 
 // playbackPhoto 返回通知配图：优先 16:9 背景图，没有背景图再用竖版海报。
 // 剧集先取所属剧的背景图，单集的剧照只在没有背景图时兜底。
-func (h *Handler) playbackPhoto(it *store.Item) ([]byte, string) {
+func (h *Handler) playbackPhoto(ctx context.Context, it *store.Item) ([]byte, string) {
 	if it == nil {
 		return nil, ""
 	}
 	var series *store.Item
 	if it.Type == store.TypeEpisode && it.SeriesID != "" {
-		if s, err := h.db.GetItem(it.SeriesID); err == nil {
+		if s, err := h.db.GetItem(ctx, it.SeriesID); err == nil {
 			series = s
 		}
 	}
@@ -259,7 +259,7 @@ func telegramPhoto(full string) ([]byte, string, error) {
 }
 
 // playbackTitleLine 电影显示「🎬 名称 (年份)」，剧集显示「📺 剧名 S01E02 · 集名」。
-func (h *Handler) playbackTitleLine(it *store.Item) string {
+func (h *Handler) playbackTitleLine(ctx context.Context, it *store.Item) string {
 	if it.Type != store.TypeEpisode {
 		line := "🎬 <b>" + html.EscapeString(it.Name) + "</b>"
 		if it.ProductionYear > 0 {
@@ -270,7 +270,7 @@ func (h *Handler) playbackTitleLine(it *store.Item) string {
 
 	seriesName := ""
 	if it.SeriesID != "" {
-		if series, err := h.db.GetItem(it.SeriesID); err == nil {
+		if series, err := h.db.GetItem(ctx, it.SeriesID); err == nil {
 			seriesName = series.Name
 		}
 	}
@@ -292,8 +292,8 @@ func (h *Handler) playbackTitleLine(it *store.Item) string {
 
 // playbackCloudName 解析这次播放片源所属网盘的展示名。
 // 优先匹配客户端上报的 MediaSourceId；没匹配到就回退到默认片源。
-func (h *Handler) playbackCloudName(itemID, sourceID string) string {
-	sources, err := h.db.MediaSourcesByItem(itemID)
+func (h *Handler) playbackCloudName(ctx context.Context, itemID, sourceID string) string {
+	sources, err := h.db.MediaSourcesByItem(ctx, itemID)
 	if err != nil || len(sources) == 0 {
 		return ""
 	}

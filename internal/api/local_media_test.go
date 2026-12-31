@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,11 +15,11 @@ import (
 func TestLocalVideoStreamAndPersonUpload(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, _ := env.db.CreateToken(admin.ID, "dev")
+	tok, _ := env.db.CreateToken(context.Background(), admin.ID, "dev")
 
 	root := t.TempDir()
 	video := filepath.Join(root, "片.mp4")
@@ -26,16 +27,16 @@ func TestLocalVideoStreamAndPersonUpload(t *testing.T) {
 	if err := os.WriteFile(video, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := env.db.UpsertLibrary("本地", root, "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "本地", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	item := &store.Item{ID: "m-local", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "片", SortName: "片"}
-	if err := env.db.UpsertItem(item); err != nil {
+	if err := env.db.UpsertItem(context.Background(), item); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertMediaSource(&store.MediaSource{
+	if err := env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src-local", ItemID: item.ID, StrmPath: video, URL: filepath.ToSlash(video),
 		Cloud: "local", Container: "mp4", Size: int64(len(content)), FileName: "片.mp4",
 	}); err != nil {
@@ -51,7 +52,7 @@ func TestLocalVideoStreamAndPersonUpload(t *testing.T) {
 	}
 
 	// 人物头像写回：用人物 ID 走 /Items/{id}/Images/Primary。
-	if err := env.db.UpsertPersons([]store.PersonImage{{ID: store.PersonID("演员甲"), Name: "演员甲"}}); err != nil {
+	if err := env.db.UpsertPersons(context.Background(), []store.PersonImage{{ID: store.PersonID("演员甲"), Name: "演员甲"}}); err != nil {
 		t.Fatal(err)
 	}
 	pid := store.PersonID("演员甲")
@@ -62,7 +63,7 @@ func TestLocalVideoStreamAndPersonUpload(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("upload status = %d: %s", rr.Code, rr.Body.String())
 	}
-	p, err := env.db.PersonImageByID(pid)
+	p, err := env.db.PersonImageByID(context.Background(), pid)
 	if err != nil || p.ImageURL == "" {
 		t.Fatalf("person image url = %+v, %v", p, err)
 	}

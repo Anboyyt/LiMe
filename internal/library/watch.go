@@ -282,13 +282,13 @@ func (w *Watcher) Run(ctx context.Context) {
 				}
 			}
 			if len(deferredRemoved) > 0 {
-				n, err := w.scanner.RemoveMissing(mapKeys(deferredRemoved))
+				n, err := w.scanner.RemoveMissing(ctx, mapKeys(deferredRemoved))
 				if err != nil {
 					w.log.Warn("realtime remove failed", "err", err)
 				} else if n > 0 {
 					w.log.Info("realtime removed", "paths", len(deferredRemoved), "sources", n)
 					// 如果替换条目已经入库，立刻把播放记录/收藏迁过去。
-					if r, err := w.db.ResolveTombstones(); err != nil {
+					if r, err := w.db.ResolveTombstones(ctx); err != nil {
 						w.log.Warn("resolve source tombstones", "err", err)
 					} else if r > 0 {
 						w.log.Info("source tombstones resolved", "count", r)
@@ -310,7 +310,7 @@ func mapKeys(m map[string]struct{}) []string {
 }
 
 func (w *Watcher) libraryRoots() []string {
-	libs, err := w.db.ListLibraries()
+	libs, err := w.db.ListLibraries(context.Background())
 	if err != nil {
 		w.log.Error("realtime monitor: list libraries", "err", err)
 		return nil
@@ -467,7 +467,7 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			continue
 		}
 
-		dbPaths, err := w.db.SourcePathsUnder(root)
+		dbPaths, err := w.db.SourcePathsUnder(ctx, root)
 		if err != nil {
 			w.log.Warn("realtime reconcile: query failed", "root", root, "err", err)
 			continue
@@ -523,7 +523,7 @@ func (w *Watcher) reconcile(ctx context.Context) {
 			}
 			end := min(i+500, len(gone))
 			w.applyMu.Lock()
-			n, err := w.scanner.RemoveMissing(gone[i:end])
+			n, err := w.scanner.RemoveMissing(ctx, gone[i:end])
 			w.applyMu.Unlock()
 			if err != nil {
 				w.log.Warn("realtime reconcile: remove failed", "root", root, "err", err)
@@ -787,7 +787,7 @@ func (w *Watcher) refresh(paths []string) (int, bool) {
 	if w.scanner.Status().Running {
 		return 0, false
 	}
-	n, ids, err := w.scanner.RefreshFilesWithIDs(paths)
+	n, ids, err := w.scanner.RefreshFilesWithIDs(context.Background(), paths)
 	if err != nil {
 		w.log.Error("realtime ingest failed", "paths", len(paths), "err", err)
 		return 0, true
@@ -796,7 +796,7 @@ func (w *Watcher) refresh(paths []string) (int, bool) {
 		return 0, true
 	}
 	// 新片源入库后，尝试把之前删除条目的播放记录/收藏迁过来。
-	if r, err := w.db.ResolveTombstones(); err != nil {
+	if r, err := w.db.ResolveTombstones(context.Background()); err != nil {
 		w.log.Warn("resolve source tombstones", "err", err)
 	} else if r > 0 {
 		w.log.Info("source tombstones resolved", "count", r)

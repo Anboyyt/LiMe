@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
 	"strings"
@@ -37,18 +38,18 @@ type SegmentTargetInfo struct {
 
 // AddSegmentTargets 把若干季加入精准提取队列。已存在的记录会重置为 queued，
 // 方便失败后重新排队；created_at 保留首次入队时间，保证先来先跑。
-func (d *DB) AddSegmentTargets(targets []SegmentTarget) (int, error) {
+func (d *DB) AddSegmentTargets(ctx context.Context, targets []SegmentTarget) (int, error) {
 	if len(targets) == 0 {
 		return 0, nil
 	}
 	now := time.Now().Unix()
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`
+	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO segment_targets (series_id, season, status, note, created_at, updated_at)
 VALUES (?, ?, 'queued', '', ?, ?)
 ON CONFLICT(series_id, season) DO UPDATE SET
@@ -71,7 +72,7 @@ ON CONFLICT(series_id, season) DO UPDATE SET
 			continue
 		}
 		seen[key] = true
-		if _, err := stmt.Exec(t.SeriesID, t.Season, now, now); err != nil {
+		if _, err := stmt.ExecContext(ctx, t.SeriesID, t.Season, now, now); err != nil {
 			return 0, err
 		}
 		added++
@@ -83,9 +84,9 @@ ON CONFLICT(series_id, season) DO UPDATE SET
 }
 
 // NextQueuedSegmentTarget 取队列里最早的一季；没有任务时返回 nil。
-func (d *DB) NextQueuedSegmentTarget() (*SegmentTarget, error) {
+func (d *DB) NextQueuedSegmentTarget(ctx context.Context) (*SegmentTarget, error) {
 	var t SegmentTarget
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT series_id, season, status, note FROM segment_targets
 WHERE status = 'queued'
 ORDER BY created_at, series_id, season
@@ -100,24 +101,24 @@ LIMIT 1`).Scan(&t.SeriesID, &t.Season, &t.Status, &t.Note)
 }
 
 // SetSegmentTargetStatus 更新队列状态；目标不存在时静默忽略。
-func (d *DB) SetSegmentTargetStatus(seriesID string, season int, status, note string) error {
-	_, err := d.Exec(`
+func (d *DB) SetSegmentTargetStatus(ctx context.Context, seriesID string, season int, status, note string) error {
+	_, err := d.ExecContext(ctx, `
 UPDATE segment_targets SET status = ?, note = ?, updated_at = ?
 WHERE series_id = ? AND season = ?`, status, note, time.Now().Unix(), seriesID, season)
 	return err
 }
 
 // ResetStaleSegmentTargets 把上次进程中断留下的 running 重新排队。
-func (d *DB) ResetStaleSegmentTargets() error {
-	_, err := d.Exec(`UPDATE segment_targets
+func (d *DB) ResetStaleSegmentTargets(ctx context.Context) error {
+	_, err := d.ExecContext(ctx, `UPDATE segment_targets
 SET status = 'queued', note = 'interrupted', updated_at = ?
 WHERE status = 'running'`, time.Now().Unix())
 	return err
 }
 
 // SegmentTargetCounts 返回各状态的数量，面板显示队列进度用。
-func (d *DB) SegmentTargetCounts() (map[string]int, error) {
-	rows, err := d.Query(`SELECT status, COUNT(*) FROM segment_targets GROUP BY status`)
+func (d *DB) SegmentTargetCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := d.QueryContext(ctx, `SELECT status, COUNT(*) FROM segment_targets GROUP BY status`)
 	if err != nil {
 		return nil, err
 	}
@@ -159,8 +160,8 @@ HAVING COUNT(*) >= 2
 
 // SeasonsNeedingSegments 返回某部剧里还缺片头/片尾、且至少有两集可播放的季。
 // 精准提取直接用它把整部剧排进队列。
-func (d *DB) SeasonsNeedingSegments(seriesID string) ([]int, error) {
-	rows, err := d.Query(`SELECT parent_index_number FROM (`+seasonsNeedingSQL("?")+`)
+func (d *DB) SeasonsNeedingSegments(ctx context.Context, seriesID string) ([]int, error) {
+	rows, err := d.QueryContext(ctx, `SELECT parent_index_number FROM (`+seasonsNeedingSQL("?")+`)
 ORDER BY parent_index_number`, seriesID)
 	if err != nil {
 		return nil, err
@@ -178,14 +179,14 @@ ORDER BY parent_index_number`, seriesID)
 }
 
 // ListSegmentTargets 返回精准提取队列（含剧名），面板用来显示已加入的季和进度。
-func (d *DB) ListSegmentTargets(limit int) ([]SegmentTargetInfo, error) {
+func (d *DB) ListSegmentTargets(ctx context.Context, limit int) ([]SegmentTargetInfo, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT t.series_id, COALESCE(i.name, ''), t.season, t.status, t.note, t.updated_at
 FROM segment_targets t
 LEFT JOIN items i ON i.id = t.series_id
@@ -209,7 +210,7 @@ LIMIT ?`, limit)
 }
 
 // SearchSeries 按剧名/原名/排序名模糊搜索，面板精准提取用。
-func (d *DB) SearchSeries(q string, limit int) ([]SeriesHit, error) {
+func (d *DB) SearchSeries(ctx context.Context, q string, limit int) ([]SeriesHit, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
 		return nil, nil
@@ -221,7 +222,7 @@ func (d *DB) SearchSeries(q string, limit int) ([]SeriesHit, error) {
 		limit = 100
 	}
 	like := "%" + escapeLike(q) + "%"
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT i.id, i.name, i.production_year,
        (SELECT COUNT(DISTINCT e.parent_index_number) FROM items e
         WHERE e.series_id = i.id AND e.type = 'Episode' AND e.parent_index_number > 0),

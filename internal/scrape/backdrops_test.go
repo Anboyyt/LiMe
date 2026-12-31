@@ -21,14 +21,14 @@ func TestRefreshBackdropPicksLargestAndReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO libraries (id,name,path,kind,created_at) VALUES ('lib','测试','/strm','movies',?)`,
 		time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib",
 		Type: store.TypeMovie, Name: "电影", TmdbID: "123",
 		BackdropPath: "images/old.jpg",
@@ -75,7 +75,7 @@ func TestRefreshBackdropPicksLargestAndReplaces(t *testing.T) {
 		t.Fatalf("refreshBackdrop: %v", err)
 	}
 
-	it, err := db.GetItem("m1")
+	it, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}

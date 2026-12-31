@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -17,7 +18,7 @@ func newStallTestHandler(t *testing.T) *Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	return &Handler{
@@ -41,7 +42,7 @@ func TestTrackStallRecordsStuckProgress(t *testing.T) {
 	h.trackStall(user, a, "sess1", it, "src1", 0, false)
 	time.Sleep(80 * time.Millisecond)
 
-	rows, err := h.db.ListPlaybackStalls(0, 10)
+	rows, err := h.db.ListPlaybackStalls(context.Background(), 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestTrackStallIgnoresPausedAndSeek(t *testing.T) {
 	h.trackStall(user, a, "sess1", it, "", 900_000_000, false) // 拖动
 	time.Sleep(60 * time.Millisecond)
 
-	rows, _ := h.db.ListPlaybackStalls(0, 10)
+	rows, _ := h.db.ListPlaybackStalls(context.Background(), 0, 10)
 	if len(rows) != 0 {
 		t.Fatalf("paused/seek should not alert, got %d", len(rows))
 	}
@@ -87,7 +88,7 @@ func TestTrackStallIgnoresSilenceGap(t *testing.T) {
 	h.stallMu.Unlock()
 	h.trackStall(user, a, "sess1", it, "", 1_000_000, false)
 
-	rows, _ := h.db.ListPlaybackStalls(0, 10)
+	rows, _ := h.db.ListPlaybackStalls(context.Background(), 0, 10)
 	if len(rows) != 0 {
 		t.Fatalf("silence gap should not alert, got %d", len(rows))
 	}
@@ -106,7 +107,7 @@ func TestTrackStallPausedLatches(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	h.trackStall(user, a, "sess1", it, "", 1_000_000, false)
 
-	rows, _ := h.db.ListPlaybackStalls(0, 10)
+	rows, _ := h.db.ListPlaybackStalls(context.Background(), 0, 10)
 	if len(rows) != 0 {
 		t.Fatalf("paused heartbeat should not alert, got %d", len(rows))
 	}

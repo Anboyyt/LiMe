@@ -171,8 +171,11 @@ type Handler struct {
 
 	healthMu      sync.Mutex
 	healthAlertAt map[string]time.Time
-	// /health/deep 的 DB 探测单飞：上一次还卡在 SQLite 里时不再新建查询。
-	dbPingBusy atomic.Bool
+	// /health/deep 的 DB 探测单飞：同一时刻只跑一个 SELECT 1。
+	// 并发健康检查共享同一个探测结果；探测卡在 SQLite 里时后续请求等满
+	// 自己的超时后判 degraded，不再新建查询、也不会立刻误报。
+	dbPingMu   sync.Mutex
+	dbPingCall *dbPingCall
 
 	// SegmentPendingCount 会扫 26 万条目；设置页每次打开都查会卡 1-2 秒。
 	// 缓存 5 分钟，过期后后台刷新，页面先拿旧值。
@@ -211,7 +214,7 @@ type personDownload struct {
 func (h *Handler) refreshProbeCountsOnce() {
 	days := h.probeRecentDaysValue()
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
-	total, fav, watching, recent := h.db.ProbePendingCounts(since)
+	total, fav, watching, recent := h.db.ProbePendingCounts(context.Background(), since)
 	h.probeCountsMu.Lock()
 	h.probeCounts = [4]int{total, fav, watching, recent}
 	h.probeCountsMu.Unlock()
@@ -254,7 +257,7 @@ func (h *Handler) probeCountsSnapshot() (total, favorites, watching, watchingRec
 }
 
 func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Scanner, scraper *scrape.Scraper, realtime realtimeMonitor) (http.Handler, *Handler, error) {
-	serverID, err := db.ServerID()
+	serverID, err := db.ServerID(context.Background())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -350,7 +353,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 	go h.runIngestNotifier()
 	// 面板里保存的夜间探测设置优先于环境变量。
 	// 探测暂停是持久状态：容器重启后保持暂停，直到面板点「继续」。
-	if v, err := h.db.GetSetting("probe_paused"); err == nil && (v == "true" || v == "1") {
+	if v, err := h.db.GetSetting(context.Background(), "probe_paused"); err == nil && (v == "true" || v == "1") {
 		h.prober.SetPaused(true)
 	}
 	h.prober.StartWarmup(h.warmupConfig())

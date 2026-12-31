@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -50,7 +51,7 @@ func (h *Handler) collectionsAutoEnabled() bool {
 
 // boolSettingDefault 读取布尔设置，未配置或值非法时返回 def。
 func (h *Handler) boolSettingDefault(key string, def bool) bool {
-	v, err := h.db.GetSetting(key)
+	v, err := h.db.GetSetting(context.Background(), key)
 	if err != nil {
 		return def
 	}
@@ -121,7 +122,7 @@ func (h *Handler) tryQueryCollections(w http.ResponseWriter, r *http.Request, us
 		// （ParentId=<库ID>&IncludeItemTypes=BoxSet）只返回该库内可见成员 ≥2 的
 		// 合集；不存在的 ID 返回空，不能退化成全局合集列表。
 		if q.ParentID != "" && q.ParentID != collectionsViewID {
-			lib, err := h.db.GetLibrary(q.ParentID)
+			lib, err := h.db.GetLibrary(r.Context(), q.ParentID)
 			if err != nil || lib == nil {
 				writeJSON(w, http.StatusOK, dto.QueryResult{
 					Items:            []*dto.BaseItemDto{},
@@ -137,7 +138,7 @@ func (h *Handler) tryQueryCollections(w http.ResponseWriter, r *http.Request, us
 	if q.ParentID == "" {
 		return false
 	}
-	c, err := h.db.GetCollection(q.ParentID)
+	c, err := h.db.GetCollection(r.Context(), q.ParentID)
 	if err != nil || c == nil {
 		return false
 	}
@@ -151,7 +152,7 @@ func (h *Handler) tryQueryCollections(w http.ResponseWriter, r *http.Request, us
 func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, user *store.User, q store.ItemQuery, allowed []string, all bool) {
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
 	if q.ParentID != "" && q.ParentID != collectionsViewID {
-		if !h.canAccessLibrary(user, q.ParentID) {
+		if !h.canAccessLibrary(r.Context(), user, q.ParentID) {
 			writeJSON(w, http.StatusOK, dto.QueryResult{
 				Items:            []*dto.BaseItemDto{},
 				TotalRecordCount: 0,
@@ -169,7 +170,7 @@ func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, us
 	if limit <= 0 {
 		limit = 200
 	}
-	cols, total, err := h.db.ListCollections(store.CollectionFilter{
+	cols, total, err := h.db.ListCollections(r.Context(), store.CollectionFilter{
 		LibraryIDs:    libIDs,
 		MaxRating:     maxRating,
 		UserID:        user.ID,
@@ -188,7 +189,7 @@ func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.QueryResult{
-		Items:            h.collectionsToDto(cols, libIDs, maxRating, parseItemFields(r)),
+		Items:            h.collectionsToDto(r.Context(), cols, libIDs, maxRating, parseItemFields(r)),
 		TotalRecordCount: total,
 		StartIndex:       q.StartIndex,
 	})
@@ -202,7 +203,7 @@ func (h *Handler) writeCollectionMembers(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
-	members, err := h.db.CollectionMembers(c.ID, libIDs, maxRating)
+	members, err := h.db.CollectionMembers(r.Context(), c.ID, libIDs, maxRating)
 	if err != nil {
 		h.log.Error("load collection members", "collection", c.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -232,7 +233,7 @@ func (h *Handler) writeCollectionMembers(w http.ResponseWriter, r *http.Request,
 }
 
 // collectionsToDto 批量把合集转成 BoxSet DTO，缺图的合集一次性查兜底图。
-func (h *Handler) collectionsToDto(cols []*store.Collection, libIDs []string, maxRating int, f itemFields) []*dto.BaseItemDto {
+func (h *Handler) collectionsToDto(ctx context.Context, cols []*store.Collection, libIDs []string, maxRating int, f itemFields) []*dto.BaseItemDto {
 	out := make([]*dto.BaseItemDto, 0, len(cols))
 	if len(cols) == 0 {
 		return out
@@ -245,7 +246,7 @@ func (h *Handler) collectionsToDto(cols []*store.Collection, libIDs []string, ma
 	}
 	art := map[string]store.CollectionArtwork{}
 	if len(needArt) > 0 {
-		if m, err := h.db.CollectionFallbackArtwork(needArt, libIDs, maxRating); err == nil {
+		if m, err := h.db.CollectionFallbackArtwork(ctx, needArt, libIDs, maxRating); err == nil {
 			art = m
 		} else {
 			h.log.Warn("load collection fallback artwork", "err", err)
@@ -339,16 +340,16 @@ func (h *Handler) collectionToDto(c *store.Collection, art store.CollectionArtwo
 // collectionsViewDto 返回 /Views 里的「合集」视图（Jellyfin 的 boxsets 收藏夹）。
 // 按当前用户的库权限与分级统计可见合集，一个可见合集都没有时不显示，
 // 避免受限账号看到一个空文件夹。
-func (h *Handler) collectionsViewDto(user *store.User) *dto.BaseItemDto {
+func (h *Handler) collectionsViewDto(ctx context.Context, user *store.User) *dto.BaseItemDto {
 	if !h.collectionsEnabled() || user == nil {
 		return nil
 	}
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(ctx, user)
 	if aerr != nil {
 		return nil
 	}
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
-	_, total, err := h.db.ListCollections(store.CollectionFilter{
+	_, total, err := h.db.ListCollections(ctx, store.CollectionFilter{
 		LibraryIDs:    libIDs,
 		MaxRating:     maxRating,
 		UserID:        user.ID,
@@ -393,22 +394,22 @@ func (h *Handler) collectionsViewDto(user *store.User) *dto.BaseItemDto {
 }
 
 // collectionDetailDto 组装单合集详情（按当前用户可见范围统计成员与已看数）。
-func (h *Handler) collectionDetailDto(user *store.User, c *store.Collection, f itemFields) (*dto.BaseItemDto, bool) {
+func (h *Handler) collectionDetailDto(ctx context.Context, user *store.User, c *store.Collection, f itemFields) (*dto.BaseItemDto, bool) {
 	if !h.collectionsEnabled() || c.Hidden || !h.collectionSourceAllowed(c) {
 		return nil, false
 	}
-	allowed, all, err := h.allowedLibraries(user)
+	allowed, all, err := h.allowedLibraries(ctx, user)
 	if err != nil {
 		return nil, false
 	}
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
-	n, err := h.db.CollectionVisibleCount(c.ID, libIDs, maxRating)
+	n, err := h.db.CollectionVisibleCount(ctx, c.ID, libIDs, maxRating)
 	if err != nil || n < store.MinCollectionMembers {
 		return nil, false
 	}
 	c.MemberCount = n
-	if members, merr := h.db.CollectionMembers(c.ID, libIDs, maxRating); merr == nil {
-		if states, serr := h.db.Playstates(user.ID, itemIDs(members)); serr == nil {
+	if members, merr := h.db.CollectionMembers(ctx, c.ID, libIDs, maxRating); merr == nil {
+		if states, serr := h.db.Playstates(ctx, user.ID, itemIDs(members)); serr == nil {
 			played := 0
 			for _, m := range members {
 				if ps, ok := states[m.ID]; ok && ps.Played {
@@ -420,7 +421,7 @@ func (h *Handler) collectionDetailDto(user *store.User, c *store.Collection, f i
 	}
 	art := store.CollectionArtwork{}
 	if c.PosterPath == "" || c.BackdropPath == "" {
-		if m, err := h.db.CollectionFallbackArtwork([]string{c.ID}, libIDs, maxRating); err == nil {
+		if m, err := h.db.CollectionFallbackArtwork(ctx, []string{c.ID}, libIDs, maxRating); err == nil {
 			art = m[c.ID]
 		}
 	}
@@ -445,16 +446,16 @@ func (h *Handler) itemCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 条目本身对调用者不可见（无库权限或超出家长分级）时不能借合集接口反查它的归属。
-	it, err := h.db.GetItem(id)
+	it, err := h.db.GetItem(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusOK, empty)
 		return
 	}
-	if !h.canAccessLibrary(user, it.LibraryID) || !ratingAllowed(user, it) {
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeJSON(w, http.StatusOK, empty)
 		return
 	}
-	byItem, err := h.db.CollectionsForItems([]string{id})
+	byItem, err := h.db.CollectionsForItems(r.Context(), []string{id})
 	if err != nil {
 		h.log.Error("load item collections", "item", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -465,7 +466,7 @@ func (h *Handler) itemCollections(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, empty)
 		return
 	}
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -476,7 +477,7 @@ func (h *Handler) itemCollections(w http.ResponseWriter, r *http.Request) {
 		if c.Hidden || !h.collectionSourceAllowed(c) {
 			continue
 		}
-		n, cerr := h.db.CollectionVisibleCount(c.ID, libIDs, maxRating)
+		n, cerr := h.db.CollectionVisibleCount(r.Context(), c.ID, libIDs, maxRating)
 		if cerr != nil || n < store.MinCollectionMembers {
 			continue
 		}
@@ -488,7 +489,7 @@ func (h *Handler) itemCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.QueryResult{
-		Items:            h.collectionsToDto(visible, libIDs, maxRating, parseItemFields(r)),
+		Items:            h.collectionsToDto(r.Context(), visible, libIDs, maxRating, parseItemFields(r)),
 		TotalRecordCount: len(visible),
 	})
 }
@@ -500,18 +501,18 @@ func (h *Handler) serveCollectionImage(w http.ResponseWriter, r *http.Request, c
 	var libIDs []string
 	maxRating := 0
 	if tok := parseAuth(r).Token; tok != "" {
-		u, uerr := h.db.UserByToken(tok)
+		u, uerr := h.db.UserByToken(r.Context(), tok)
 		if uerr != nil {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
-		allowed, all, err := h.allowedLibraries(u)
+		allowed, all, err := h.allowedLibraries(r.Context(), u)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
 		libIDs, maxRating = h.collectionScope(u, allowed, all)
-		if n, err := h.db.CollectionVisibleCount(c.ID, libIDs, maxRating); err != nil || n == 0 {
+		if n, err := h.db.CollectionVisibleCount(r.Context(), c.ID, libIDs, maxRating); err != nil || n == 0 {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
@@ -521,7 +522,7 @@ func (h *Handler) serveCollectionImage(w http.ResponseWriter, r *http.Request, c
 	needPoster := imageType == "primary" || imageType == "thumb"
 	needBackdrop := imageType == "backdrop" || imageType == "thumb"
 	if (needPoster && art.PosterPath == "") || (needBackdrop && art.BackdropPath == "") {
-		if m, err := h.db.CollectionFallbackArtwork([]string{c.ID}, libIDs, maxRating); err == nil {
+		if m, err := h.db.CollectionFallbackArtwork(r.Context(), []string{c.ID}, libIDs, maxRating); err == nil {
 			a := m[c.ID]
 			if art.PosterPath == "" {
 				art.PosterPath = a.PosterPath
@@ -559,11 +560,11 @@ func (h *Handler) serveCollectionImage(w http.ResponseWriter, r *http.Request, c
 }
 
 // boxSetCount 统计当前用户可见的合集数（/Items/Counts 的 BoxSetCount）。
-func (h *Handler) boxSetCount(user *store.User, libIDs []string) int {
+func (h *Handler) boxSetCount(ctx context.Context, user *store.User, libIDs []string) int {
 	if !h.collectionsEnabled() {
 		return 0
 	}
-	_, total, err := h.db.ListCollections(store.CollectionFilter{
+	_, total, err := h.db.ListCollections(ctx, store.CollectionFilter{
 		LibraryIDs:    libIDs,
 		MaxRating:     maxRatingOf(user),
 		UserID:        user.ID,
@@ -605,12 +606,12 @@ func (h *Handler) createCollection(w http.ResponseWriter, r *http.Request) {
 	if len(ids) == 0 {
 		ids = splitCSV(r.URL.Query().Get("Ids"))
 	}
-	c, err := h.db.CreateManualCollection(name, "", ids)
+	c, err := h.db.CreateManualCollection(r.Context(), name, "", ids)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.fillCollectionCounts(c, admin.ID)
+	h.fillCollectionCounts(r.Context(), c, admin.ID)
 	writeJSON(w, http.StatusOK, h.collectionToDto(c, store.CollectionArtwork{}, parseItemFields(r)))
 }
 
@@ -621,7 +622,7 @@ func (h *Handler) collectionItemsWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("collectionId")
-	c, err := h.db.GetCollection(id)
+	c, err := h.db.GetCollection(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "collection not found")
 		return
@@ -640,13 +641,13 @@ func (h *Handler) collectionItemsWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		if _, err := h.db.AddCollectionItems(c.ID, ids, store.CollectionSourceManual); err != nil {
+		if _, err := h.db.AddCollectionItems(r.Context(), c.ID, ids, store.CollectionSourceManual); err != nil {
 			h.log.Error("add collection items", "collection", c.ID, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	case http.MethodDelete:
-		if _, err := h.db.RemoveCollectionItems(c.ID, ids); err != nil {
+		if _, err := h.db.RemoveCollectionItems(r.Context(), c.ID, ids); err != nil {
 			h.log.Error("remove collection items", "collection", c.ID, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return

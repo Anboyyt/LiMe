@@ -1,5 +1,7 @@
 package store
 
+import "context"
+
 type LibraryStat struct {
 	ID    string
 	Name  string
@@ -20,10 +22,12 @@ type Stats struct {
 }
 
 // ProductionYears 返回全部库里有条目的年份。
-func (d *DB) ProductionYears() ([]int, error) { return d.ProductionYearsIn(nil) }
+func (d *DB) ProductionYears(ctx context.Context) ([]int, error) {
+	return d.ProductionYearsIn(ctx, nil)
+}
 
 // ProductionYearsIn 只统计指定库的年份；libraryIDs 为空表示全部。
-func (d *DB) ProductionYearsIn(libraryIDs []string) ([]int, error) {
+func (d *DB) ProductionYearsIn(ctx context.Context, libraryIDs []string) ([]int, error) {
 	q := `SELECT DISTINCT production_year FROM items WHERE production_year > 0`
 	args := make([]any, 0, len(libraryIDs))
 	if len(libraryIDs) > 0 {
@@ -33,7 +37,7 @@ func (d *DB) ProductionYearsIn(libraryIDs []string) ([]int, error) {
 		}
 	}
 	q += ` ORDER BY production_year`
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -51,10 +55,12 @@ func (d *DB) ProductionYearsIn(libraryIDs []string) ([]int, error) {
 }
 
 // CountItemsByType 统计全部库的条目类型。
-func (d *DB) CountItemsByType() (map[string]int64, error) { return d.CountItemsByTypeIn(nil) }
+func (d *DB) CountItemsByType(ctx context.Context) (map[string]int64, error) {
+	return d.CountItemsByTypeIn(ctx, nil)
+}
 
 // CountItemsByTypeIn 只统计指定库；libraryIDs 为空表示全部。
-func (d *DB) CountItemsByTypeIn(libraryIDs []string) (map[string]int64, error) {
+func (d *DB) CountItemsByTypeIn(ctx context.Context, libraryIDs []string) (map[string]int64, error) {
 	q := `SELECT type, COUNT(*) FROM items`
 	args := make([]any, 0, len(libraryIDs))
 	if len(libraryIDs) > 0 {
@@ -64,7 +70,7 @@ func (d *DB) CountItemsByTypeIn(libraryIDs []string) (map[string]int64, error) {
 		}
 	}
 	q += ` GROUP BY type`
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +90,7 @@ func (d *DB) CountItemsByTypeIn(libraryIDs []string) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
-func (d *DB) Stats() (*Stats, error) {
+func (d *DB) Stats(ctx context.Context) (*Stats, error) {
 	s := &Stats{
 		Libraries:   make([]LibraryStat, 0, 8),
 		ItemsByType: make(map[string]int64, 4),
@@ -92,7 +98,7 @@ func (d *DB) Stats() (*Stats, error) {
 
 	// 相关子查询走 idx_items_library_type_sort 的 library_id 前缀，
 	// 比 LEFT JOIN + GROUP BY 扫全表快一个数量级（26 万行：553ms -> 47ms）。
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT l.id, l.name, l.path, l.kind,
        (SELECT COUNT(*) FROM items i WHERE i.library_id = l.id)
 FROM libraries l
@@ -117,7 +123,7 @@ ORDER BY l.sort_order, l.name`)
 	for _, l := range s.Libraries {
 		ids = append(ids, l.ID)
 	}
-	paths, err := d.pathsForLibraries(ids)
+	paths, err := d.pathsForLibraries(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +134,7 @@ ORDER BY l.sort_order, l.name`)
 		}
 	}
 
-	rows, err = d.Query(`SELECT type, COUNT(*) FROM items GROUP BY type`)
+	rows, err = d.QueryContext(ctx, `SELECT type, COUNT(*) FROM items GROUP BY type`)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +164,7 @@ ORDER BY l.sort_order, l.name`)
 		{`SELECT COUNT(*) FROM users`, &s.Users},
 	}
 	for _, c := range counts {
-		if err := d.QueryRow(c.query).Scan(c.dst); err != nil {
+		if err := d.QueryRowContext(ctx, c.query).Scan(c.dst); err != nil {
 			return nil, err
 		}
 	}

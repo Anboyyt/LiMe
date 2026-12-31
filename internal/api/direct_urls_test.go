@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,17 +24,17 @@ func TestDirectURLsSkippedForUnknownClient(t *testing.T) {
 		c.PlaybackDirectURL = true
 		c.ResolveRedirect = true
 	})
-	lib, err := f.env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "e1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeEpisode,
 		Name: "第 1 集", SortName: "0001",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "s1", ItemID: "e1", URL: upstream.URL, Container: "mkv",
 	}); err != nil {
 		t.Fatal(err)

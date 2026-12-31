@@ -41,13 +41,13 @@ func (h *Handler) subtitleStream(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "当前不在允许的播放时段内")
 			return
 		}
-		if it, err := h.db.GetItem(itemID); err == nil &&
-			(!h.canAccessLibrary(streamUser, it.LibraryID) || !ratingAllowed(streamUser, it)) {
+		if it, err := h.db.GetItem(r.Context(), itemID); err == nil &&
+			(!h.canAccessLibrary(r.Context(), streamUser, it.LibraryID) || !ratingAllowed(streamUser, it)) {
 			writeError(w, http.StatusNotFound, "item not found")
 			return
 		}
 	}
-	sources, err := h.db.MediaSourcesByItem(itemID)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), itemID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

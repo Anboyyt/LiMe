@@ -28,7 +28,7 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	users, err := h.db.ListUsers()
+	users, err := h.db.ListUsers(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -43,7 +43,7 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 
 // publicUsers 登录界面用来列出可选账户。
 func (h *Handler) publicUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := h.db.ListUsers()
+	users, err := h.db.ListUsers(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -70,7 +70,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
-	user, err := h.db.GetUserByID(id)
+	user, err := h.db.GetUserByID(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -114,7 +114,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.db.CreateUser(name, hash, false)
+	user, err := h.db.CreateUser(r.Context(), name, hash, false)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			writeError(w, http.StatusConflict, "user already exists")
@@ -135,7 +135,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("userId")
-	target, err := h.db.GetUserByID(id)
+	target, err := h.db.GetUserByID(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -145,7 +145,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target.IsAdmin {
-		n, err := h.db.CountAdmins()
+		n, err := h.db.CountAdmins(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -155,7 +155,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.db.DeleteUser(id); err != nil {
+	if err := h.db.DeleteUser(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -176,7 +176,7 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("userId")
-	target, err := h.db.GetUserByID(id)
+	target, err := h.db.GetUserByID(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -194,7 +194,7 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
 
 	name := strings.TrimSpace(req.Name)
 	if name != "" && name != target.Name {
-		if err := h.db.UpdateUserName(target.ID, name); err != nil {
+		if err := h.db.UpdateUserName(r.Context(), target.ID, name); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "unique") {
 				writeError(w, http.StatusConflict, "user already exists")
 				return
@@ -205,7 +205,7 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		h.log.Info("user renamed", "from", target.Name, "to", name)
 	}
 
-	updated, err := h.db.GetUserByID(target.ID)
+	updated, err := h.db.GetUserByID(r.Context(), target.ID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -226,7 +226,7 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("userId")
-	target, err := h.db.GetUserByID(id)
+	target, err := h.db.GetUserByID(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -264,16 +264,16 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	// “哈希存在但 passwordless=1” 的不一致状态。
 	var saveErr error
 	if target.Passwordless {
-		saveErr = h.db.SetPasswordless(target.ID, false, hash)
+		saveErr = h.db.SetPasswordless(r.Context(), target.ID, false, hash)
 	} else {
-		saveErr = h.db.UpdatePassword(target.ID, hash)
+		saveErr = h.db.UpdatePassword(r.Context(), target.ID, hash)
 	}
 	if saveErr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	// 其他设备上的登录失效，当前会话保留
-	if err := h.db.DeleteTokensForUserExcept(target.ID, parseAuth(r).Token); err != nil {
+	if err := h.db.DeleteTokensForUserExcept(r.Context(), target.ID, parseAuth(r).Token); err != nil {
 		h.log.Warn("revoke tokens after password change", "user", target.Name, "err", err)
 	}
 	h.log.Info("password changed", "user", target.Name)
@@ -293,7 +293,7 @@ func (h *Handler) setUserPasswordless(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, err := h.db.GetUserByID(r.PathValue("userId"))
+	target, err := h.db.GetUserByID(r.Context(), r.PathValue("userId"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -310,11 +310,11 @@ func (h *Handler) setUserPasswordless(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if *req.Enabled {
-		if err := h.db.SetPasswordless(target.ID, true, ""); err != nil {
+		if err := h.db.SetPasswordless(r.Context(), target.ID, true, ""); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		if err := h.db.DeleteTokensForUser(target.ID); err != nil {
+		if err := h.db.DeleteTokensForUser(r.Context(), target.ID); err != nil {
 			h.log.Warn("revoke tokens after enabling passwordless", "user", target.Name, "err", err)
 		}
 		h.log.Info("passwordless enabled", "user", target.Name)
@@ -331,11 +331,11 @@ func (h *Handler) setUserPasswordless(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := h.db.SetPasswordless(target.ID, false, hash); err != nil {
+	if err := h.db.SetPasswordless(r.Context(), target.ID, false, hash); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := h.db.DeleteTokensForUser(target.ID); err != nil {
+	if err := h.db.DeleteTokensForUser(r.Context(), target.ID); err != nil {
 		h.log.Warn("revoke tokens after disabling passwordless", "user", target.Name, "err", err)
 	}
 	h.log.Info("passwordless disabled", "user", target.Name)
@@ -376,7 +376,7 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("userId")
-	target, err := h.db.GetUserByID(id)
+	target, err := h.db.GetUserByID(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
@@ -391,7 +391,7 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 	demote := req.IsAdministrator != nil && !*req.IsAdministrator && target.IsAdmin
 	disable := req.IsDisabled != nil && *req.IsDisabled && target.IsAdmin
 	if demote || disable {
-		n, err := h.db.CountAdmins()
+		n, err := h.db.CountAdmins(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -407,13 +407,13 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "无密码账号不能设为管理员")
 			return
 		}
-		if err := h.db.SetUserAdmin(target.ID, *req.IsAdministrator); err != nil {
+		if err := h.db.SetUserAdmin(r.Context(), target.ID, *req.IsAdministrator); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	}
 	if req.IsDisabled != nil {
-		if err := h.db.SetUserDisabled(target.ID, *req.IsDisabled); err != nil {
+		if err := h.db.SetUserDisabled(r.Context(), target.ID, *req.IsDisabled); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -424,7 +424,7 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "MaxParentalRating must be 0-5")
 			return
 		}
-		if err := h.db.SetUserMaxRating(target.ID, v); err != nil {
+		if err := h.db.SetUserMaxRating(r.Context(), target.ID, v); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -435,19 +435,19 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "MaxActiveSessions must be 0-100")
 			return
 		}
-		if err := h.db.SetUserMaxActiveSessions(target.ID, v); err != nil {
+		if err := h.db.SetUserMaxActiveSessions(r.Context(), target.ID, v); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	}
 	if req.EnableContentDownloading != nil {
-		if err := h.db.SetUserAllowDownload(target.ID, *req.EnableContentDownloading); err != nil {
+		if err := h.db.SetUserAllowDownload(r.Context(), target.ID, *req.EnableContentDownloading); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	}
 	if req.EnableMediaPlayback != nil {
-		if err := h.db.SetUserAllowPlayback(target.ID, *req.EnableMediaPlayback); err != nil {
+		if err := h.db.SetUserAllowPlayback(r.Context(), target.ID, *req.EnableMediaPlayback); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -457,7 +457,7 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := h.db.SetUserPlayWindow(target.ID, req.PlayWindow.Marshal()); err != nil {
+		if err := h.db.SetUserPlayWindow(r.Context(), target.ID, req.PlayWindow.Marshal()); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -466,7 +466,7 @@ func (h *Handler) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 	// 权限变更后清掉管理员缓存，避免中间件继续用旧身份放行。
 	h.invalidateAdminCache()
 
-	updated, err := h.db.GetUserByID(target.ID)
+	updated, err := h.db.GetUserByID(r.Context(), target.ID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -18,14 +19,14 @@ func seedLibrary(t *testing.T, db *DB) {
 func TestItemPersonsIndexAndFilter(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	if err := db.EnsureItemPersonsIndex(); err != nil {
+	if err := db.EnsureItemPersonsIndex(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for id, people := range map[string]string{
 		"m1": `[{"Name":"Tom Hanks"}]`,
 		"m2": `[{"Name":"其他演员"}]`,
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: id, SortName: id, People: people, CreatedAt: time.Now(),
 		}); err != nil {
@@ -33,7 +34,7 @@ func TestItemPersonsIndexAndFilter(t *testing.T) {
 		}
 	}
 
-	items, total, err := db.QueryItems(ItemQuery{Persons: []string{"tom hanks"}})
+	items, total, err := db.QueryItems(context.Background(), ItemQuery{Persons: []string{"tom hanks"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,16 +42,16 @@ func TestItemPersonsIndexAndFilter(t *testing.T) {
 		t.Fatalf("person filter = %d/%v", total, items)
 	}
 
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m1", SortName: "m1", People: `[{"Name":"新演员"}]`, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, total, _ = db.QueryItems(ItemQuery{Persons: []string{"Tom Hanks"}}); total != 0 {
+	if _, total, _ = db.QueryItems(context.Background(), ItemQuery{Persons: []string{"Tom Hanks"}}); total != 0 {
 		t.Fatalf("old person still matches: %d", total)
 	}
-	if _, total, _ = db.QueryItems(ItemQuery{Persons: []string{"新演员"}}); total != 1 {
+	if _, total, _ = db.QueryItems(context.Background(), ItemQuery{Persons: []string{"新演员"}}); total != 1 {
 		t.Fatalf("new person not indexed: %d", total)
 	}
 }
@@ -60,7 +61,7 @@ func TestItemPersonsIndexAndFilter(t *testing.T) {
 func TestItemPersonsIndexDedupesCaseVariants(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	if err := db.EnsureItemPersonsIndex(); err != nil {
+	if err := db.EnsureItemPersonsIndex(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for i, people := range []string{
@@ -68,7 +69,7 @@ func TestItemPersonsIndexDedupesCaseVariants(t *testing.T) {
 		`[{"Name":"X"},{"Name":"y"}]`,
 		`[{"Name":"X"},{"Name":"x"}]`,
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: "m1", SortName: "m1", People: people, CreatedAt: time.Now(),
 		}); err != nil {
@@ -91,28 +92,28 @@ func TestListPersonsOnlyActors(t *testing.T) {
 		"m1": `[{"Name":"演员甲","Type":"Actor"},{"Name":"导演乙","Type":"Director"}]`,
 		"m2": `[{"Name":"导演乙","Type":"Actor"}]`,
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: id, SortName: id, People: people, CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.UpsertPersons([]PersonImage{
+	if err := db.UpsertPersons(context.Background(), []PersonImage{
 		{ID: PersonID("演员甲"), Name: "演员甲"},
 		{ID: PersonID("导演乙"), Name: "导演乙"},
 		{ID: PersonID("纯导演"), Name: "纯导演"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m3", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m3", SortName: "m3", People: `[{"Name":"纯导演","Type":"Director"}]`, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	list, total, err := db.ListPersons("", 0, 50)
+	list, total, err := db.ListPersons(context.Background(), "", 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestListPersonsOnlyActors(t *testing.T) {
 func TestBackfillItemPersonActors(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m1", SortName: "m1",
 		People:    `[{"Name":"演员甲","Type":"Actor"},{"Name":"导演乙","Type":"Director"}]`,
@@ -146,10 +147,10 @@ func TestBackfillItemPersonActors(t *testing.T) {
 	if _, err := db.Exec(`UPDATE item_persons SET is_actor = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetSetting(itemPersonsActorBackfillKey, ""); err != nil {
+	if err := db.SetSetting(context.Background(), itemPersonsActorBackfillKey, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.BackfillItemPersonActors(); err != nil {
+	if _, err := db.BackfillItemPersonActors(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var actor, director int
@@ -168,7 +169,7 @@ func TestBackfillItemPersons(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
 	// 触发器创建前写入，模拟老库升级。
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "m1", SortName: "m1", People: `[{"Name":"老演员"}]`, CreatedAt: time.Now(),
 	}); err != nil {
@@ -178,7 +179,7 @@ func TestBackfillItemPersons(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM item_persons`); err != nil {
 		t.Fatal(err)
 	}
-	n, err := db.BackfillItemPersons()
+	n, err := db.BackfillItemPersons(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

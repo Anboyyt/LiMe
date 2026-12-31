@@ -309,7 +309,7 @@ func (s *Scanner) notifyScanDone() {
 }
 
 func (s *Scanner) loadScanStatus() {
-	raw, err := s.db.GetSetting(scanStatusKey)
+	raw, err := s.db.GetSetting(context.Background(), scanStatusKey)
 	if err != nil || raw == "" {
 		return
 	}
@@ -351,7 +351,7 @@ func (s *Scanner) saveScanStatus() {
 	if err != nil {
 		return
 	}
-	_ = s.db.SetSetting(scanStatusKey, string(raw))
+	_ = s.db.SetSetting(context.Background(), scanStatusKey, string(raw))
 }
 
 type fileRef struct {
@@ -407,11 +407,12 @@ func newApplyCache() *applyCache {
 	}
 }
 
+// applier 由 *store.Batch（批量事务）与 *store.DB（单条写入）共同实现。
 type applier interface {
-	UpsertItem(*store.Item) error
-	UpsertMediaSource(*store.MediaSource) error
-	ReplaceMediaStreams(string, []store.MediaStream) error
-	ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error)
+	UpsertItem(ctx context.Context, it *store.Item) error
+	UpsertMediaSource(ctx context.Context, src *store.MediaSource) error
+	ReplaceMediaStreams(ctx context.Context, sourceID string, streams []store.MediaStream) error
+	ItemIDByCloudFile(ctx context.Context, libraryID, driveID, fileID, itemType string) (string, error)
 }
 
 // ScanAll 全量扫描全部媒体库，返回处理的 STRM 数量。
@@ -495,7 +496,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 			status = "error"
 			detail += "：" + errMsg
 		}
-		_ = s.db.RecordTaskRun("scan", startedAt, time.Now().Unix(), status, detail)
+		_ = s.db.RecordTaskRun(context.Background(), "scan", startedAt, time.Now().Unix(), status, detail)
 		s.log.Info("scan all finished", "event", "scan.all_finish",
 			"fast", fast, "total", total, "status", status,
 			"failed", failedTotal, "failed_kinds", formatReasons(reasonsAll, 6),
@@ -503,7 +504,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 			"canceled", stopped)
 	}()
 
-	libs, err := s.db.ListLibraries()
+	libs, err := s.db.ListLibraries(context.Background())
 	if err != nil {
 		s.setLastError(err.Error())
 		s.log.Error("scan list libraries failed", "event", "scan.error", "err", err)
@@ -547,11 +548,17 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 }
 
 // ScanLibrary 全量扫描一个库，供面板新增/手动刷新使用。
-func (s *Scanner) ScanLibrary(id string) (int, error) { return s.scanLibraryID(id, false) }
+func (s *Scanner) ScanLibrary(id string) (int, error) {
+	return s.scanLibraryID(id, false)
+}
 
 // ScanLibraryFast 增量扫描一个库：跳过未变化的 .strm。
-func (s *Scanner) ScanLibraryFast(id string) (int, error) { return s.scanLibraryID(id, true) }
+func (s *Scanner) ScanLibraryFast(id string) (int, error) {
+	return s.scanLibraryID(id, true)
+}
 
+// scanLibraryID 自己创建扫描 ctx（可被 StopScan 取消）；不接收调用方 ctx，
+// 避免面板请求结束后扫描被一起取消。
 func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -624,10 +631,10 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 			status = "error"
 			detail += "：" + errMsg
 		}
-		_ = s.db.RecordTaskRun("scan", startedAt, time.Now().Unix(), status, detail)
+		_ = s.db.RecordTaskRun(ctx, "scan", startedAt, time.Now().Unix(), status, detail)
 	}()
 
-	lib, err := s.db.GetLibrary(id)
+	lib, err := s.db.GetLibrary(ctx, id)
 	if err != nil {
 		s.setLastError(err.Error())
 		return 0, err
@@ -888,7 +895,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	var known map[uint64]store.SourceStub
 	if fast {
 		var err error
-		known, err = s.db.SourceSnapshotHashed(lib.ID)
+		known, err = s.db.SourceSnapshotHashed(ctx, lib.ID)
 		if err != nil {
 			return 0, err
 		}
@@ -898,7 +905,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 不再拿来当进度分母：快速扫描只处理变更文件，拿全库片源当分母
 	// 会让 500/263006 永远显示 0%。
 	if !fast {
-		if n, err := s.db.CountSources(lib.ID); err == nil {
+		if n, err := s.db.CountSources(ctx, lib.ID); err == nil {
 			state.dbSources = n
 		}
 	}
@@ -939,7 +946,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	if err := ctx.Err(); err != nil {
 		return count, err
 	}
-	return s.finishScan(state, started, count, sawEpisode, sawMovie, changedIDs)
+	return s.finishScan(ctx, state, started, count, sawEpisode, sawMovie, changedIDs)
 }
 
 // parseScanJobs 是解析 worker：解析失败的文件不进入 results，单独计数，
@@ -1153,11 +1160,11 @@ func (a *scanApply) commit() {
 }
 
 // write 把一条解析结果写入当前批次（事务不可用时逐条写），返回是否写入成功。
-func (a *scanApply) write(e entry) bool {
+func (a *scanApply) write(ctx context.Context, e entry) bool {
 	s := a.s
 	lib := a.state.lib
 	if a.batch == nil {
-		if nb, err := s.db.BeginBatch(); err != nil {
+		if nb, err := s.db.BeginBatch(context.Background()); err != nil {
 			s.log.Error("begin batch, fallback to per-row", "err", err)
 		} else {
 			a.batch = nb
@@ -1167,9 +1174,9 @@ func (a *scanApply) write(e entry) bool {
 	var applyErr error
 	var changedID string
 	if a.batch != nil {
-		changedID, applyErr = s.apply(a.batch, lib, e, a.cache)
+		changedID, applyErr = s.apply(ctx, a.batch, lib, e, a.cache)
 	} else {
-		changedID, applyErr = s.apply(s.db, lib, e, a.cache) // 事务不可用时逐条写，保证不丢数据
+		changedID, applyErr = s.apply(ctx, s.db, lib, e, a.cache) // 事务不可用时逐条写，保证不丢数据
 	}
 	if applyErr != nil {
 		s.failed.Add(1)
@@ -1182,7 +1189,7 @@ func (a *scanApply) write(e entry) bool {
 		// 避免 changedIDs 无限增长，也避免和扫描事务抢写锁。
 		if len(a.changedIDs) >= 20000 {
 			a.commit()
-			if _, err := s.db.IndexPersonsFromItems(a.changedIDs); err != nil {
+			if _, err := s.db.IndexPersonsFromItems(ctx, a.changedIDs); err != nil {
 				s.log.Warn("index persons batch", "library", lib.Name, "err", err)
 			}
 			a.changedIDs = a.changedIDs[:0]
@@ -1214,7 +1221,7 @@ func (s *Scanner) applyScanResults(ctx context.Context, state *scanState) (count
 		if ctx.Err() != nil {
 			continue
 		}
-		if !a.write(e) {
+		if !a.write(ctx, e) {
 			continue
 		}
 		if e.Meta.IsEpisode {
@@ -1244,11 +1251,11 @@ func (s *Scanner) applyScanResults(ctx context.Context, state *scanState) (count
 
 // finishScan 是扫描收尾：回填 ctime、展开演员索引，并按扫描模式清理
 // 已经消失的片源和空壳条目。
-func (s *Scanner) finishScan(state *scanState, started int64, count int, sawEpisode, sawMovie bool, changedIDs []string) (int, error) {
+func (s *Scanner) finishScan(ctx context.Context, state *scanState, started int64, count int, sawEpisode, sawMovie bool, changedIDs []string) (int, error) {
 	lib := state.lib
 	if state.fast {
 		if fixes := state.takeCTimeFixes(); len(fixes) > 0 {
-			if n, err := s.db.BackfillSourceCTimes(fixes); err != nil {
+			if n, err := s.db.BackfillSourceCTimes(ctx, fixes); err != nil {
 				s.log.Warn("backfill source ctime", "library", lib.Name, "pairs", len(fixes), "err", err)
 			} else {
 				s.log.Info("source ctime backfilled", "event", "scan.ctime_backfill",
@@ -1264,9 +1271,9 @@ func (s *Scanner) finishScan(state *scanState, started int64, count int, sawEpis
 		var n int
 		var err error
 		if state.fast {
-			n, err = s.db.IndexPersonsFromItems(changedIDs)
+			n, err = s.db.IndexPersonsFromItems(ctx, changedIDs)
 		} else {
-			n, err = s.db.IndexPersonsFromLibrary(lib.ID)
+			n, err = s.db.IndexPersonsFromLibrary(ctx, lib.ID)
 		}
 		if err != nil {
 			s.log.Warn("index persons", "library", lib.Name, "err", err)
@@ -1279,7 +1286,7 @@ func (s *Scanner) finishScan(state *scanState, started int64, count int, sawEpis
 		s.finishFastScan(state, count)
 		return count, nil
 	}
-	return s.finishFullScan(state, started, count, sawEpisode, sawMovie)
+	return s.finishFullScan(ctx, state, started, count, sawEpisode, sawMovie)
 }
 
 // finishFastScan 是快速扫描的收尾：只清理「遍历没看到 + 文件确实不存在」
@@ -1290,34 +1297,34 @@ func (s *Scanner) finishFastScan(state *scanState, count int) {
 	s.log.Info("fast scan done", "event", "scan.fast_done",
 		"library", lib.Name, "changed", count, "skipped", atomic.LoadInt64(&state.skipped))
 	s.setScanPhase("prune")
-	if !s.pruneSafe(lib, state.dbSources, state.rootErrors, state.rootFound) {
+	if !s.pruneSafe(context.Background(), lib, state.dbSources, state.rootErrors, state.rootFound) {
 		return
 	}
-	s.pruneUnseenSources(lib, state.known)
+	s.pruneUnseenSources(context.Background(), lib, state.known)
 	// 删除后没有其它 STRM 变化（count=0）时也要清空壳；否则本地元数据
 	// 目录删掉最后一个 STRM 后会一直留着有海报、没片源的卡片。
-	s.cleanupOrphanItems(lib)
+	s.cleanupOrphanItems(context.Background(), lib)
 }
 
 // finishFullScan 是全量扫描的收尾：推断库类型，并确认片源文件确实不存在
 // 后再清理条目。
-func (s *Scanner) finishFullScan(state *scanState, started int64, count int, sawEpisode, sawMovie bool) (int, error) {
+func (s *Scanner) finishFullScan(ctx context.Context, state *scanState, started int64, count int, sawEpisode, sawMovie bool) (int, error) {
 	lib := state.lib
 	if count == 0 {
 		s.log.Warn("no strm found", "library", lib.Name, "path", lib.Path)
 		// 全量扫描一个媒体文件都没扫到，但根目录可读且不是空目录时，
 		// 仍然要清理已经消失的片源和空壳（本地元数据库删空就属于这种）。
 		s.setScanPhase("prune")
-		if s.pruneSafe(lib, state.dbSources, state.rootErrors, state.rootFound) {
+		if s.pruneSafe(ctx, lib, state.dbSources, state.rootErrors, state.rootFound) {
 			// 这一轮没有任何 upsert，不能再用 updated_at 判断 stale；
 			// 直接对库内全部片源核对文件是否还存在。
-			if known, err := s.db.SourceSnapshotHashed(lib.ID); err != nil {
+			if known, err := s.db.SourceSnapshotHashed(ctx, lib.ID); err != nil {
 				s.log.Warn("snapshot sources for prune", "library", lib.Name, "err", err)
 			} else {
-				s.pruneUnseenSources(lib, known)
+				s.pruneUnseenSources(ctx, lib, known)
 			}
-			s.cleanupOrphanItems(lib)
-			s.pruneOutsidePaths(lib)
+			s.cleanupOrphanItems(ctx, lib)
+			s.pruneOutsidePaths(ctx, lib)
 		}
 		return 0, nil
 	}
@@ -1327,7 +1334,7 @@ func (s *Scanner) finishFullScan(state *scanState, started int64, count int, saw
 		if sawEpisode && !sawMovie {
 			kind = "tvshows"
 		}
-		if err := s.db.UpdateLibraryKind(lib.ID, kind); err != nil {
+		if err := s.db.UpdateLibraryKind(ctx, lib.ID, kind); err != nil {
 			s.log.Warn("update library kind", "err", err)
 		}
 	}
@@ -1336,10 +1343,10 @@ func (s *Scanner) finishFullScan(state *scanState, started int64, count int, saw
 	// 权限变化）时条目没被 upsert，会被误删并级联删掉播放进度。
 	// 改成确认片源文件确实不存在后再删。
 	s.setScanPhase("prune")
-	if s.pruneSafe(lib, state.dbSources, state.rootErrors, state.rootFound) {
-		s.pruneStaleItems(lib, started)
-		s.cleanupOrphanItems(lib)
-		s.pruneOutsidePaths(lib)
+	if s.pruneSafe(ctx, lib, state.dbSources, state.rootErrors, state.rootFound) {
+		s.pruneStaleItems(ctx, lib, started)
+		s.cleanupOrphanItems(ctx, lib)
+		s.pruneOutsidePaths(ctx, lib)
 	}
 	return count, nil
 }
@@ -1352,7 +1359,7 @@ func (s *Scanner) finishFullScan(state *scanState, started int64, count int, saw
 // 空库覆盖到快照里。因此要求每个根目录真实存在且可读；根目录完全空、
 // 数据库却还有该根下的片源时视为挂载异常并跳过。本地元数据库删光 STRM
 // 后目录里通常还有 NFO/海报，不算空目录，允许正常清理。
-func (s *Scanner) pruneSafe(lib *store.Library, total, rootErrors int, rootFound map[string]int) bool {
+func (s *Scanner) pruneSafe(ctx context.Context, lib *store.Library, total, rootErrors int, rootFound map[string]int) bool {
 	if rootErrors > 0 {
 		s.log.Error("prune skipped: some library directories failed to walk",
 			"event", "scan.prune_skipped", "library", lib.Name, "walk_errors", rootErrors)
@@ -1375,7 +1382,7 @@ func (s *Scanner) pruneSafe(lib *store.Library, total, rootErrors int, rootFound
 		// 建空目录）。本地元数据库删光 STRM 后目录里通常还有 NFO/海报，不算空，
 		// 应该允许清理；只有真正的空目录才跳过。
 		if len(entries) == 0 && n == 0 {
-			if srcs, err := s.db.SourcePathsUnder(root); err == nil && len(srcs) > 0 {
+			if srcs, err := s.db.SourcePathsUnder(ctx, root); err == nil && len(srcs) > 0 {
 				s.log.Error("prune skipped: library root is empty but database still has sources under it",
 					"event", "scan.prune_skipped", "library", lib.Name, "root", root, "db_sources", len(srcs))
 				return false
@@ -1389,8 +1396,8 @@ func (s *Scanner) pruneSafe(lib *store.Library, total, rootErrors int, rootFound
 // 只在全量扫描成功结束时调用：目录从库中移除后，扫描不会再去那个目录，
 // 但文件还在磁盘上，pruneStaleItems 的 os.Stat 判定仍然存活，条目会一直留着。
 // 扫描期间库路径被改过时直接跳过，避免用和本次遍历不一致的边界误删。
-func (s *Scanner) pruneOutsidePaths(lib *store.Library) {
-	fresh, err := s.db.GetLibrary(lib.ID)
+func (s *Scanner) pruneOutsidePaths(ctx context.Context, lib *store.Library) {
+	fresh, err := s.db.GetLibrary(ctx, lib.ID)
 	if err != nil {
 		s.log.Warn("prune outside paths: get library", "library", lib.Name, "err", err)
 		return
@@ -1407,7 +1414,7 @@ func (s *Scanner) pruneOutsidePaths(lib *store.Library) {
 		s.log.Info("skip path prune: library paths changed during scan", "library", lib.Name)
 		return
 	}
-	res, err := s.db.PruneItemsOutsidePaths(lib.ID, roots)
+	res, err := s.db.PruneItemsOutsidePaths(ctx, lib.ID, roots)
 	if err != nil {
 		s.log.Warn("prune outside paths", "library", lib.Name, "err", err)
 		return
@@ -1448,21 +1455,21 @@ func samePathSet(a, b []string) bool {
 // 片源按 (drive_id, cloud_file_id) 去重，而同一朵云盘文件可能被多个
 // 目录的 STRM 引用；两边条目 ID 不同时，后写入的会顶掉先写入的片源，
 // 另一张卡片就只剩海报和详情页。这里兜底清理，避免一直显示死卡片。
-func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
+func (s *Scanner) cleanupOrphanItems(ctx context.Context, lib *store.Library) {
 	s.setScanPhase("cleanup")
 	// 先把被删条目的 tombstone 迁到重新入库的条目（同云盘文件/番号/TMDB）。
-	if n, err := s.db.ResolveTombstones(); err != nil {
+	if n, err := s.db.ResolveTombstones(context.Background()); err != nil {
 		s.log.Warn("resolve source tombstones", "err", err)
 	} else if n > 0 {
 		s.log.Info("source tombstones resolved", "count", n)
 	}
-	if n, err := s.db.ReassignOrphanPlaystates(); err != nil {
+	if n, err := s.db.ReassignOrphanPlaystates(context.Background()); err != nil {
 		s.log.Warn("reassign orphan playstates", "err", err)
 	} else if n > 0 {
 		s.log.Info("orphan playstates reassigned", "count", n)
 	}
 	// 扫描已经确认根目录可读，允许整库片源为 0 时也清理空壳。
-	if n, err := s.db.PurgeOrphanItemsInLibrary(lib.ID, true); err != nil {
+	if n, err := s.db.PurgeOrphanItemsInLibrary(ctx, lib.ID, true); err != nil {
 		s.log.Warn("purge orphan items", "library", lib.Name, "err", err)
 	} else if n > 0 {
 		s.log.Info("orphan items removed", "library", lib.Name, "count", n)
@@ -1472,14 +1479,14 @@ func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
 // pruneUnseenSources 删除本次遍历没看到、且 os.Stat 确认已不存在的片源。
 // unseen 里只剩哈希；再流式扫一遍数据库路径，只对未命中的做 stat，
 // 避免为了 prun 把整库路径字符串常驻内存。
-func (s *Scanner) pruneUnseenSources(lib *store.Library, unseen map[uint64]store.SourceStub) {
+func (s *Scanner) pruneUnseenSources(ctx context.Context, lib *store.Library, unseen map[uint64]store.SourceStub) {
 	if len(unseen) == 0 {
 		return
 	}
 	total := len(unseen)
 	checked := 0
 	removed := 0
-	err := s.db.ForEachSourcePath(lib.ID, func(path string) error {
+	err := s.db.ForEachSourcePath(ctx, lib.ID, func(path string) error {
 		if _, ok := unseen[store.PathHash(path)]; !ok {
 			return nil
 		}
@@ -1490,7 +1497,7 @@ func (s *Scanner) pruneUnseenSources(lib *store.Library, unseen map[uint64]store
 		if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
 			return nil
 		}
-		removed += s.removeSourceByPath(path)
+		removed += s.removeSourceByPath(ctx, path)
 		return nil
 	})
 	s.setPhaseProgress(total, total)
@@ -1504,8 +1511,8 @@ func (s *Scanner) pruneUnseenSources(lib *store.Library, unseen map[uint64]store
 
 // pruneStaleItems 清理全量扫描后 updated_at 没变的条目，但只删
 // 「所有片源文件都不存在」的条目；有任一文件存在就保留。
-func (s *Scanner) pruneStaleItems(lib *store.Library, since int64) {
-	items, err := s.db.StaleItemsWithSources(lib.ID, since)
+func (s *Scanner) pruneStaleItems(ctx context.Context, lib *store.Library, since int64) {
+	items, err := s.db.StaleItemsWithSources(ctx, lib.ID, since)
 	if err != nil {
 		s.log.Warn("list stale items", "err", err)
 		return
@@ -1528,7 +1535,7 @@ func (s *Scanner) pruneStaleItems(lib *store.Library, since int64) {
 		if alive {
 			continue
 		}
-		if err := s.db.DeleteItem(id); err != nil {
+		if err := s.db.DeleteItem(ctx, id); err != nil {
 			s.log.Warn("delete stale item", "item", id, "err", err)
 			continue
 		}
@@ -1793,7 +1800,7 @@ func metaScore(m strm.Metadata) int {
 	return s
 }
 
-func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCache) (string, error) {
+func (s *Scanner) apply(ctx context.Context, w applier, lib *store.Library, e entry, cache *applyCache) (string, error) {
 	meta := e.Meta
 
 	var item *store.Item
@@ -1845,7 +1852,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		needSeries := cache == nil || !cache.series[seriesID] ||
 			(hasSeriesLocal && !cache.local[seriesID])
 		if needSeries {
-			if err := w.UpsertItem(series); err != nil {
+			if err := w.UpsertItem(ctx, series); err != nil {
 				return "", err
 			}
 			if cache != nil {
@@ -1866,7 +1873,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 				seasonName = "特别篇"
 				seasonSort = "Specials"
 			}
-			if err := w.UpsertItem(&store.Item{
+			if err := w.UpsertItem(ctx, &store.Item{
 				ID:             seasonID,
 				LibraryID:      lib.ID,
 				ParentID:       seriesID,
@@ -1917,7 +1924,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		// 条目的 ID：否则两份路径算出的 ID 不同，片源去重会把其中一条删掉，
 		// 留下没有片源的空壳卡片。
 		if e.Info.FileID != "" {
-			if existingID, err := w.ItemIDByCloudFile(lib.ID, e.Info.DriveID, e.Info.FileID, store.TypeMovie); err != nil {
+			if existingID, err := w.ItemIDByCloudFile(ctx, lib.ID, e.Info.DriveID, e.Info.FileID, store.TypeMovie); err != nil {
 				s.log.Debug("lookup item by cloud file", "path", e.Path, "err", err)
 			} else if existingID != "" {
 				movieID = existingID
@@ -1943,7 +1950,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 	item.ScanDir = filepath.ToSlash(filepath.Dir(e.Path))
 	applyLocalMeta(item, e)
 
-	if err := w.UpsertItem(item); err != nil {
+	if err := w.UpsertItem(ctx, item); err != nil {
 		return "", err
 	}
 
@@ -1952,7 +1959,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		sourceID = itemID(item.ID, "src", e.RelPath)
 	}
 
-	if err := w.UpsertMediaSource(&store.MediaSource{
+	if err := w.UpsertMediaSource(ctx, &store.MediaSource{
 		ID:          sourceID,
 		ItemID:      item.ID,
 		StrmPath:    e.Path,
@@ -1975,7 +1982,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		return "", err
 	}
 
-	return item.ID, w.ReplaceMediaStreams(sourceID, buildStreams(meta))
+	return item.ID, w.ReplaceMediaStreams(ctx, sourceID, buildStreams(meta))
 }
 
 // applyLocalMeta 用同目录 .nfo 填充条目元数据。
@@ -2313,16 +2320,16 @@ func fileNameOr(name, path string) string {
 
 // RefreshItem 只重新解析一个条目已有的 STRM，供 /Items/{id}/Refresh 使用。
 // 不做全库遍历，也不清理其他条目。
-func (s *Scanner) RefreshItem(itemID string) (int, error) {
-	item, err := s.db.GetItem(itemID)
+func (s *Scanner) RefreshItem(ctx context.Context, itemID string) (int, error) {
+	item, err := s.db.GetItem(ctx, itemID)
 	if err != nil {
 		return 0, err
 	}
-	lib, err := s.db.GetLibrary(item.LibraryID)
+	lib, err := s.db.GetLibrary(ctx, item.LibraryID)
 	if err != nil {
 		return 0, err
 	}
-	sources, err := s.db.MediaSourcesForItemTree(item.ID)
+	sources, err := s.db.MediaSourcesForItemTree(ctx, item.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -2360,7 +2367,7 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 		if err != nil {
 			continue
 		}
-		if _, err := s.apply(s.db, lib, e, nil); err != nil {
+		if _, err := s.apply(ctx, s.db, lib, e, nil); err != nil {
 			s.log.Warn("refresh item source", "path", src.StrmPath, "err", err)
 			continue
 		}
@@ -2372,14 +2379,14 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 // RefreshFiles 只解析指定的 STRM 文件/目录（PanSave 入库通知用）。
 // 不遍历整个库，适合"新增了几个文件"的精准增量。
 func (s *Scanner) RefreshFiles(paths []string) (int, error) {
-	n, _, err := s.RefreshFilesWithIDs(paths)
+	n, _, err := s.RefreshFilesWithIDs(context.Background(), paths)
 	return n, err
 }
 
 // RefreshFilesWithIDs 与 RefreshFiles 相同，同时返回受影响的条目 ID，
 // 供入库后精准刮削使用。
-func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
-	libs, err := s.db.ListLibraries()
+func (s *Scanner) RefreshFilesWithIDs(ctx context.Context, paths []string) (int, []string, error) {
+	libs, err := s.db.ListLibraries(context.Background())
 	if err != nil {
 		return 0, nil, err
 	}
@@ -2481,7 +2488,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 	for _, w := range works {
 		var app applier = s.db
 		if batch == nil {
-			if nb, err := s.db.BeginBatch(); err == nil {
+			if nb, err := s.db.BeginBatch(context.Background()); err == nil {
 				batch = nb
 				batchStarted = time.Now()
 			}
@@ -2489,7 +2496,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 		if batch != nil {
 			app = batch
 		}
-		id, err := s.apply(app, w.lib, w.e, nil)
+		id, err := s.apply(ctx, app, w.lib, w.e, nil)
 		if err != nil || id == "" {
 			continue
 		}
@@ -2506,7 +2513,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 	}
 	flush()
 	if len(ids) > 0 {
-		if _, err := s.db.IndexPersonsFromItems(ids); err != nil {
+		if _, err := s.db.IndexPersonsFromItems(ctx, ids); err != nil {
 			s.log.Warn("index persons after refresh", "err", err)
 		}
 	}
@@ -2515,7 +2522,7 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 
 // RemoveMissing 清理磁盘上已经不存在的 STRM 对应片源。
 // 传文件路径按精确路径清理；传目录路径会清理该目录前缀下所有缺失文件。
-func (s *Scanner) RemoveMissing(paths []string) (int, error) {
+func (s *Scanner) RemoveMissing(ctx context.Context, paths []string) (int, error) {
 	removed := 0
 	for _, p := range paths {
 		// 只有明确「不存在」才删；权限错误、IO 抖动一律保留。
@@ -2523,10 +2530,10 @@ func (s *Scanner) RemoveMissing(paths []string) (int, error) {
 			continue // 又回来了（例如原子替换或临时改名），或暂时读不到
 		}
 		if strings.EqualFold(filepath.Ext(p), ".strm") {
-			removed += s.removeSourceByPath(p)
+			removed += s.removeSourceByPath(ctx, p)
 			continue
 		}
-		srcs, err := s.db.SourcePathsUnder(p)
+		srcs, err := s.db.SourcePathsUnder(ctx, p)
 		if err != nil {
 			s.log.Warn("remove missing: list sources", "path", p, "err", err)
 			continue
@@ -2535,14 +2542,14 @@ func (s *Scanner) RemoveMissing(paths []string) (int, error) {
 			if _, err := os.Stat(sp); err == nil || !os.IsNotExist(err) {
 				continue
 			}
-			removed += s.removeSourceByPath(sp)
+			removed += s.removeSourceByPath(ctx, sp)
 		}
 	}
 	return removed, nil
 }
 
-func (s *Scanner) removeSourceByPath(p string) int {
-	ds, err := s.db.DeleteSourceByPath(p)
+func (s *Scanner) removeSourceByPath(ctx context.Context, p string) int {
+	ds, err := s.db.DeleteSourceByPath(ctx, p)
 	if err != nil {
 		s.log.Warn("remove stale source", "path", p, "err", err)
 		return 0
@@ -2550,42 +2557,42 @@ func (s *Scanner) removeSourceByPath(p string) int {
 	if ds == nil || ds.ItemID == "" {
 		return 0
 	}
-	if n, err := s.db.CountSourcesForItem(ds.ItemID); err != nil || n > 0 {
+	if n, err := s.db.CountSourcesForItem(ctx, ds.ItemID); err != nil || n > 0 {
 		return 1
 	}
-	it, err := s.db.GetItem(ds.ItemID)
+	it, err := s.db.GetItem(ctx, ds.ItemID)
 	if err != nil {
 		return 1
 	}
 	// 先快照播放记录/收藏和本地元数据，再删条目；否则外键级联会把进度一起删掉。
 	// 同云盘文件重新入库时由 ResolveTombstones 迁到新条目。
-	if err := s.db.RecordSourceTombstone(ds); err != nil {
+	if err := s.db.RecordSourceTombstone(ctx, ds); err != nil {
 		s.log.Warn("record source tombstone", "item", ds.ItemID, "path", p, "err", err)
 	}
-	if err := s.db.DeleteItem(ds.ItemID); err != nil {
+	if err := s.db.DeleteItem(ctx, ds.ItemID); err != nil {
 		s.log.Warn("delete empty item", "item", ds.ItemID, "err", err)
 		return 1
 	}
-	s.pruneEmptyParents(it)
+	s.pruneEmptyParents(ctx, it)
 	s.log.Info("removed stale source", "path", p, "item", ds.ItemID)
 	return 1
 }
 
 // pruneEmptyParents 删掉没有剩余单集的季/剧集，避免界面上留下空壳。
-func (s *Scanner) pruneEmptyParents(it *store.Item) {
+func (s *Scanner) pruneEmptyParents(ctx context.Context, it *store.Item) {
 	if it.Type != store.TypeEpisode {
 		return
 	}
 	if it.SeasonID != "" {
-		n, err := s.db.CountItemsByParent(it.SeasonID)
+		n, err := s.db.CountItemsByParent(ctx, it.SeasonID)
 		if err != nil || n > 0 {
 			return
 		}
-		_ = s.db.DeleteItem(it.SeasonID)
+		_ = s.db.DeleteItem(ctx, it.SeasonID)
 	}
 	if it.SeriesID != "" {
-		if n, err := s.db.CountEpisodesBySeries(it.SeriesID); err == nil && n == 0 {
-			_ = s.db.DeleteSeriesTree(it.SeriesID)
+		if n, err := s.db.CountEpisodesBySeries(ctx, it.SeriesID); err == nil && n == 0 {
+			_ = s.db.DeleteSeriesTree(ctx, it.SeriesID)
 		}
 	}
 }

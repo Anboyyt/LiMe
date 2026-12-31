@@ -151,7 +151,7 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 	p.fpNowMu.Lock()
 	p.fpNowSeries, p.fpNowSeason, p.fpNowStarted = seriesID, season, time.Now()
 	p.fpNowMu.Unlock()
-	_ = p.db.MarkFingerprintRun(seriesID, season, "running", "")
+	_ = p.db.MarkFingerprintRun(p.baseCtx(), seriesID, season, "running", "")
 
 	go func() {
 		completed := false
@@ -209,14 +209,14 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 			}
 			completed = false
 			// 这次没跑完，不能留下 running 记录让这一季 7 天内被回填跳过。
-			_ = p.db.ClearFingerprintRun(seriesID, season)
+			_ = p.db.ClearFingerprintRun(p.baseCtx(), seriesID, season)
 			if errors.Is(abort, errFingerprintPlayback) {
-				_ = p.db.SetSegmentTargetStatus(seriesID, season, "queued", "paused for playback")
+				_ = p.db.SetSegmentTargetStatus(p.baseCtx(), seriesID, season, "queued", "paused for playback")
 				p.log.Info("fingerprint paused during playback",
 					"series", seriesID, "season", season)
 				p.scheduleFingerprintRetry(seriesID, season, focus)
 			} else {
-				_ = p.db.SetSegmentTargetStatus(seriesID, season, "queued", "segment extract disabled")
+				_ = p.db.SetSegmentTargetStatus(p.baseCtx(), seriesID, season, "queued", "segment extract disabled")
 				p.log.Info("fingerprint cancelled: segment extract disabled",
 					"series", seriesID, "season", season)
 			}
@@ -229,11 +229,11 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 			if handleAbort(nil) {
 				return
 			}
-			if total, covered, cerr := p.db.SeasonSegmentCoverage(seriesID, season); cerr == nil &&
+			if total, covered, cerr := p.db.SeasonSegmentCoverage(p.baseCtx(), seriesID, season); cerr == nil &&
 				total > 0 && total <= 60 && covered*2 >= total {
 				note := fmt.Sprintf("external=%d/%d", covered, total)
-				_ = p.db.MarkFingerprintRun(seriesID, season, "done", note)
-				_ = p.db.SetSegmentTargetStatus(seriesID, season, "done", note)
+				_ = p.db.MarkFingerprintRun(p.baseCtx(), seriesID, season, "done", note)
+				_ = p.db.SetSegmentTargetStatus(p.baseCtx(), seriesID, season, "done", note)
 				p.log.Info("fingerprint skipped: external segments covered season",
 					"series", seriesID, "season", season, "covered", covered, "total", total)
 				completed = true
@@ -256,14 +256,14 @@ func (p *Prober) startSeasonFingerprint(seriesID string, season int, focus []str
 		}
 		if err != nil {
 			completed = true
-			_ = p.db.MarkFingerprintRun(seriesID, season, "failed", firstLine(err.Error()))
-			_ = p.db.SetSegmentTargetStatus(seriesID, season, "failed", firstLine(err.Error()))
+			_ = p.db.MarkFingerprintRun(p.baseCtx(), seriesID, season, "failed", firstLine(err.Error()))
+			_ = p.db.SetSegmentTargetStatus(p.baseCtx(), seriesID, season, "failed", firstLine(err.Error()))
 			p.log.Warn("fingerprint season failed", "series", seriesID, "season", season, "err", err)
 			return
 		}
 		completed = true
-		_ = p.db.MarkFingerprintRun(seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
-		_ = p.db.SetSegmentTargetStatus(seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
+		_ = p.db.MarkFingerprintRun(p.baseCtx(), seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
+		_ = p.db.SetSegmentTargetStatus(p.baseCtx(), seriesID, season, "done", fmt.Sprintf("saved=%d", saved))
 	}()
 	return true
 }
@@ -302,7 +302,7 @@ func (p *Prober) WarmMissingFingerprints(limit int) int {
 	}
 	// 失败或没有 OP/ED 的季 7 天内不重复扫；新集入库/播放仍会单独触发。
 	retryAfter := time.Now().Add(-7 * 24 * time.Hour).Unix()
-	cands, err := p.db.FingerprintCandidates(mode, since, retryAfter, limit)
+	cands, err := p.db.FingerprintCandidates(p.baseCtx(), mode, since, retryAfter, limit)
 	if err != nil {
 		p.log.Warn("fingerprint backfill query failed", "err", err)
 		return 0
@@ -473,7 +473,7 @@ func (p *Prober) analyzeSeason(ctx context.Context, seriesID string, season int,
 		return 0, err
 	}
 	preferLow := p.segmentPreferLowBitrate()
-	srcs, err := p.db.SeasonSources(seriesID, season, preferLow)
+	srcs, err := p.db.SeasonSources(ctx, seriesID, season, preferLow)
 	if err != nil {
 		return 0, err
 	}
@@ -574,7 +574,7 @@ func (p *Prober) analyzeSeason(ctx context.Context, seriesID string, season int,
 		intro, hasIntro := consensus(introCands[i], 0, ep.runtime, 15, 600, 0.5, false)
 		outro, hasOutro := consensus(outroCands[i], ep.tailStart, ep.runtime, 15, 900, 0.35, true)
 
-		existing, _ := p.db.MediaSegmentsForItem(ep.src.ItemID, nil)
+		existing, _ := p.db.MediaSegmentsForItem(ctx, ep.src.ItemID, nil)
 		manual := false
 		preserve := make(map[string]bool, len(existing))
 		merged := make([]store.MediaSegment, 0, len(existing)+2)
@@ -615,7 +615,7 @@ func (p *Prober) analyzeSeason(ctx context.Context, seriesID string, season int,
 		if added == 0 {
 			continue
 		}
-		if err := p.db.ReplaceMediaSegments(ep.src.ItemID, merged, "fingerprint", ""); err != nil {
+		if err := p.db.ReplaceMediaSegments(ctx, ep.src.ItemID, merged, "fingerprint", ""); err != nil {
 			p.log.Warn("save fingerprint segments failed", "item", ep.src.ItemID, "err", err)
 			continue
 		}

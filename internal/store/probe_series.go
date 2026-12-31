@@ -1,17 +1,20 @@
 package store
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // SourcesForSeriesWarm 返回某部剧里还没探测过的单集片源，按季/集排序。
 // 用于播放进度上报后立即预热整部剧，让下一集起播不用等 ffprobe。
-func (d *DB) SourcesForSeriesWarm(seriesID string, limit int) ([]*MediaSource, error) {
+func (d *DB) SourcesForSeriesWarm(ctx context.Context, seriesID string, limit int) ([]*MediaSource, error) {
 	if seriesID == "" {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 30
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
        ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.updated_at

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -20,7 +21,7 @@ import (
 func TestItemLogoImage(t *testing.T) {
 	env := newTestEnv(t)
 
-	lib, err := env.db.UpsertLibrary("测试", "/strm", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "测试", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestItemLogoImage(t *testing.T) {
 	if err := os.WriteFile(logoFull, []byte("PNGDATA"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, Type: store.TypeMovie, Name: "电影",
 		LogoPath: logoRel,
 	}); err != nil {
@@ -57,7 +58,7 @@ func TestItemLocalImage(t *testing.T) {
 		c.LibraryRoots = []string{root}
 	})
 
-	lib, err := env.db.UpsertLibrary("本地", root, "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "本地", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestItemLocalImage(t *testing.T) {
 	if err := os.WriteFile(poster, []byte("LOCALPOSTER"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m-local", LibraryID: lib.ID, Type: store.TypeMovie, Name: "本地电影",
 		ImagePath: "local:" + filepath.ToSlash(poster),
 	}); err != nil {
@@ -88,14 +89,14 @@ func TestItemLocalImageTraversal(t *testing.T) {
 	env := newTestEnvWithConfig(t, func(c *config.Config) {
 		c.LibraryRoots = []string{root}
 	})
-	lib, err := env.db.UpsertLibrary("本地", root, "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "本地", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(filepath.Dir(root), "secret.jpg")
 	_ = os.WriteFile(outside, []byte("SECRET"), 0o644)
 
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m-evil", LibraryID: lib.ID, Type: store.TypeMovie, Name: "越界",
 		ImagePath: "local:" + filepath.ToSlash(outside),
 	}); err != nil {
@@ -112,7 +113,7 @@ func TestItemLocalImageTraversal(t *testing.T) {
 func TestItemImage(t *testing.T) {
 	env := newTestEnv(t)
 
-	lib, err := env.db.UpsertLibrary("测试", "/strm", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "测试", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestItemImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, Type: store.TypeMovie, Name: "电影",
 		ImagePath: imgRel,
 	}); err != nil {
@@ -165,7 +166,7 @@ func TestItemImage(t *testing.T) {
 func TestItemImageNoUpscaleServesOriginal(t *testing.T) {
 	env := newTestEnv(t)
 
-	lib, err := env.db.UpsertLibrary("测试", "/strm", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "测试", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestItemImageNoUpscaleServesOriginal(t *testing.T) {
 	if err := os.WriteFile(imgFull, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m-small", LibraryID: lib.ID, Type: store.TypeMovie, Name: "小图",
 		ImagePath: imgRel,
 	}); err != nil {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"compress/gzip"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,10 +12,15 @@ import (
 
 // BackupTo 用 VACUUM INTO 写一份一致的数据库快照。
 // 先写 .tmp 再改名，避免中途失败留下半个备份。
-func (d *DB) BackupTo(path string) error {
+func (d *DB) BackupTo(ctx context.Context, path string) error {
 	tmp := path + ".tmp"
 	_ = os.Remove(tmp)
-	if _, err := d.Exec(`VACUUM INTO ?`, tmp); err != nil {
+	if _, err := d.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	// 备份含观看记录与用户配置：无论 umask 如何都收紧到仅属主可读写。
+	if err := os.Chmod(tmp, 0o600); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -24,7 +30,7 @@ func (d *DB) BackupTo(path string) error {
 // BackupToGzip 生成 gzip 压缩的数据库快照。
 // 先 VACUUM INTO 到系统临时目录（避免在目标盘先写一份未压缩的大文件），
 // 再流式压缩写到目标路径；失败时清理临时文件，不留半个备份。
-func (d *DB) BackupToGzip(path string) error {
+func (d *DB) BackupToGzip(ctx context.Context, path string) error {
 	raw, err := os.CreateTemp("", "lime-backup-*.db")
 	if err != nil {
 		return err
@@ -33,7 +39,7 @@ func (d *DB) BackupToGzip(path string) error {
 	_ = raw.Close()
 	_ = os.Remove(rawPath) // VACUUM INTO 要求目标文件不存在
 	defer func() { _ = os.Remove(rawPath) }()
-	if err := d.BackupTo(rawPath); err != nil {
+	if err := d.BackupTo(ctx, rawPath); err != nil {
 		return err
 	}
 	in, err := os.Open(rawPath)

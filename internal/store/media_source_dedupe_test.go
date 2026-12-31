@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ func seedSourceItems(t *testing.T, db *DB, ids ...string) {
 		t.Fatalf("seed library: %v", err)
 	}
 	for _, id := range ids {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib",
 			Type: TypeEpisode, Name: id, SortName: id, CreatedAt: time.Now(),
 		}); err != nil {
@@ -30,20 +31,20 @@ func TestUpsertMediaSourceReplacesSamePath(t *testing.T) {
 	seedSourceItems(t, db, "e1")
 
 	path := "/strm/剧集/Show/Season 1/E01.strm"
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "old", ItemID: "e1", StrmPath: path, URL: "http://cdn/old",
 		Cloud: "115", DriveID: "5", CloudFileID: "111",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "new", ItemID: "e1", StrmPath: path, URL: "http://cdn/new",
 		Cloud: "115", DriveID: "5", CloudFileID: "222",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.MediaSourcesByItem("e1")
+	srcs, err := db.MediaSourcesByItem(context.Background(), "e1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,27 +59,27 @@ func TestUpsertMediaSourceMovesAcrossItemIDs(t *testing.T) {
 	db := newTestDB(t)
 	seedSourceItems(t, db, "old-item", "new-item")
 
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-old", ItemID: "old-item", StrmPath: "/strm/a.strm",
 		URL: "http://cdn/a", Cloud: "115", DriveID: "5", CloudFileID: "777",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-new", ItemID: "new-item", StrmPath: "/strm/a.strm",
 		URL: "http://cdn/a", Cloud: "115", DriveID: "5", CloudFileID: "777",
 	}); err != nil {
 		t.Fatalf("upsert should move source, got: %v", err)
 	}
 
-	srcs, err := db.MediaSourcesByItem("new-item")
+	srcs, err := db.MediaSourcesByItem(context.Background(), "new-item")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(srcs) != 1 || srcs[0].ID != "src-new" {
 		t.Fatalf("new item sources = %+v", srcs)
 	}
-	old, err := db.MediaSourcesByItem("old-item")
+	old, err := db.MediaSourcesByItem(context.Background(), "old-item")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +97,11 @@ func TestUpsertMediaSourceKeepsDifferentCloudFiles(t *testing.T) {
 		{ID: "a", ItemID: "e1", StrmPath: "/strm/a.strm", URL: "http://cdn/a", Cloud: "115", DriveID: "5", CloudFileID: "1"},
 		{ID: "b", ItemID: "e1", StrmPath: "/strm/b.strm", URL: "http://cdn/b", Cloud: "115", DriveID: "5", CloudFileID: "2"},
 	} {
-		if err := db.UpsertMediaSource(s); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	srcs, _ := db.MediaSourcesByItem("e1")
+	srcs, _ := db.MediaSourcesByItem(context.Background(), "e1")
 	if len(srcs) != 2 {
 		t.Fatalf("sources = %d, want 2", len(srcs))
 	}

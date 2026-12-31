@@ -19,7 +19,7 @@ func (h *Handler) webSegmentSeriesSearch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	limit := atoiDefault(r.URL.Query().Get("limit"), 20)
-	hits, err := h.db.SearchSeries(q, limit)
+	hits, err := h.db.SearchSeries(r.Context(), q, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "search series failed")
 		return
@@ -35,12 +35,12 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		counts, err := h.db.SegmentTargetCounts()
+		counts, err := h.db.SegmentTargetCounts(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "read targets failed")
 			return
 		}
-		targets, err := h.db.ListSegmentTargets(50)
+		targets, err := h.db.ListSegmentTargets(r.Context(), 50)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "read targets failed")
 			return
@@ -83,7 +83,7 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 		seriesHit := 0
 		skipped := 0
 		for _, id := range ids {
-			seasons, err := h.db.SeasonsNeedingSegments(id)
+			seasons, err := h.db.SeasonsNeedingSegments(r.Context(), id)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "query seasons failed")
 				return
@@ -97,7 +97,7 @@ func (h *Handler) webSegmentTargets(w http.ResponseWriter, r *http.Request) {
 				targets = append(targets, store.SegmentTarget{SeriesID: id, Season: season})
 			}
 		}
-		added, err := h.db.AddSegmentTargets(targets)
+		added, err := h.db.AddSegmentTargets(r.Context(), targets)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "save targets failed")
 			return

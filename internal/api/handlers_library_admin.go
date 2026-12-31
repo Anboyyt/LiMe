@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,7 +83,7 @@ func (h *Handler) webLibraries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lib, err := h.db.CreateLibrary(name, paths, kind)
+	lib, err := h.db.CreateLibrary(r.Context(), name, paths, kind)
 	if errors.Is(err, store.ErrLibraryPathExists) {
 		writeError(w, http.StatusConflict, "这个路径已经是一个媒体库")
 		return
@@ -101,7 +102,7 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	oldLib, err := h.db.GetLibrary(id)
+	oldLib, err := h.db.GetLibrary(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
@@ -120,7 +121,7 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pathsChanged := !sameLibraryPaths(oldLib.Paths, paths)
-		if err := h.db.UpdateLibrary(id, name, paths, kind); err != nil {
+		if err := h.db.UpdateLibrary(r.Context(), id, name, paths, kind); err != nil {
 			if errors.Is(err, store.ErrLibraryPathExists) {
 				writeError(w, http.StatusConflict, "这个路径已经是一个媒体库")
 				return
@@ -149,7 +150,7 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		h.invalidateStats()
-		lib, _ := h.db.GetLibrary(id)
+		lib, _ := h.db.GetLibrary(r.Context(), id)
 		writeJSON(w, http.StatusOK, libraryUpdateResponse{
 			Library:      lib,
 			PathsChanged: pathsChanged,
@@ -161,7 +162,7 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "扫描进行中，稍后再删除")
 			return
 		}
-		if err := h.db.DeleteLibrary(id); err != nil {
+		if err := h.db.DeleteLibrary(r.Context(), id); err != nil {
 			writeError(w, http.StatusInternalServerError, "delete library failed")
 			return
 		}
@@ -179,7 +180,7 @@ func (h *Handler) webLibraryScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	lib, err := h.db.GetLibrary(id)
+	lib, err := h.db.GetLibrary(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
@@ -311,7 +312,7 @@ func (h *Handler) libraryRoots() []string {
 		seen[p] = true
 		roots = append(roots, p)
 	}
-	if libs, err := h.db.ListLibraries(); err == nil {
+	if libs, err := h.db.ListLibraries(context.Background()); err == nil {
 		for _, l := range libs {
 			if len(l.Paths) > 0 {
 				for _, p := range l.Paths {
@@ -524,7 +525,7 @@ func (h *Handler) webLibraryMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "dir must be up or down")
 		return
 	}
-	if err := h.db.MoveLibrary(r.PathValue("id"), dir == "up"); err != nil {
+	if err := h.db.MoveLibrary(r.Context(), r.PathValue("id"), dir == "up"); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "library not found")
 			return
@@ -552,7 +553,7 @@ func (h *Handler) webLibraryReorder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "ids is required")
 		return
 	}
-	if err := h.db.ReorderLibraries(p.Ids); err != nil {
+	if err := h.db.ReorderLibraries(r.Context(), p.Ids); err != nil {
 		writeError(w, http.StatusInternalServerError, "reorder libraries failed")
 		return
 	}

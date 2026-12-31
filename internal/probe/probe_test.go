@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -362,19 +363,19 @@ func TestWarmIngestedItemsQueuesSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("t", "/t", "mixed")
+	lib, err := db.UpsertLibrary(context.Background(), "t", "/t", "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "m-new", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "新片",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "m-done", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "老片",
 	}); err != nil {
 		t.Fatal(err)
@@ -383,7 +384,7 @@ func TestWarmIngestedItemsQueuesSources(t *testing.T) {
 		{ID: "s-new", ItemID: "m-new", URL: "http://x/new", ProbeStatus: "none"},
 		{ID: "s-done", ItemID: "m-done", URL: "http://x/done", ProbeStatus: "done"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -489,20 +490,20 @@ func TestWarmIngestedItemsChunksLargeBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("t", "/t", "mixed")
+	lib, err := db.UpsertLibrary(context.Background(), "t", "/t", "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m2"} {
-		if err := db.UpsertItem(&store.Item{
+		if err := db.UpsertItem(context.Background(), &store.Item{
 			ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: id,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.UpsertMediaSource(&store.MediaSource{
+		if err := db.UpsertMediaSource(context.Background(), &store.MediaSource{
 			ID: "s-" + id, ItemID: id, URL: "http://x/" + id, ProbeStatus: "none",
 		}); err != nil {
 			t.Fatal(err)
@@ -531,7 +532,7 @@ func TestFullProbeRequestPersistsAndWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	p := &Prober{
@@ -548,7 +549,7 @@ func TestFullProbeRequestPersistsAndWindow(t *testing.T) {
 	if !p.FullRequested() {
 		t.Fatal("full probe should be requested")
 	}
-	if v, err := db.GetSetting("probe_full_requested"); err != nil || v != "true" {
+	if v, err := db.GetSetting(context.Background(), "probe_full_requested"); err != nil || v != "true" {
 		t.Fatalf("persisted full probe = %q err=%v", v, err)
 	}
 	if err := p.CancelFullProbe(); err != nil {
@@ -565,7 +566,7 @@ func TestFullProbeImmediatePersistsAndWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	p := &Prober{
@@ -582,7 +583,7 @@ func TestFullProbeImmediatePersistsAndWakes(t *testing.T) {
 	if !p.FullRequested() || !p.FullImmediate() {
 		t.Fatal("immediate full probe should be requested")
 	}
-	if v, _ := db.GetSetting("probe_full_immediate"); v != "true" {
+	if v, _ := db.GetSetting(context.Background(), "probe_full_immediate"); v != "true" {
 		t.Fatalf("persisted immediate = %q, want true", v)
 	}
 	select {
@@ -596,7 +597,7 @@ func TestFullProbeImmediatePersistsAndWakes(t *testing.T) {
 	if p.FullRequested() || p.FullImmediate() {
 		t.Fatal("cancel should clear requested and immediate")
 	}
-	if v, _ := db.GetSetting("probe_full_immediate"); v != "false" {
+	if v, _ := db.GetSetting(context.Background(), "probe_full_immediate"); v != "false" {
 		t.Fatalf("persisted immediate after cancel = %q, want false", v)
 	}
 }

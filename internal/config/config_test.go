@@ -228,7 +228,7 @@ func TestProbeOptimizedDefaultsAndAliases(t *testing.T) {
 		unsetEnv(t, k)
 	}
 	c := Load()
-	if c.ProbeWorkers != 2 || c.ProbeWarmupLimit != 200 ||
+	if c.ProbeWorkers != 4 || c.ProbeWarmupLimit != 200 ||
 		c.ProbeScope != "recent" || c.ProbeWindow != "03:00-09:00" ||
 		c.ProbeMaxRun != 0 || c.ProbeIngestMax != 0 || c.ProbeRecentDays != 30 {
 		t.Fatalf("probe defaults = workers %d batch %d scope %q window %q maxrun %v ingest %d recent %d",

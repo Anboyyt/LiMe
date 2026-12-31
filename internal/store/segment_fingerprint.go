@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -14,12 +15,12 @@ type FingerprintCandidate struct {
 
 // FingerprintCandidates 找出指定范围内、整季都没有 Intro/Outro 片段的季。
 // 只返回至少有 2 集可播放的季；音频指纹本身就是靠多集重复片段找边界。
-func (d *DB) FingerprintCandidates(mode string, since, retryAfter int64, limit int) ([]FingerprintCandidate, error) {
+func (d *DB) FingerprintCandidates(ctx context.Context, mode string, since, retryAfter int64, limit int) ([]FingerprintCandidate, error) {
 	if limit <= 0 {
 		limit = 1
 	}
 	args := make([]any, 0, 8)
-	scope, err := d.fingerprintScopeWhere(mode, since, &args)
+	scope, err := d.fingerprintScopeWhere(ctx, mode, since, &args)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +51,7 @@ ORDER BY MAX(e.created_at) DESC
 LIMIT ?`
 	args = append(args, retryAfter, limit)
 
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +69,7 @@ LIMIT ?`
 }
 
 // fingerprintScopeWhere 生成回填范围条件；favorites/watching 复用很小的收藏和在追集合。
-func (d *DB) fingerprintScopeWhere(mode string, since int64, args *[]any) (string, error) {
+func (d *DB) fingerprintScopeWhere(ctx context.Context, mode string, since int64, args *[]any) (string, error) {
 	switch strings.ToLower(mode) {
 	case "all":
 		return "1 = 1", nil
@@ -80,7 +81,7 @@ func (d *DB) fingerprintScopeWhere(mode string, since int64, args *[]any) (strin
 		return `(e.created_at >= ? OR EXISTS (
   SELECT 1 FROM playstates p WHERE p.item_id = e.id AND p.position_ticks > 0))`, nil
 	case "active":
-		active, aerr := d.activeSeriesIDsSince(
+		active, aerr := d.activeSeriesIDsSince(ctx,
 			time.Now().Add(-segmentActiveWindow).Unix(), segmentActiveMinTicks)
 		if aerr != nil || len(active) == 0 {
 			return "1 = 0", nil
@@ -90,7 +91,7 @@ func (d *DB) fingerprintScopeWhere(mode string, since int64, args *[]any) (strin
 		}
 		return `e.series_id IN (` + placeholders(len(active)) + `)`, nil
 	case "watching", "favorites":
-		items, series, err := d.favoriteIDs()
+		items, series, err := d.favoriteIDs(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -108,7 +109,7 @@ func (d *DB) fingerprintScopeWhere(mode string, since int64, args *[]any) (strin
 			}
 		}
 		if strings.EqualFold(mode, "watching") {
-			if active, aerr := d.activeSeriesIDs(time.Now().Add(-14 * 24 * time.Hour).Unix()); aerr == nil && len(active) > 0 {
+			if active, aerr := d.activeSeriesIDs(ctx, time.Now().Add(-14*24*time.Hour).Unix()); aerr == nil && len(active) > 0 {
 				parts = append(parts, `e.series_id IN (`+placeholders(len(active))+`)`)
 				for _, id := range active {
 					*args = append(*args, id)
@@ -126,8 +127,8 @@ func (d *DB) fingerprintScopeWhere(mode string, since int64, args *[]any) (strin
 
 // ResetStaleFingerprintRuns 把上次进程中断留下的 running 标记清掉，
 // 否则这一季会被回填查询跳过 7 天。
-func (d *DB) ResetStaleFingerprintRuns() error {
-	_, err := d.Exec(`UPDATE segment_fingerprint_runs
+func (d *DB) ResetStaleFingerprintRuns(ctx context.Context) error {
+	_, err := d.ExecContext(ctx, `UPDATE segment_fingerprint_runs
 SET status = 'failed', note = 'interrupted', updated_at = 0
 WHERE status = 'running'`)
 	return err
@@ -136,15 +137,15 @@ WHERE status = 'running'`)
 // ClearFingerprintRun 删除某一季的指纹尝试记录。
 // 播放中暂停/关闭片头片尾导致分析中止时用，避免这次没跑完的季被当成
 // 「已经尝试过」跳过后续回填。
-func (d *DB) ClearFingerprintRun(seriesID string, season int) error {
-	_, err := d.Exec(`DELETE FROM segment_fingerprint_runs WHERE series_id = ? AND season = ?`,
+func (d *DB) ClearFingerprintRun(ctx context.Context, seriesID string, season int) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM segment_fingerprint_runs WHERE series_id = ? AND season = ?`,
 		seriesID, season)
 	return err
 }
 
 // MarkFingerprintRun 记录某一季的指纹尝试，回填调度靠它避免反复扫没有 OP/ED 的剧。
-func (d *DB) MarkFingerprintRun(seriesID string, season int, status, note string) error {
-	_, err := d.Exec(`
+func (d *DB) MarkFingerprintRun(ctx context.Context, seriesID string, season int, status, note string) error {
+	_, err := d.ExecContext(ctx, `
 INSERT INTO segment_fingerprint_runs (series_id, season, status, note, updated_at)
 VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(series_id, season) DO UPDATE SET

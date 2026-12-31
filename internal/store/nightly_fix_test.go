@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func TestSeasonsWithUnscrapedEpisodesCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	groups, err := db.SeasonsWithUnscrapedEpisodesAt(now)
+	groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,16 +60,16 @@ func TestSeasonsWithUnscrapedEpisodesCooldown(t *testing.T) {
 
 	// 标记为刚检查过：老剧 30 天内不再进入候选。
 	stamp := now.Unix()
-	if err := db.MarkEpisodesChecked([]string{"e1", "e2"}, stamp); err != nil {
+	if err := db.MarkEpisodesChecked(context.Background(), []string{"e1", "e2"}, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(now); err != nil || len(groups) != 0 {
+	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now); err != nil || len(groups) != 0 {
 		t.Fatalf("cooling groups = %+v, %v; want none", groups, err)
 	}
-	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(now.Add(20 * 24 * time.Hour)); err != nil || len(groups) != 0 {
+	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now.Add(20*24*time.Hour)); err != nil || len(groups) != 0 {
 		t.Fatalf("old series should wait 30 days: %+v, %v", groups, err)
 	}
-	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(now.Add(31 * 24 * time.Hour)); err != nil || len(groups) != 1 {
+	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now.Add(31*24*time.Hour)); err != nil || len(groups) != 1 {
 		t.Fatalf("old series should be due after 30 days: %+v, %v", groups, err)
 	}
 
@@ -77,10 +78,10 @@ func TestSeasonsWithUnscrapedEpisodesCooldown(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET created_at = ? WHERE id = 's1'`, freshCreated); err != nil {
 		t.Fatal(err)
 	}
-	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(now.Add(8 * 24 * time.Hour)); err != nil || len(groups) != 1 {
+	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now.Add(8*24*time.Hour)); err != nil || len(groups) != 1 {
 		t.Fatalf("new series should be due after 7 days: %+v, %v", groups, err)
 	}
-	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(now.Add(3 * 24 * time.Hour)); err != nil || len(groups) != 0 {
+	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now.Add(3*24*time.Hour)); err != nil || len(groups) != 0 {
 		t.Fatalf("new series should still be cooling after 3 days: %+v, %v", groups, err)
 	}
 
@@ -88,10 +89,10 @@ func TestSeasonsWithUnscrapedEpisodesCooldown(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET scraped_at = ? WHERE id IN ('e1','e2')`, now.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(now.Add(31 * 24 * time.Hour)); err != nil || len(groups) != 0 {
+	if groups, err := db.SeasonsWithUnscrapedEpisodesAt(context.Background(), now.Add(31*24*time.Hour)); err != nil || len(groups) != 0 {
 		t.Fatalf("scraped episodes should be excluded: %+v, %v", groups, err)
 	}
-	ids, err := db.EpisodeIDsBySeason("se1")
+	ids, err := db.EpisodeIDsBySeason(context.Background(), "se1")
 	if err != nil || len(ids) != 2 {
 		t.Fatalf("EpisodeIDsBySeason = %v, %v", ids, err)
 	}
@@ -100,11 +101,11 @@ func TestSeasonsWithUnscrapedEpisodesCooldown(t *testing.T) {
 func TestStampItemRatingCheck(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
-	if err := db.UpdateItemRating("m1", ""); err != nil {
+	if err := db.UpdateItemRating(context.Background(), "m1", ""); err != nil {
 		t.Fatal(err)
 	}
 	stamp := time.Now().Add(-10 * 24 * time.Hour).Unix()
-	if err := db.StampItemRatingCheck("m1", stamp); err != nil {
+	if err := db.StampItemRatingCheck(context.Background(), "m1", stamp); err != nil {
 		t.Fatal(err)
 	}
 	var got int64
@@ -121,7 +122,7 @@ func TestBackupToGzip(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "lime.db.bak-20261230-000000.gz")
-	if err := db.BackupToGzip(dest); err != nil {
+	if err := db.BackupToGzip(context.Background(), dest); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(dest)

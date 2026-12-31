@@ -20,7 +20,7 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -30,7 +30,7 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 		libIDs = allowed
 	}
 
-	counts, err := h.db.CountItemsByTypeIn(libIDs)
+	counts, err := h.db.CountItemsByTypeIn(r.Context(), libIDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -47,7 +47,7 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 		"AlbumCount":      0,
 		"SongCount":       0,
 		"MusicVideoCount": 0,
-		"BoxSetCount":     h.boxSetCount(user, libIDs),
+		"BoxSetCount":     h.boxSetCount(r.Context(), user, libIDs),
 		"BookCount":       0,
 		"TrailerCount":    0,
 		"ProgramCount":    0,
@@ -66,14 +66,14 @@ func (h *Handler) filterScope(r *http.Request, user *store.User, allowed []strin
 	if pid == "" {
 		return libIDs, true
 	}
-	if lib, err := h.db.GetLibrary(pid); err == nil {
-		if !h.canAccessLibrary(user, lib.ID) {
+	if lib, err := h.db.GetLibrary(r.Context(), pid); err == nil {
+		if !h.canAccessLibrary(r.Context(), user, lib.ID) {
 			return nil, false
 		}
 		return []string{lib.ID}, true
 	}
-	if it, err := h.db.GetItem(pid); err == nil {
-		if !h.canAccessLibrary(user, it.LibraryID) {
+	if it, err := h.db.GetItem(r.Context(), pid); err == nil {
+		if !h.canAccessLibrary(r.Context(), user, it.LibraryID) {
 			return nil, false
 		}
 		return []string{it.LibraryID}, true
@@ -87,7 +87,7 @@ func (h *Handler) itemFilters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -155,7 +155,7 @@ func (h *Handler) itemFilters2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -180,7 +180,7 @@ func (h *Handler) itemFilters2(w http.ResponseWriter, r *http.Request) {
 		genres = append(genres, nameIDPair{Name: name, Id: genreID(name)})
 	}
 	// 语言筛选：从已探测的 media_streams 聚合，别再返回空列表。
-	audioLangs, subLangs, langErr := h.db.MediaStreamLanguages(libIDs)
+	audioLangs, subLangs, langErr := h.db.MediaStreamLanguages(r.Context(), libIDs)
 	if langErr != nil {
 		h.log.Warn("load stream languages", "err", langErr)
 	}
@@ -205,7 +205,7 @@ func (h *Handler) genres(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -255,7 +255,7 @@ func (h *Handler) similarItems(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("itemId")
 	// SimilarItems 内部会按 id 取目标条目；不存在时直接返回 ErrNotFound，
 	// 这里不再先 GetItem 一次，避免重复查库。
-	items, err := h.db.SimilarItems(id, atoiDefault(r.URL.Query().Get("Limit"), 12))
+	items, err := h.db.SimilarItems(r.Context(), id, atoiDefault(r.URL.Query().Get("Limit"), 12))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "item not found")
@@ -306,8 +306,8 @@ func (h *Handler) mediaSegments(w http.ResponseWriter, r *http.Request) {
 	}
 	itemID := r.PathValue("itemId")
 	types := parseSegmentTypes(r)
-	it, ierr := h.db.GetItem(itemID)
-	segs, err := h.db.MediaSegmentsForItem(itemID, types)
+	it, ierr := h.db.GetItem(r.Context(), itemID)
+	segs, err := h.db.MediaSegmentsForItem(r.Context(), itemID, types)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "load media segments failed")
 		return
@@ -321,7 +321,7 @@ func (h *Handler) mediaSegments(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 800*time.Millisecond)
 		h.prober.EnsureExternalSegments(ctx, itemID)
 		cancel()
-		segs, err = h.db.MediaSegmentsForItem(itemID, types)
+		segs, err = h.db.MediaSegmentsForItem(r.Context(), itemID, types)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "load media segments failed")
 			return
@@ -387,7 +387,7 @@ func (h *Handler) webSetSegments(w http.ResponseWriter, r *http.Request) {
 			EndTicks:   s.EndTicks,
 		})
 	}
-	if err := h.db.SetManualSegments(itemID, segs); err != nil {
+	if err := h.db.SetManualSegments(r.Context(), itemID, segs); err != nil {
 		writeError(w, http.StatusInternalServerError, "save segments failed")
 		return
 	}
@@ -546,7 +546,7 @@ func (h *Handler) webSegmentsReset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "itemId is required")
 		return
 	}
-	if err := h.db.ResetSegmentAnalysis(itemID); err != nil {
+	if err := h.db.ResetSegmentAnalysis(r.Context(), itemID); err != nil {
 		writeError(w, http.StatusInternalServerError, "reset segments failed")
 		return
 	}

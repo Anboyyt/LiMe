@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
@@ -67,8 +68,8 @@ func (h *Handler) usableCoverFile(rel string) (string, bool) {
 
 // collectionCoverCandidates 取当前范围可见的最新合集作为封面源（最多 9 个），
 // 同时返回最新一张背景/海报给 latest 样式或兜底使用。
-func (h *Handler) collectionCoverCandidates(scope collectionsCoverScope) (sources []coverSource, latestRel, latestTag string) {
-	cols, _, err := h.db.ListCollections(store.CollectionFilter{
+func (h *Handler) collectionCoverCandidates(ctx context.Context, scope collectionsCoverScope) (sources []coverSource, latestRel, latestTag string) {
+	cols, _, err := h.db.ListCollections(ctx, store.CollectionFilter{
 		LibraryIDs:    scope.libIDs,
 		MaxRating:     scope.maxRating,
 		IncludeAuto:   h.collectionsAutoEnabled(),
@@ -89,7 +90,7 @@ func (h *Handler) collectionCoverCandidates(scope collectionsCoverScope) (source
 	}
 	fallback := map[string]store.CollectionArtwork{}
 	if len(missing) > 0 {
-		if m, ferr := h.db.CollectionFallbackArtwork(missing, scope.libIDs, scope.maxRating); ferr == nil {
+		if m, ferr := h.db.CollectionFallbackArtwork(ctx, missing, scope.libIDs, scope.maxRating); ferr == nil {
 			fallback = m
 		}
 	}
@@ -136,7 +137,7 @@ func (h *Handler) collectionsViewArtwork(scope collectionsCoverScope) (primaryRe
 		}
 		return rel, tag, backdropRel, backdropTag
 	}
-	sources, latestRel, latestTag := h.collectionCoverCandidates(scope)
+	sources, latestRel, latestTag := h.collectionCoverCandidates(context.Background(), scope)
 	style := h.libraryCoverStyle()
 	if style != "latest" && len(sources) > 0 {
 		var rel, tag string
@@ -167,10 +168,8 @@ func (h *Handler) collectionsViewArtwork(scope collectionsCoverScope) (primaryRe
 }
 
 // minimalCollectionsPoster 生成/复用合集视图的简约封面（最新合集海报模糊压暗 + 标题）。
+// 只把解码/渲染/写文件放进 coverGenMu，读路径（签名、stat）不加锁。
 func (h *Handler) minimalCollectionsPoster(scope collectionsCoverScope, src coverSource) (string, string, error) {
-	coverGenMu.Lock()
-	defer coverGenMu.Unlock()
-
 	lib := &store.Library{ID: scope.scopeID, Name: "合集", Kind: "boxsets"}
 	meta := h.collectionsCoverTitle(scope)
 	sig := coverSignature(lib, src.item, src.full, meta)
@@ -183,6 +182,13 @@ func (h *Handler) minimalCollectionsPoster(scope collectionsCoverScope, src cove
 	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
 		return rel, sig[:12], nil
 	}
+
+	coverGenMu.Lock()
+	defer coverGenMu.Unlock()
+	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
+		return rel, sig[:12], nil
+	}
+
 	start := time.Now()
 	img, err := decodeCoverSource(src.full)
 	if err != nil {
@@ -203,9 +209,6 @@ func (h *Handler) minimalCollectionsPoster(scope collectionsCoverScope, src cove
 
 // collageCollectionsPoster 生成/复用合集视图的斜角海报墙封面（最多 9 个合集海报）。
 func (h *Handler) collageCollectionsPoster(scope collectionsCoverScope, sources []coverSource) (string, string, error) {
-	coverGenMu.Lock()
-	defer coverGenMu.Unlock()
-
 	lib := &store.Library{ID: scope.scopeID, Name: "合集", Kind: "boxsets"}
 	meta := h.collectionsCoverTitle(scope)
 	sig := collageSignature(lib, meta, sources)
@@ -218,6 +221,13 @@ func (h *Handler) collageCollectionsPoster(scope collectionsCoverScope, sources 
 	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
 		return rel, sig[:12], nil
 	}
+
+	coverGenMu.Lock()
+	defer coverGenMu.Unlock()
+	if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
+		return rel, sig[:12], nil
+	}
+
 	start := time.Now()
 	posters := make([]image.Image, 0, len(sources))
 	for _, s := range sources {
@@ -254,16 +264,16 @@ func (h *Handler) collectionsImageScope(r *http.Request) (collectionsCoverScope,
 	if tok == "" {
 		return collectionsCoverScope{scopeID: collectionsViewID}, true
 	}
-	u, err := h.db.UserByToken(tok)
+	u, err := h.db.UserByToken(r.Context(), tok)
 	if err != nil {
 		return collectionsCoverScope{}, false
 	}
-	allowed, all, err := h.allowedLibraries(u)
+	allowed, all, err := h.allowedLibraries(r.Context(), u)
 	if err != nil {
 		return collectionsCoverScope{}, false
 	}
 	libIDs, maxRating := h.collectionScope(u, allowed, all)
-	_, total, err := h.db.ListCollections(store.CollectionFilter{
+	_, total, err := h.db.ListCollections(r.Context(), store.CollectionFilter{
 		LibraryIDs:    libIDs,
 		MaxRating:     maxRating,
 		UserID:        u.ID,

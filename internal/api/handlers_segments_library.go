@@ -52,12 +52,12 @@ func (h *Handler) webSegmentLibraries(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	rules, err := h.db.ListLibrarySegmentRules()
+	rules, err := h.db.ListLibrarySegmentRules(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -78,7 +78,7 @@ func (h *Handler) webSaveSegmentLibrary(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	libID := strings.TrimSpace(r.PathValue("libraryId"))
-	lib, err := h.db.GetLibrary(libID)
+	lib, err := h.db.GetLibrary(r.Context(), libID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
@@ -93,7 +93,7 @@ func (h *Handler) webSaveSegmentLibrary(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := h.db.SaveLibrarySegmentRule(rule); err != nil {
+	if err := h.db.SaveLibrarySegmentRule(r.Context(), rule); err != nil {
 		writeError(w, http.StatusInternalServerError, "save failed")
 		return
 	}
@@ -112,12 +112,12 @@ func (h *Handler) webDeleteSegmentLibrary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	libID := strings.TrimSpace(r.PathValue("libraryId"))
-	lib, err := h.db.GetLibrary(libID)
+	lib, err := h.db.GetLibrary(r.Context(), libID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
 	}
-	if err := h.db.DeleteLibrarySegmentRule(libID); err != nil {
+	if err := h.db.DeleteLibrarySegmentRule(r.Context(), libID); err != nil {
 		writeError(w, http.StatusInternalServerError, "delete failed")
 		return
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -65,17 +66,17 @@ func TestYambyStreamIsProxied(t *testing.T) {
 	defer upstream.Close()
 
 	f := newUserFixtureWithConfig(t, func(c *config.Config) { c.ProxyYamby = true })
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm",
 		URL: upstream.URL + "/movie.mkv", Container: "mkv", FileName: "movie.mkv",
 	}); err != nil {
@@ -112,7 +113,7 @@ func TestYambyStreamIsProxied(t *testing.T) {
 
 func TestSubtitleStream(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,13 +126,13 @@ func TestSubtitleStream(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "movie.chs.ass"), []byte("[Script Info]\nTitle: test"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: strmPath, URL: "http://example",
 		Container: "mkv", FileName: "movie.mkv",
 	}); err != nil {
@@ -164,7 +165,7 @@ func TestSubtitleStream(t *testing.T) {
 	}
 
 	// 探测完成后容器轨道会多出来，外挂字幕序号不能跟着往后挪。
-	if err := f.env.db.ReplaceMediaStreams("src1", []store.MediaStream{
+	if err := f.env.db.ReplaceMediaStreams(context.Background(), "src1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264"},
 		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2},
 	}); err != nil {
@@ -196,18 +197,18 @@ func TestSubtitleStream(t *testing.T) {
 
 func TestPlaybackInfoRequestedSourceFirst(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"src1", "src2"} {
-		if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+		if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 			ID: id, ItemID: "m1", StrmPath: "/strm/" + id + ".strm",
 			URL: "http://example/" + id, Container: "mkv", FileName: id + ".mkv",
 			SortRank: 0,
@@ -235,18 +236,18 @@ func TestPlaybackInfoRequestedSourceFirst(t *testing.T) {
 // 后 Path 必须回 STRM 原始地址；Yamby/爆米花仍要相对地址，否则拼坏。
 func TestMediaPathStrmReturnsRawStrmURL(t *testing.T) {
 	f := newUserFixtureWithConfig(t, func(c *config.Config) { c.MediaPathStrm = "true" })
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	const raw = "http://192.168.50.10:16868/strm/115/drive?drive_id=5&pickcode=abc&file_name=x.mp4"
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: raw,
 		Container: "mp4", FileName: "m1.mp4",
 	}); err != nil {
@@ -318,18 +319,18 @@ func TestMediaPathStrmReturnsRawStrmURL(t *testing.T) {
 // 会拿到连不上的内网地址。
 func TestMediaPathStrmAutoByForwardedHost(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	const raw = "http://192.168.50.10:16868/strm/115/drive?pickcode=abc"
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: raw,
 		Container: "mp4", FileName: "m1.mp4",
 	}); err != nil {
@@ -383,17 +384,17 @@ func TestMediaPathStrmKeepsProxyHostOverInternalURL(t *testing.T) {
 	f := newUserFixtureWithConfig(t, func(c *config.Config) {
 		c.InternalURL = "http://192.168.50.10:888"
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm",
 		URL:       "http://192.168.50.10:16868/strm/115/drive?pickcode=abc",
 		Container: "mp4", FileName: "m1.mp4",
@@ -433,18 +434,18 @@ func TestMediaPathStrmGuidesPrivateDirectToProxy(t *testing.T) {
 	f := newUserFixtureWithConfig(t, func(c *config.Config) {
 		c.InternalURL = "http://192.168.50.10:1886"
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	const raw = "http://192.168.50.10:16868/strm/115/drive?pickcode=abc"
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: raw,
 		Container: "mp4", FileName: "m1.mp4",
 	}); err != nil {
@@ -500,18 +501,18 @@ func TestMediaPathStrmProxyHostList(t *testing.T) {
 	f := newUserFixtureWithConfig(t, func(c *config.Config) {
 		c.ProxyHosts = []string{"ps.example.com"}
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	const raw = "http://192.168.50.10:16868/strm/115/drive?pickcode=abc"
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: raw,
 		Container: "mp4", FileName: "m1.mp4",
 	}); err != nil {
@@ -561,17 +562,17 @@ func TestMediaPathStrmProxyHostList(t *testing.T) {
 // 时不带 X-Emby-Device-Id。LiMe 把它拼进播放 URL，反代就能识别第二个设备。
 func TestStreamURLCarriesDeviceID(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm",
 		URL: "http://example", Container: "mp4", FileName: "m1.mp4",
 	}); err != nil {
@@ -619,23 +620,23 @@ func TestSourceDisplayNameFallback(t *testing.T) {
 // "none are playable by this device"（Yamby/ExoPlayer）。
 func TestEmbeddedCoverNotReturnedAsVideo(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm",
 		URL: "http://example", Container: "mkv", FileName: "m1.mkv",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.ReplaceMediaStreams("src1", []store.MediaStream{
+	if err := f.env.db.ReplaceMediaStreams(context.Background(), "src1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Width: 1920, Height: 1080, FrameRate: 24},
 		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2},
 		{Index: 2, Type: "Video", Codec: "mjpeg", Width: 640, Height: 360},

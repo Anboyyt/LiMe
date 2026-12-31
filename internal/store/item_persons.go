@@ -1,6 +1,9 @@
 package store
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 const (
 	itemPersonsBackfillKey      = "item_persons_backfill"
@@ -10,14 +13,14 @@ const (
 // BackfillItemPersonActors 给老库补 is_actor 标记。
 // 迁移只能把已有行默认成 1，这里按 items.people 的 Type 重新算一遍：
 // 导演/编剧等非演员行置 0，演员行置 1，/Persons 随后只返回演员。
-func (d *DB) BackfillItemPersonActors() (int, error) {
-	if v, err := d.GetSetting(itemPersonsActorBackfillKey); err == nil && v == "done" {
+func (d *DB) BackfillItemPersonActors(ctx context.Context) (int, error) {
+	if v, err := d.GetSetting(ctx, itemPersonsActorBackfillKey); err == nil && v == "done" {
 		return 0, nil
 	}
 	total := 0
 	lastID := ""
 	for {
-		ids, err := d.itemIDsWithPeopleAfter(lastID, 400)
+		ids, err := d.itemIDsWithPeopleAfter(ctx, lastID, 400)
 		if err != nil {
 			return total, err
 		}
@@ -31,15 +34,15 @@ func (d *DB) BackfillItemPersonActors() (int, error) {
 		}
 		in := placeholders(len(ids))
 
-		tx, err := d.Begin()
+		tx, err := d.BeginTx(ctx, nil)
 		if err != nil {
 			return total, err
 		}
-		if _, err := tx.Exec(`UPDATE item_persons SET is_actor = 0 WHERE item_id IN (`+in+`)`, args...); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE item_persons SET is_actor = 0 WHERE item_id IN (`+in+`)`, args...); err != nil {
 			_ = tx.Rollback()
 			return total, err
 		}
-		res, err := tx.Exec(`
+		res, err := tx.ExecContext(ctx, `
 INSERT INTO item_persons (item_id, name, name_lower, is_actor)
 SELECT i.id,
        MIN(TRIM(json_extract(p.value, '$.Name'))),
@@ -63,7 +66,7 @@ ON CONFLICT(item_id, name_lower) DO UPDATE SET is_actor = 1`, args...)
 			return total, err
 		}
 	}
-	if err := d.SetSetting(itemPersonsActorBackfillKey, "done"); err != nil {
+	if err := d.SetSetting(ctx, itemPersonsActorBackfillKey, "done"); err != nil {
 		return total, err
 	}
 	return total, nil
@@ -76,7 +79,7 @@ ON CONFLICT(item_id, name_lower) DO UPDATE SET is_actor = 1`, args...)
 // SELECT 里按 name_lower 聚合，是因为 SQLite 的 UPSERT 触发 AFTER UPDATE 时，
 // 同一条 INSERT OR IGNORE ... SELECT 里的重复行仍可能报 UNIQUE 错误
 // （people 里存在同名但大小写不同的演员时就会触发）。
-func (d *DB) EnsureItemPersonsIndex() error {
+func (d *DB) EnsureItemPersonsIndex(ctx context.Context) error {
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS item_persons_ai`,
 		`CREATE TRIGGER item_persons_ai AFTER INSERT ON items
@@ -114,7 +117,7 @@ BEGIN
 END`,
 	}
 	for _, s := range stmts {
-		if _, err := d.Exec(s); err != nil {
+		if _, err := d.ExecContext(ctx, s); err != nil {
 			return err
 		}
 	}
@@ -123,15 +126,15 @@ END`,
 
 // BackfillItemPersons 把已有条目的 people JSON 展开进 item_persons。
 // 迁移只建表，不阻塞启动；这里用 keyset 分批，避免一次性把几十万行读进内存。
-func (d *DB) BackfillItemPersons() (int, error) {
-	if v, err := d.GetSetting(itemPersonsBackfillKey); err == nil && v == "done" {
+func (d *DB) BackfillItemPersons(ctx context.Context) (int, error) {
+	if v, err := d.GetSetting(ctx, itemPersonsBackfillKey); err == nil && v == "done" {
 		return 0, nil
 	}
 
 	total := 0
 	lastID := ""
 	for {
-		ids, err := d.itemIDsWithPeopleAfter(lastID, 400)
+		ids, err := d.itemIDsWithPeopleAfter(ctx, lastID, 400)
 		if err != nil {
 			return total, err
 		}
@@ -144,7 +147,7 @@ func (d *DB) BackfillItemPersons() (int, error) {
 		for _, id := range ids {
 			args = append(args, id)
 		}
-		res, err := d.Exec(`
+		res, err := d.ExecContext(ctx, `
 INSERT OR IGNORE INTO item_persons (item_id, name, name_lower)
 SELECT i.id,
        TRIM(json_extract(p.value, '$.Name')),
@@ -159,14 +162,14 @@ WHERE i.id IN (`+placeholders(len(ids))+`)
 			total += int(n)
 		}
 	}
-	if err := d.SetSetting(itemPersonsBackfillKey, "done"); err != nil {
+	if err := d.SetSetting(ctx, itemPersonsBackfillKey, "done"); err != nil {
 		return total, err
 	}
 	return total, nil
 }
 
-func (d *DB) itemIDsWithPeopleAfter(after string, limit int) ([]string, error) {
-	rows, err := d.Query(`
+func (d *DB) itemIDsWithPeopleAfter(ctx context.Context, after string, limit int) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT id FROM items
 WHERE people <> '' AND id > ?
 ORDER BY id LIMIT ?`, after, limit)

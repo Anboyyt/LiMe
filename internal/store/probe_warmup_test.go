@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -12,13 +13,13 @@ func TestSourcesForProbeWarmup(t *testing.T) {
 
 	now := time.Now()
 	// 新条目：应该被预热
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "new1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "新电影", SortName: "新电影", CreatedAt: now.Add(-time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-new", ItemID: "new1", URL: "http://example/1", ProbeStatus: "none",
 	}); err != nil {
 		t.Fatal(err)
@@ -27,31 +28,31 @@ func TestSourcesForProbeWarmup(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET created_at = ? WHERE id = 'e1'`, now.Add(-90*24*time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-progress", ItemID: "e1", URL: "http://example/2", ProbeStatus: "none",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "e1", 1200, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 1200, false); err != nil {
 		t.Fatal(err)
 	}
 	// 老条目无进度：不该被预热
 	if _, err := db.Exec(`UPDATE items SET created_at = ? WHERE id = 'e2'`, now.Add(-90*24*time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-old", ItemID: "e2", URL: "http://example/3", ProbeStatus: "none",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// 已探测：不该再出现
-	if err := db.UpsertMediaSource(&MediaSource{
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
 		ID: "src-done", ItemID: "m1", URL: "http://example/4", ProbeStatus: "done",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.SourcesForProbeWarmup(now.Add(-7*24*time.Hour).Unix(), 10, "recent")
+	srcs, err := db.SourcesForProbeWarmup(context.Background(), now.Add(-7*24*time.Hour).Unix(), 10, "recent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,15 +78,15 @@ func TestSourcesForProbeWarmupFavorites(t *testing.T) {
 		{ID: "src-ep2", ItemID: "e2", URL: "http://example/e2", ProbeStatus: "none"},
 		{ID: "src-movie", ItemID: "m1", URL: "http://example/m1", ProbeStatus: "none"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// 收藏 s1 -> e1/e2 都应入选；m1 未收藏不选
-	if err := db.SetFavorite("u1", "s1", true); err != nil {
+	if err := db.SetFavorite(context.Background(), "u1", "s1", true); err != nil {
 		t.Fatal(err)
 	}
-	srcs, err := db.SourcesForProbeWarmup(0, 10, "favorites")
+	srcs, err := db.SourcesForProbeWarmup(context.Background(), 0, 10, "favorites")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +99,7 @@ func TestSourcesForProbeWarmupFavorites(t *testing.T) {
 	}
 
 	// 全库范围（since=0, favoriteOnly=false）三个都在
-	srcs, err = db.SourcesForProbeWarmup(0, 10, "all")
+	srcs, err = db.SourcesForProbeWarmup(context.Background(), 0, 10, "all")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,16 +118,16 @@ func TestSourcesForProbeWarmupWatching(t *testing.T) {
 		{ID: "src-ep2", ItemID: "e2", URL: "http://example/e2", ProbeStatus: "none"},
 		{ID: "src-movie", ItemID: "m1", URL: "http://example/m1", ProbeStatus: "none"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// e1 有观看进度 -> s1 算在追
-	if err := db.UpsertPlaystate("u1", "e1", 1200, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 1200, false); err != nil {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.SourcesForProbeWarmup(0, 10, "watching")
+	srcs, err := db.SourcesForProbeWarmup(context.Background(), 0, 10, "watching")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestSourcesForProbeWarmupWatching(t *testing.T) {
 	}
 
 	// 只看收藏时，未收藏的剧集不应出现
-	srcs, err = db.SourcesForProbeWarmup(0, 10, "favorites")
+	srcs, err = db.SourcesForProbeWarmup(context.Background(), 0, 10, "favorites")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestSourcesForProbeWarmupWatchingRecent(t *testing.T) {
 	seedPlaybackFixture(t, db) // s1 + e1/e2 + m1
 
 	now := time.Now()
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m-old", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "老电影", SortName: "老电影", CreatedAt: now.Add(-90 * 24 * time.Hour),
 	}); err != nil {
@@ -169,7 +170,7 @@ func TestSourcesForProbeWarmupWatchingRecent(t *testing.T) {
 		{ID: "src-movie", ItemID: "m1", URL: "http://example/m1", ProbeStatus: "none"},
 		{ID: "src-old", ItemID: "m-old", URL: "http://example/old", ProbeStatus: "none"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -179,12 +180,12 @@ func TestSourcesForProbeWarmupWatchingRecent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// e1 有观看进度 -> s1 算在追
-	if err := db.UpsertPlaystate("u1", "e1", 1200, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 1200, false); err != nil {
 		t.Fatal(err)
 	}
 
 	since := now.Add(-7 * 24 * time.Hour).Unix()
-	srcs, err := db.SourcesForProbeWarmup(since, 10, "watching_recent")
+	srcs, err := db.SourcesForProbeWarmup(context.Background(), since, 10, "watching_recent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestSourcesForProbeWarmupWatchingRecent(t *testing.T) {
 	}
 
 	// 旧范围的语义不变：不包含未收藏、未在追的刚入库电影
-	srcs, err = db.SourcesForProbeWarmup(0, 10, "watching")
+	srcs, err = db.SourcesForProbeWarmup(context.Background(), 0, 10, "watching")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestSourcesRecentIngest(t *testing.T) {
 		{ID: "src-old", ItemID: "e1", URL: "http://example/old", ProbeStatus: "none"},
 		{ID: "src-done", ItemID: "e2", URL: "http://example/done", ProbeStatus: "done"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -231,7 +232,7 @@ func TestSourcesRecentIngest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.SourcesRecentIngest(now.Add(-24*time.Hour).Unix(), 10)
+	srcs, err := db.SourcesRecentIngest(context.Background(), now.Add(-24*time.Hour).Unix(), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,11 +284,11 @@ func TestSourcesForSeriesWarm(t *testing.T) {
 		{ID: "s2", ItemID: "e2", URL: "http://example/2", ProbeStatus: "none"},
 		{ID: "s1", ItemID: "e1", URL: "http://example/1", ProbeStatus: "none"},
 	} {
-		if err := db.UpsertMediaSource(src); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), src); err != nil {
 			t.Fatal(err)
 		}
 	}
-	srcs, err := db.SourcesForSeriesWarm("s1", 10)
+	srcs, err := db.SourcesForSeriesWarm(context.Background(), "s1", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +300,7 @@ func TestSourcesForSeriesWarm(t *testing.T) {
 	if _, err := db.Exec(`UPDATE media_sources SET probe_status='done' WHERE id='s1'`); err != nil {
 		t.Fatal(err)
 	}
-	srcs, err = db.SourcesForSeriesWarm("s1", 10)
+	srcs, err = db.SourcesForSeriesWarm(context.Background(), "s1", 10)
 	if err != nil || len(srcs) != 1 || srcs[0].ID != "s2" {
 		t.Fatalf("after done = %v, %v", srcs, err)
 	}
@@ -315,7 +316,7 @@ func TestSourcesForProbeWarmupRetriesFailedAfterCooldown(t *testing.T) {
 		{ID: "src-fail-old", ItemID: "m1", URL: "http://example/old", ProbeStatus: "failed"},
 		{ID: "src-fail-new", ItemID: "e1", URL: "http://example/new", ProbeStatus: "failed"},
 	} {
-		if err := db.UpsertMediaSource(s); err != nil {
+		if err := db.UpsertMediaSource(context.Background(), s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -326,7 +327,7 @@ func TestSourcesForProbeWarmupRetriesFailedAfterCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srcs, err := db.SourcesForProbeWarmup(0, 10, "all")
+	srcs, err := db.SourcesForProbeWarmup(context.Background(), 0, 10, "all")
 	if err != nil {
 		t.Fatal(err)
 	}

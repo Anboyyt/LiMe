@@ -27,8 +27,22 @@ func (h *Handler) webLogs(w http.ResponseWriter, r *http.Request) {
 		limit = 5000
 	}
 	level, debugUntil := logbuf.LevelState()
+	// 面板「自动跟随」把最后一条的 Time 原样带回来做增量拉取；格式不合法就当没传，不报 500。
+	var after time.Time
+	if raw := strings.TrimSpace(v.Get("after")); raw != "" {
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			after = t
+		}
+	}
+	entries := logbuf.Default().Query(logbuf.Filter{
+		Limit:     limit,
+		Level:     v.Get("level"),
+		Component: v.Get("component"),
+		Q:         v.Get("q"),
+		After:     after,
+	})
 	out := map[string]any{
-		"Entries":    logbuf.Default().Snapshot(limit, v.Get("level")),
+		"Entries":    entries,
 		"ServerTime": time.Now().UTC().Format(time.RFC3339Nano),
 		"Level":      level,
 		"LogDir":     h.cfg.LogDir,
@@ -102,7 +116,7 @@ func (h *Handler) webLogsExport(w http.ResponseWriter, r *http.Request) {
 		scanStatus["scrape"] = h.scraper.Status()
 	}
 	libCount := 0
-	if libs, err := h.db.ListLibraries(); err == nil {
+	if libs, err := h.db.ListLibraries(r.Context()); err == nil {
 		libCount = len(libs)
 	}
 	levelName, debugUntil := logbuf.LevelState()
@@ -131,7 +145,7 @@ func (h *Handler) webLogsExport(w http.ResponseWriter, r *http.Request) {
 		fileLog = "（没有文件日志。可能未启用 LIME_LOG_FILE_MB，或日志目录不可写。）\n"
 	}
 	writeZipFile(zw, "logs-file.txt", fileLog)
-	if runs, err := h.db.TaskRuns(100); err == nil {
+	if runs, err := h.db.TaskRuns(r.Context(), 100); err == nil {
 		raw, _ := json.MarshalIndent(runs, "", "  ")
 		writeZipFile(zw, "tasks.json", string(raw))
 	}

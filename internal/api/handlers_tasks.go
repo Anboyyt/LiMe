@@ -28,7 +28,7 @@ func (h *Handler) webTaskHistory(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	runs, err := h.db.TaskRuns(limit)
+	runs, err := h.db.TaskRuns(r.Context(), limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -149,7 +149,7 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 // lastTaskRuns 取最近执行记录，按 kind 保留最新一条做「上次结果」。
 func (h *Handler) lastTaskRuns() map[string]store.TaskRun {
 	lastByKind := map[string]store.TaskRun{}
-	if runs, err := h.db.TaskRuns(60); err == nil {
+	if runs, err := h.db.TaskRuns(context.Background(), 60); err == nil {
 		for _, run := range runs {
 			if _, ok := lastByKind[run.Kind]; !ok {
 				lastByKind[run.Kind] = run
@@ -213,7 +213,7 @@ func (h *Handler) appendScanTask(tasks []taskActivity, now time.Time) []taskActi
 		detail = scanLastDetail(st)
 	}
 	at := h.cfg.ScanDailyAt
-	if v, err := h.db.GetSetting("scan_daily_at"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "scan_daily_at"); err == nil && v != "" {
 		at = v
 	}
 	var actions []taskAction
@@ -304,7 +304,7 @@ func (h *Handler) appendScrapeTask(tasks []taskActivity, now time.Time) []taskAc
 		detail = fmt.Sprintf("上次处理 %d 条", st.Processed)
 	}
 	at := h.cfg.ScrapeDailyAt
-	if v, err := h.db.GetSetting("scrape_daily_at"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "scrape_daily_at"); err == nil && v != "" {
 		at = v
 	}
 	var actions []taskAction
@@ -457,7 +457,7 @@ func joinDetail(head, tail string) string {
 // 关闭时也保留这一行：用户要能直接在概览里打开/关闭，并看到待分析量和队列进度。
 func (h *Handler) appendSegmentTask(tasks []taskActivity) []taskActivity {
 	enabled := h.segmentExtractEnabled()
-	counts, _ := h.db.SegmentTargetCounts()
+	counts, _ := h.db.SegmentTargetCounts(context.Background())
 	queued := counts["queued"]
 	runningTargets := counts["running"]
 	done := counts["done"]
@@ -562,7 +562,7 @@ func segmentTaskParts(h *Handler, c segmentTaskCounts, fp probe.FingerprintStatu
 }
 
 func fingerprintRunningLabel(h *Handler, fp probe.FingerprintStatus) string {
-	if it, err := h.db.GetItem(fp.SeriesID); err == nil && it != nil && it.Name != "" {
+	if it, err := h.db.GetItem(context.Background(), fp.SeriesID); err == nil && it != nil && it.Name != "" {
 		return fmt.Sprintf("指纹分析中《%s》第 %d 季", it.Name, fp.Season)
 	}
 	if fp.Season > 0 {
@@ -623,7 +623,7 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity, now time.Time) []tas
 		schedule, nextRun := "", int64(0)
 		if bf.key == "collection" {
 			colAt := DefaultCollectionDailyAt
-			if v, err := h.db.GetSetting("collection_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+			if v, err := h.db.GetSetting(context.Background(), "collection_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 				colAt = v
 			}
 			action := taskAction{Key: "disable", Label: "关闭定时"}
@@ -647,7 +647,7 @@ func (h *Handler) appendBackfillTasks(tasks []taskActivity, now time.Time) []tas
 // appendBackupTask 追加数据库备份行。
 func (h *Handler) appendBackupTask(tasks []taskActivity, now time.Time, lastByKind map[string]store.TaskRun) []taskActivity {
 	backupAt := h.cfg.BackupDailyAt
-	if v, err := h.db.GetSetting("backup_daily_at"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "backup_daily_at"); err == nil && v != "" {
 		backupAt = v
 	}
 	bState := "idle"
@@ -675,7 +675,7 @@ func (h *Handler) appendBackupTask(tasks []taskActivity, now time.Time, lastByKi
 // appendCoverTask 追加库封面预生成行。
 func (h *Handler) appendCoverTask(tasks []taskActivity, now time.Time, lastByKind map[string]store.TaskRun) []taskActivity {
 	coverAt := DefaultCoverDailyAt
-	if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := h.db.GetSetting(context.Background(), "cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 		coverAt = v
 	}
 	state, detail := "idle", ""
@@ -859,7 +859,7 @@ func (h *Handler) taskActionProbe(w http.ResponseWriter, _, action string) bool 
 	case "pause", "resume":
 		paused := action == "pause"
 		h.prober.SetPaused(paused)
-		if err := h.db.SetSetting("probe_paused", strconv.FormatBool(paused)); err != nil {
+		if err := h.db.SetSetting(context.Background(), "probe_paused", strconv.FormatBool(paused)); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 	case "start", "probe-full-start":
@@ -909,7 +909,7 @@ func (h *Handler) taskActionCollection(w http.ResponseWriter, _, action string) 
 	switch action {
 	case "enable", "disable":
 		// 定时开关不依赖 TMDB Key，允许随时启停。
-		return h.toggleCollectionDaily(w, action == "enable")
+		return h.toggleCollectionDaily(context.Background(), w, action == "enable")
 	}
 	if !h.scraper.Enabled() {
 		return failTask(w, http.StatusBadRequest, "未配置 TMDB Key")
@@ -934,27 +934,27 @@ func (h *Handler) taskActionCollection(w http.ResponseWriter, _, action string) 
 
 // toggleCollectionDaily 开启/关闭合集每日定时回填；关闭时记住原时间，
 // 重新开启时恢复自定义档期（和备份、封面定时同一套逻辑）。
-func (h *Handler) toggleCollectionDaily(w http.ResponseWriter, enable bool) bool {
+func (h *Handler) toggleCollectionDaily(ctx context.Context, w http.ResponseWriter, enable bool) bool {
 	if !enable {
 		cur := DefaultCollectionDailyAt
-		if v, err := h.db.GetSetting("collection_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+		if v, err := h.db.GetSetting(ctx, "collection_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 			cur = strings.TrimSpace(v)
 		}
 		if cur != "" && !strings.EqualFold(cur, "off") {
-			_ = h.db.SetSetting(collectionAtPrevKey, cur)
+			_ = h.db.SetSetting(ctx, collectionAtPrevKey, cur)
 		}
-		if err := h.db.SetSetting("collection_daily_at", "off"); err != nil {
+		if err := h.db.SetSetting(ctx, "collection_daily_at", "off"); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 		return true
 	}
 	at := DefaultCollectionDailyAt
-	if v, err := h.db.GetSetting(collectionAtPrevKey); err == nil {
+	if v, err := h.db.GetSetting(ctx, collectionAtPrevKey); err == nil {
 		if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
 			at = v
 		}
 	}
-	if err := h.db.SetSetting("collection_daily_at", at); err != nil {
+	if err := h.db.SetSetting(ctx, "collection_daily_at", at); err != nil {
 		return failTask(w, http.StatusInternalServerError, err.Error())
 	}
 	return true
@@ -1027,7 +1027,7 @@ func (h *Handler) taskActionSegment(w http.ResponseWriter, _, action string) boo
 	switch action {
 	case "enable", "disable":
 		on := action == "enable"
-		if err := h.db.SetSetting("segment_extract", strconv.FormatBool(on)); err != nil {
+		if err := h.db.SetSetting(context.Background(), "segment_extract", strconv.FormatBool(on)); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 		if h.prober != nil {
@@ -1059,23 +1059,23 @@ func (h *Handler) taskActionBackup(w http.ResponseWriter, _, action string) bool
 		}()
 	case "disable":
 		cur := h.cfg.BackupDailyAt
-		if v, err := h.db.GetSetting("backup_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+		if v, err := h.db.GetSetting(context.Background(), "backup_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 			cur = strings.TrimSpace(v)
 		}
 		if cur != "" && !strings.EqualFold(cur, "off") {
-			_ = h.db.SetSetting(backupAtPrevKey, cur)
+			_ = h.db.SetSetting(context.Background(), backupAtPrevKey, cur)
 		}
-		if err := h.db.SetSetting("backup_daily_at", "off"); err != nil {
+		if err := h.db.SetSetting(context.Background(), "backup_daily_at", "off"); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 	case "enable":
 		at := "01:30"
-		if v, err := h.db.GetSetting(backupAtPrevKey); err == nil {
+		if v, err := h.db.GetSetting(context.Background(), backupAtPrevKey); err == nil {
 			if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
 				at = v
 			}
 		}
-		if err := h.db.SetSetting("backup_daily_at", at); err != nil {
+		if err := h.db.SetSetting(context.Background(), "backup_daily_at", at); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 	default:
@@ -1090,23 +1090,23 @@ func (h *Handler) taskActionCovers(w http.ResponseWriter, _, action string) bool
 		go h.RunPreGenerateCovers("手动")
 	case "disable":
 		cur := DefaultCoverDailyAt
-		if v, err := h.db.GetSetting("cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
+		if v, err := h.db.GetSetting(context.Background(), "cover_daily_at"); err == nil && strings.TrimSpace(v) != "" {
 			cur = strings.TrimSpace(v)
 		}
 		if cur != "" && !strings.EqualFold(cur, "off") {
-			_ = h.db.SetSetting(coverAtPrevKey, cur)
+			_ = h.db.SetSetting(context.Background(), coverAtPrevKey, cur)
 		}
-		if err := h.db.SetSetting("cover_daily_at", "off"); err != nil {
+		if err := h.db.SetSetting(context.Background(), "cover_daily_at", "off"); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 	case "enable":
 		at := DefaultCoverDailyAt
-		if v, err := h.db.GetSetting(coverAtPrevKey); err == nil {
+		if v, err := h.db.GetSetting(context.Background(), coverAtPrevKey); err == nil {
 			if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, "off") {
 				at = v
 			}
 		}
-		if err := h.db.SetSetting("cover_daily_at", at); err != nil {
+		if err := h.db.SetSetting(context.Background(), "cover_daily_at", at); err != nil {
 			return failTask(w, http.StatusInternalServerError, err.Error())
 		}
 	default:

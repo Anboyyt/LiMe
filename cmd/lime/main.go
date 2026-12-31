@@ -137,24 +137,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	logbuf.SetBaseLevel(logbuf.ParseLevel(cfg.LogLevel))
-	var logFile *logbuf.RotatingWriter
-	sinks := []io.Writer{os.Stdout}
-	if cfg.LogFileMB > 0 {
-		f, err := logbuf.NewRotatingWriter(cfg.LogDir, int64(cfg.LogFileMB)<<20, cfg.LogKeep)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "open log file: %v\n", err)
-		} else {
-			logFile = f
-			defer func() { _ = logFile.Close() }()
-			sinks = append(sinks, f)
-		}
+	// 进程级 ctx：SIGINT/SIGTERM 时取消。HTTP 优雅退出、扫描/探测/刮削、
+	// 定时任务以及所有 store 查询都派生自它，退出时不再有查询悬在写锁上。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	baseLogger, logFile := setupLogging(cfg)
+	if logFile != nil {
+		defer func() { _ = logFile.Close() }()
 	}
-	textLog := slog.NewTextHandler(io.MultiWriter(sinks...), &slog.HandlerOptions{Level: logbuf.LevelVar()})
-	logger := slog.New(logbuf.NewHandler(textLog, logbuf.Default()))
-	slog.SetDefault(logger)
-	baseLogger := logger
-	logger = logger.With("component", "startup")
+	logger := baseLogger.With("component", "startup")
 	if logFile != nil {
 		logger.Info("file log enabled", "event", "log.file", "dir", cfg.LogDir,
 			"max_mb", cfg.LogFileMB, "keep", cfg.LogKeep)
@@ -171,162 +163,35 @@ func main() {
 		"realtime", cfg.RealtimeMonitor, "probe", cfg.ProbeEnabled,
 		"scrape", len(cfg.TMDBAPIKeys) > 0, "backup_at", cfg.BackupDailyAt)
 
-	db, err := store.Open(dbPath, store.OpenOptions{
-		CacheMB: cfg.SQLiteCacheMB,
-		MmapMB:  cfg.SQLiteMmapMB,
-	})
+	db, err := openDatabase(ctx, dbPath, cfg, logger)
 	if err != nil {
-		logger.Error("open database", "err", err)
-		os.Exit(1) //nolint:gocritic // 启动期失败直接退出；defer 的日志关闭由 OS 回收
+		logger.Error("init database", "err", err)
+		os.Exit(1) //nolint:gocritic // 启动期失败直接退出；defer 的资源关闭由 OS 回收
 	}
 	defer func() { _ = db.Close() }()
-
-	logger.Info("database migrating", "event", "db.migrate.start")
-	migrateStart := time.Now()
-	if err := db.Migrate(); err != nil {
-		logger.Error("migrate", "event", "db.migrate.error", "err", err)
-		os.Exit(1)
-	}
-	logger.Info("database ready", "event", "db.migrate.done",
-		"dur", time.Since(migrateStart).Round(time.Millisecond).String())
 	// 历史数据修复/清理（已播回填、tombstone、孤儿条目）放到后台独占任务执行，
 	// 不阻塞 HTTP 启动；具体见 runStartupMaintenance。
 
-	// 清理不发 Stopped 的客户端留下的僵尸会话，以及 90 天前的卡顿记录。
-	purgeOld := func() {
-		_, _ = db.PurgeStalePlaybackSessions(time.Now().Add(-store.PlaybackSessionRetention))
-		_, _ = db.PurgePlaybackStalls(time.Now().Add(-90 * 24 * time.Hour).Unix())
-	}
-	purgeOld()
-	go func() {
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			purgeOld()
-		}
-	}()
-	// 搜索索引首次/版本变化重建要扫全库，放后台执行；重建完成前搜索自动退回 LIKE，
-	// 不再挡住 HTTP 启动。
-	go func() {
-		if rebuilt, err := db.EnsureSearchIndex(); err != nil {
-			logger.Warn("search index unavailable, fallback to LIKE", "err", err)
-		} else if rebuilt {
-			logger.Info("search index built")
-		}
-	}()
-	if err := db.EnsureItemPersonsIndex(); err != nil {
-		logger.Warn("item persons index unavailable", "err", err)
-	}
-	if err := db.EnsureItemGenresIndex(); err != nil {
-		logger.Warn("item genres index unavailable", "err", err)
-	}
-	// 老库升级后的补数据任务放后台：100 万条目时拼音/评分/persons 可能要几分钟，
-	// 不能卡住 HTTP 启动。它们和启动扫描都是批量写，必须等扫描结束再跑，
-	// 否则两边抢 SQLite 唯一写锁，扫描批次会因 busy_timeout 静默失败。
-	// 具体排队顺序见下面 monitor 创建后的 waitStartupIO。
-	scanDone := make(chan struct{})
+	startPeriodicPurge(ctx, db)
+	startSearchIndexRebuild(ctx, db, logger)
 
-	if err := db.EnsureAdmin(cfg.AdminUser, cfg.AdminPass); err != nil {
-		logger.Error("ensure admin", "err", err)
-		os.Exit(1)
-	}
-
-	// 只在数据库还没有库时用环境变量初始化；之后以面板管理为准，
-	// 这样面板里改名/删除的库不会在重启后被 LIME_LIBRARIES 覆盖回来。
-	existing, err := db.ListLibraries()
+	libs, err := seedLibraries(ctx, cfg, db, logger)
 	if err != nil {
-		logger.Error("list libraries", "err", err)
+		logger.Error("init libraries", "err", err)
 		os.Exit(1)
 	}
-	if len(existing) == 0 {
-		specs := cfg.Libraries
-		if len(specs) == 0 {
-			// 没配 LIME_LIBRARIES 时按挂载目录自动建库：一级子目录
-			// 当作分类（电影/剧集/动漫…），目录名用于推断类型。
-			specs = autoDetectLibraries(cfg.LibraryRoots)
-			for _, spec := range specs {
-				logger.Info("library auto-detected", "name", spec.Name, "paths", strings.Join(spec.Paths, ","), "kind", spec.Kind)
-			}
-		}
-		for _, spec := range specs {
-			paths := spec.Paths
-			if len(paths) == 0 && spec.Path != "" {
-				paths = []string{spec.Path}
-			}
-			if len(paths) == 0 {
-				continue
-			}
-			var lib *store.Library
-			if len(paths) == 1 {
-				lib, err = db.UpsertLibrary(spec.Name, paths[0], spec.Kind)
-			} else {
-				lib, err = db.CreateLibrary(spec.Name, paths, spec.Kind)
-			}
-			if err != nil {
-				logger.Error("register library", "name", spec.Name, "paths", strings.Join(paths, ","), "err", err)
-				continue
-			}
-			logger.Info("library registered", "name", lib.Name, "paths", strings.Join(lib.Paths, ","), "kind", lib.Kind)
-		}
-	} else if len(cfg.Libraries) > 0 {
-		logger.Info("libraries managed in database; LIME_LIBRARIES seeding skipped", "count", len(existing))
-	}
-	libs, err := db.ListLibraries()
-	if err != nil {
-		logger.Error("list libraries", "err", err)
-		os.Exit(1)
-	}
-	// 库路径实际不存在时（常见于 compose 里路径拼错或没挂上）提前告警，
-	// 避免扫描完 0 条才发现。嵌套在只读挂载下的情况容器根本起不来，
-	// 这里管不到。
-	for _, lib := range libs {
-		paths := lib.Paths
-		if len(paths) == 0 && lib.Path != "" {
-			paths = []string{lib.Path}
-		}
-		for _, p := range paths {
-			if st, statErr := os.Stat(p); statErr != nil || !st.IsDir() {
-				logger.Warn("library path not found; check volume mount", "library", lib.Name, "path", p)
-			}
-		}
-	}
-	if len(libs) == 0 {
-		logger.Warn("no libraries configured; add one in /web/ or set LIME_LIBRARIES=\"名称|路径|类型\"")
-	}
+	applyPanelConfig(ctx, &cfg, db)
 
 	scanner := library.New(db, baseLogger)
-	// 面板里保存的运行时配置优先于环境变量。
-	if v, err := db.GetSetting("tmdb_api_keys"); err == nil && v != "" {
-		keys := make([]string, 0, 4)
-		for _, k := range strings.Split(v, "\n") {
-			if k = strings.TrimSpace(k); k != "" {
-				keys = append(keys, k)
-			}
-		}
-		if len(keys) > 0 {
-			cfg.TMDBAPIKeys = keys
-		}
-	} else if v, err := db.GetSetting("tmdb_api_key"); err == nil && v != "" {
-		// 兼容早期只存了一个 key 的版本
-		cfg.TMDBAPIKeys = []string{v}
-		cfg.TMDBAPIKey = v
-	}
-	if v, err := db.GetSetting("tmdb_proxy"); err == nil {
-		cfg.TMDBProxy = v
-	}
-
-	scraper := scrape.New(cfg, db, baseLogger)
 	// 扫描结束后核对数据库里的 images/ 图片引用是否还在；
 	// 文件被删掉的引用会清空，随后「缺图回填」/每日刮削可以重新补齐。
+	scraper := scrape.New(cfg, db, baseLogger)
+	scraper.SetContext(ctx)
 	scanner.SetOnScanDone(func() {
 		if _, err := scraper.ReconcileImageRefs(); err != nil {
 			logger.Warn("reconcile image refs failed", "err", err)
 		}
 	})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	scraper.SetContext(ctx)
 
 	// handler 在 monitor 之后创建，用指针让 onIngest 回调能拿到 prober。
 	var apiHandler *api.Handler
@@ -342,6 +207,7 @@ func main() {
 	// 拖到几十秒、容器被判 unhealthy；实时监控本身不延后，避免停机期间的
 	// 变更落在「扫描已走过、watch 还没加上」的空档里。监控关闭时
 	// WaitInitialWatch 立即返回，没有媒体库时不等待。
+	scanDone := make(chan struct{})
 	waitStartupIO := func() {
 		<-scanDone
 		if len(libs) > 0 {
@@ -371,7 +237,227 @@ func main() {
 		go monitor.Run(ctx)
 	}
 
-	// 启动后异步扫描，不阻塞 HTTP 服务。
+	startScans(ctx, cfg, libs, scanner, logger, scanDone)
+
+	// 升级到新封面版本后，先等启动稳定再后台补生成，避免首次打开首页时逐个等待。
+	if len(libs) > 0 {
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(15 * time.Second):
+			}
+			apiHandler.PreGenerateCovers()
+		}()
+	}
+	// 调度器无条件启动：没有媒体库时备份任务仍然要按计划执行。
+	coverGen := api.NewCoverGenerator(cfg, db, baseLogger.With("component", "cover"))
+	go runDailyScheduler(ctx, cfg, db, scanner, scraper, coverGen, baseLogger)
+
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		// 空闲的 keep-alive 连接默认永不回收（IdleTimeout=0 时退化为 ReadTimeout，
+		// 而这里没设 ReadTimeout），客户端异常断开或切网络后 fd/goroutine 只增不减。
+		// 不设 WriteTimeout：大列表/图片响应遇到慢客户端会被整条掐断。
+		IdleTimeout: 90 * time.Second,
+	}
+
+	go func() {
+		logger.Info("LiMe listening", "event", "startup.ready", "addr", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("listen", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	<-ctx.Done()
+
+	logger.Info("shutting down", "event", "shutdown")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	// 先停探测 worker/后台调度并等在跑任务退出，再让 defer db.Close() 关库，
+	// 否则探测会继续查库刷出 database is closed 告警。
+	if err := apiHandler.Shutdown(shutdownCtx); err != nil {
+		logger.Warn("probe shutdown timed out", "err", err)
+	}
+}
+
+// setupLogging 初始化日志输出：stdout + 可选滚动文件（LIME_LOG_FILE_MB > 0）。
+func setupLogging(cfg config.Config) (*slog.Logger, *logbuf.RotatingWriter) {
+	logbuf.SetBaseLevel(logbuf.ParseLevel(cfg.LogLevel))
+	var logFile *logbuf.RotatingWriter
+	sinks := []io.Writer{os.Stdout}
+	if cfg.LogFileMB > 0 {
+		f, err := logbuf.NewRotatingWriter(cfg.LogDir, int64(cfg.LogFileMB)<<20, cfg.LogKeep)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "open log file: %v\n", err)
+		} else {
+			logFile = f
+			sinks = append(sinks, f)
+		}
+	}
+	textLog := slog.NewTextHandler(io.MultiWriter(sinks...), &slog.HandlerOptions{Level: logbuf.LevelVar()})
+	logger := slog.New(logbuf.NewHandler(textLog, logbuf.Default()))
+	slog.SetDefault(logger)
+	return logger, logFile
+}
+
+// openDatabase 打开数据库、执行迁移、补齐索引并确保管理员存在。
+func openDatabase(ctx context.Context, dbPath string, cfg config.Config, logger *slog.Logger) (*store.DB, error) {
+	db, err := store.Open(dbPath, store.OpenOptions{
+		CacheMB: cfg.SQLiteCacheMB,
+		MmapMB:  cfg.SQLiteMmapMB,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	logger.Info("database migrating", "event", "db.migrate.start")
+	migrateStart := time.Now()
+	if err := db.Migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	logger.Info("database ready", "event", "db.migrate.done",
+		"dur", time.Since(migrateStart).Round(time.Millisecond).String())
+	if err := db.EnsureItemPersonsIndex(ctx); err != nil {
+		logger.Warn("item persons index unavailable", "err", err)
+	}
+	if err := db.EnsureItemGenresIndex(ctx); err != nil {
+		logger.Warn("item genres index unavailable", "err", err)
+	}
+	if err := db.EnsureAdmin(ctx, cfg.AdminUser, cfg.AdminPass); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ensure admin: %w", err)
+	}
+	return db, nil
+}
+
+// startPeriodicPurge 清理不发 Stopped 的客户端留下的僵尸会话与 90 天前的卡顿记录：
+// 启动时执行一次，之后每小时一次，ctx 取消后循环退出。
+func startPeriodicPurge(ctx context.Context, db *store.DB) {
+	purge := func() {
+		_, _ = db.PurgeStalePlaybackSessions(ctx, time.Now().Add(-store.PlaybackSessionRetention))
+		_, _ = db.PurgePlaybackStalls(ctx, time.Now().Add(-90*24*time.Hour).Unix())
+	}
+	purge()
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				purge()
+			}
+		}
+	}()
+}
+
+// startSearchIndexRebuild 搜索索引首次/版本变化重建要扫全库，放后台执行；
+// 重建完成前搜索自动退回 LIKE，不再挡住 HTTP 启动。
+func startSearchIndexRebuild(ctx context.Context, db *store.DB, logger *slog.Logger) {
+	go func() {
+		if rebuilt, err := db.EnsureSearchIndex(ctx); err != nil {
+			logger.Warn("search index unavailable, fallback to LIKE", "err", err)
+		} else if rebuilt {
+			logger.Info("search index built")
+		}
+	}()
+}
+
+// seedLibraries 只在数据库还没有库时用环境变量/自动探测初始化；之后以面板管理为准，
+// 这样面板里改名/删除的库不会在重启后被 LIME_LIBRARIES 覆盖回来。返回当前库列表。
+func seedLibraries(ctx context.Context, cfg config.Config, db *store.DB, logger *slog.Logger) ([]*store.Library, error) {
+	existing, err := db.ListLibraries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(existing) == 0 {
+		specs := cfg.Libraries
+		if len(specs) == 0 {
+			// 没配 LIME_LIBRARIES 时按挂载目录自动建库：一级子目录
+			// 当作分类（电影/剧集/动漫…），目录名用于推断类型。
+			specs = autoDetectLibraries(cfg.LibraryRoots)
+			for _, spec := range specs {
+				logger.Info("library auto-detected", "name", spec.Name, "paths", strings.Join(spec.Paths, ","), "kind", spec.Kind)
+			}
+		}
+		for _, spec := range specs {
+			paths := spec.Paths
+			if len(paths) == 0 && spec.Path != "" {
+				paths = []string{spec.Path}
+			}
+			if len(paths) == 0 {
+				continue
+			}
+			var lib *store.Library
+			if len(paths) == 1 {
+				lib, err = db.UpsertLibrary(ctx, spec.Name, paths[0], spec.Kind)
+			} else {
+				lib, err = db.CreateLibrary(ctx, spec.Name, paths, spec.Kind)
+			}
+			if err != nil {
+				logger.Error("register library", "name", spec.Name, "paths", strings.Join(paths, ","), "err", err)
+				continue
+			}
+			logger.Info("library registered", "name", lib.Name, "paths", strings.Join(lib.Paths, ","), "kind", lib.Kind)
+		}
+	} else if len(cfg.Libraries) > 0 {
+		logger.Info("libraries managed in database; LIME_LIBRARIES seeding skipped", "count", len(existing))
+	}
+	libs, err := db.ListLibraries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// 库路径实际不存在时（常见于 compose 里路径拼错或没挂上）提前告警，
+	// 避免扫描完 0 条才发现。嵌套在只读挂载下的情况容器根本起不来，
+	// 这里管不到。
+	for _, lib := range libs {
+		paths := lib.Paths
+		if len(paths) == 0 && lib.Path != "" {
+			paths = []string{lib.Path}
+		}
+		for _, p := range paths {
+			if st, statErr := os.Stat(p); statErr != nil || !st.IsDir() {
+				logger.Warn("library path not found; check volume mount", "library", lib.Name, "path", p)
+			}
+		}
+	}
+	if len(libs) == 0 {
+		logger.Warn("no libraries configured; add one in /web/ or set LIME_LIBRARIES=\"名称|路径|类型\"")
+	}
+	return libs, nil
+}
+
+// applyPanelConfig 读取面板里保存的运行时配置，覆盖环境变量默认值。
+func applyPanelConfig(ctx context.Context, cfg *config.Config, db *store.DB) {
+	if v, err := db.GetSetting(ctx, "tmdb_api_keys"); err == nil && v != "" {
+		keys := make([]string, 0, 4)
+		for _, k := range strings.Split(v, "\n") {
+			if k = strings.TrimSpace(k); k != "" {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) > 0 {
+			cfg.TMDBAPIKeys = keys
+		}
+	} else if v, err := db.GetSetting(ctx, "tmdb_api_key"); err == nil && v != "" {
+		// 兼容早期只存了一个 key 的版本
+		cfg.TMDBAPIKeys = []string{v}
+		cfg.TMDBAPIKey = v
+	}
+	if v, err := db.GetSetting(ctx, "tmdb_proxy"); err == nil {
+		cfg.TMDBProxy = v
+	}
+}
+
+// startScans 启动后台扫描：启动后的首次增量扫描（可选）与周期性重扫。
+// 两个扫描都走 Scanner 自己的取消机制，不阻塞 HTTP 启动。
+func startScans(ctx context.Context, cfg config.Config, libs []*store.Library, scanner *library.Scanner, logger *slog.Logger, scanDone chan struct{}) {
 	// 启动扫描用增量模式：29 万条全量重写每条 6-8 条 SQL，重启后要很久
 	// 才能恢复实时入库；增量模式按 mtime/size 跳过未变化文件。
 	// 需要彻底清理时在面板里手动执行全量扫描。
@@ -402,7 +488,12 @@ func main() {
 		go func() {
 			ticker := time.NewTicker(cfg.ScanInterval)
 			defer ticker.Stop()
-			for range ticker.C {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
 				start := time.Now()
 				count, err := scanner.ScanAllFast()
 				if err != nil {
@@ -417,50 +508,6 @@ func main() {
 			}
 		}()
 	}
-
-	// 每日定时任务统一调度：扫描、刮削、封面、备份共用 timer 和持久化的
-	// 最后执行日期；错过时间点的重启会在补跑窗口内补一次，任务本身异步执行。
-	if len(libs) > 0 {
-		// 升级到新封面版本后，先等启动稳定再后台补生成，避免首次打开首页时逐个等待。
-		go func() {
-			time.Sleep(15 * time.Second)
-			apiHandler.PreGenerateCovers()
-		}()
-	}
-	// 调度器无条件启动：没有媒体库时备份任务仍然要按计划执行。
-	coverGen := api.NewCoverGenerator(cfg, db, baseLogger.With("component", "cover"))
-	go runDailyScheduler(ctx, cfg, db, scanner, scraper, coverGen, baseLogger)
-
-	// 实时监控媒体库（Emby 的实时监控行为）：PanSave 写入新 .strm 后
-	// 不用等定时扫描，立刻增量解析；解析完顺手补刮削。
-	// 开关在面板「系统 → 实时监控」，运行中也能即时启停。
-	// 启动时机在上面和首扫绑在一起，这里不再重复启动。
-
-	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	go func() {
-		logger.Info("LiMe listening", "event", "startup.ready", "addr", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("listen", "err", err)
-			os.Exit(1)
-		}
-	}()
-
-	<-ctx.Done()
-
-	logger.Info("shutting down", "event", "shutdown")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-	// 先停探测 worker/后台调度并等在跑任务退出，再让 defer db.Close() 关库，
-	// 否则探测会继续查库刷出 database is closed 告警。
-	if err := apiHandler.Shutdown(shutdownCtx); err != nil {
-		logger.Warn("probe shutdown timed out", "err", err)
-	}
 }
 
 // dailyCatchUpWindow：进程在定时点之后启动时，只要还在这个窗口内就补跑一次；
@@ -472,8 +519,8 @@ const dailyCatchUpWindow = time.Hour
 // 每次启动都全表扫描 30 万条会在冷盘上耗几十秒并干扰启动后的首页响应。
 const orphanPurgeInterval = 24 * time.Hour
 
-func shouldRunOrphanPurge(db *store.DB) bool {
-	last, err := db.GetSetting("orphan_purge_at")
+func shouldRunOrphanPurge(ctx context.Context, db *store.DB) bool {
+	last, err := db.GetSetting(ctx, "orphan_purge_at")
 	if err != nil || last == "" {
 		return true
 	}
@@ -495,32 +542,32 @@ func runStartupMaintenance(ctx context.Context, db *store.DB, logger *slog.Logge
 	start := time.Now()
 	logger.Info("startup maintenance begin", "event", "startup.maintenance_begin")
 
-	if n, err := db.BackfillPlayedFromProgress(store.PlayedPercent); err != nil {
+	if n, err := db.BackfillPlayedFromProgress(ctx, store.PlayedPercent); err != nil {
 		logger.Warn("backfill played states", "err", err)
 	} else if n > 0 {
 		logger.Info("played states backfilled", "count", n)
 	}
-	if n, err := db.ResolveTombstones(); err != nil {
+	if n, err := db.ResolveTombstones(ctx); err != nil {
 		logger.Warn("resolve source tombstones", "err", err)
 	} else if n > 0 {
 		logger.Info("source tombstones resolved", "count", n)
 	}
-	if n, err := db.PruneTombstones(time.Now().AddDate(-1, 0, 0).Unix()); err != nil {
+	if n, err := db.PruneTombstones(ctx, time.Now().AddDate(-1, 0, 0).Unix()); err != nil {
 		logger.Warn("prune source tombstones", "err", err)
 	} else if n > 0 {
 		logger.Info("source tombstones pruned", "count", n)
 	}
-	if shouldRunOrphanPurge(db) {
-		if n, err := db.PurgeOrphanItems(); err != nil {
+	if shouldRunOrphanPurge(ctx, db) {
+		if n, err := db.PurgeOrphanItems(ctx); err != nil {
 			logger.Warn("purge orphan items", "err", err)
 		} else {
 			if n > 0 {
 				logger.Info("orphan items removed", "count", n)
 			}
-			_ = db.SetSetting("orphan_purge_at", strconv.FormatInt(time.Now().Unix(), 10))
+			_ = db.SetSetting(ctx, "orphan_purge_at", strconv.FormatInt(time.Now().Unix(), 10))
 		}
 	}
-	if n, err := db.PurgeOrphanScrapeFailures(); err != nil {
+	if n, err := db.PurgeOrphanScrapeFailures(ctx); err != nil {
 		logger.Warn("purge orphan scrape failures", "err", err)
 	} else if n > 0 {
 		logger.Info("orphan scrape failures removed", "count", n)
@@ -538,37 +585,37 @@ func runStartupBackfills(ctx context.Context, db *store.DB, logger *slog.Logger)
 	defer nightly.Unlock("startup-backfills")
 	start := time.Now()
 	logger.Info("startup backfills begin", "event", "startup.backfill_begin")
-	if err := db.BackfillRatingScores(); err != nil {
+	if err := db.BackfillRatingScores(ctx); err != nil {
 		logger.Warn("backfill rating scores", "err", err)
 	}
-	if n, err := db.BackfillPinyin(); err != nil {
+	if n, err := db.BackfillPinyin(ctx); err != nil {
 		logger.Warn("backfill pinyin", "err", err)
 	} else if n > 0 {
 		logger.Info("pinyin sort keys built", "items", n)
 	}
 	personStart := time.Now()
-	n, err := db.BackfillPersonsFromItems()
+	n, err := db.BackfillPersonsFromItems(ctx)
 	if err != nil {
 		logger.Warn("backfill persons", "err", err)
 	} else if n > 0 {
 		logger.Info("persons index built", "persons", n, "dur", time.Since(personStart).String())
 	}
-	if n, err := db.BackfillItemPersons(); err != nil {
+	if n, err := db.BackfillItemPersons(ctx); err != nil {
 		logger.Warn("backfill item persons", "err", err)
 	} else if n > 0 {
 		logger.Info("item persons index built", "rows", n, "dur", time.Since(personStart).String())
 	}
-	if n, err := db.BackfillItemPersonActors(); err != nil {
+	if n, err := db.BackfillItemPersonActors(ctx); err != nil {
 		logger.Warn("backfill item person actors", "err", err)
 	} else if n > 0 {
 		logger.Info("item person actor flags built", "rows", n, "dur", time.Since(personStart).String())
 	}
-	if n, err := db.NormalizeItemGenres(); err != nil {
+	if n, err := db.NormalizeItemGenres(ctx); err != nil {
 		logger.Warn("normalize item genres", "err", err)
 	} else if n > 0 {
 		logger.Info("item genres normalized", "items", n)
 	}
-	if n, err := db.BackfillItemGenres(); err != nil {
+	if n, err := db.BackfillItemGenres(ctx); err != nil {
 		logger.Warn("backfill item genres", "err", err)
 	} else if n > 0 {
 		logger.Info("item genres index built", "rows", n, "dur", time.Since(personStart).String())
@@ -598,9 +645,9 @@ const (
 )
 
 // dailySettingAt 返回任务当前生效的时间；off 或非法返回空串。
-func dailySettingAt(db *store.DB, settingKey, def string, offAllowed bool) string {
+func dailySettingAt(ctx context.Context, db *store.DB, settingKey, def string, offAllowed bool) string {
 	raw := def
-	if v, err := db.GetSetting(settingKey); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := db.GetSetting(ctx, settingKey); err == nil && strings.TrimSpace(v) != "" {
 		raw = v
 	}
 	if offAllowed && strings.EqualFold(strings.TrimSpace(raw), "off") {
@@ -632,9 +679,9 @@ func nextDailyDue(now time.Time, at, lastKey string) (due bool, key string, next
 
 // dailyCollectionAllowed 判断每日合集回填是否该执行：合集总开关与自动合集开关
 // 都开启才跑（与 API 层口径一致，未配置视为开启）。
-func dailyCollectionAllowed(db *store.DB) bool {
+func dailyCollectionAllowed(ctx context.Context, db *store.DB) bool {
 	for _, key := range []string{"collections_enabled", "collections_auto_enabled"} {
-		v, err := db.GetSetting(key)
+		v, err := db.GetSetting(ctx, key)
 		if err != nil {
 			continue
 		}
@@ -665,7 +712,7 @@ func runDailyScheduler(ctx context.Context, cfg config.Config, db *store.DB, sca
 			collectionLog.Warn("daily collections skipped: TMDB key not configured")
 			return nil
 		}
-		if !dailyCollectionAllowed(db) {
+		if !dailyCollectionAllowed(ctx, db) {
 			collectionLog.Info("daily collections skipped: collections disabled")
 			return nil
 		}
@@ -713,7 +760,7 @@ func runDailyScheduler(ctx context.Context, cfg config.Config, db *store.DB, sca
 		{
 			key: "backup", defaultAt: cfg.BackupDailyAt, settingKey: "backup_daily_at", offAllowed: true,
 			run: func() error {
-				dir, keep := backupTarget(cfg, db)
+				dir, keep := backupTarget(ctx, cfg, db)
 				return runBackupOnce(ctx, dir, db, keep, backupLog)
 			},
 		},
@@ -739,14 +786,14 @@ func runDailyScheduler(ctx context.Context, cfg config.Config, db *store.DB, sca
 						retryAt[res.taskKey] = time.Now().Add(dailyRetryDelay)
 					} else {
 						// 今天不再重试，记成已处理，等下一个周期。
-						_ = db.SetSetting("daily_last_"+res.taskKey, res.scheduleKey)
+						_ = db.SetSetting(ctx, "daily_last_"+res.taskKey, res.scheduleKey)
 						logger.Warn("daily task giving up for today", "task", res.taskKey,
 							"attempts", attempts[res.taskKey])
 						attempts[res.taskKey] = 0
 						delete(retryAt, res.taskKey)
 					}
 				} else {
-					if err := db.SetSetting("daily_last_"+res.taskKey, res.scheduleKey); err != nil {
+					if err := db.SetSetting(ctx, "daily_last_"+res.taskKey, res.scheduleKey); err != nil {
 						logger.Warn("record daily last run failed", "task", res.taskKey, "err", err)
 					}
 					attempts[res.taskKey] = 0
@@ -763,11 +810,11 @@ func runDailyScheduler(ctx context.Context, cfg config.Config, db *store.DB, sca
 		now := time.Now()
 		wake := now.Add(30 * time.Second) // 面板改时间后最迟 30 秒生效
 		for _, t := range tasks {
-			at := dailySettingAt(db, t.settingKey, t.defaultAt, t.offAllowed)
+			at := dailySettingAt(ctx, db, t.settingKey, t.defaultAt, t.offAllowed)
 			if at == "" {
 				continue
 			}
-			lastKey, _ := db.GetSetting("daily_last_" + t.key)
+			lastKey, _ := db.GetSetting(ctx, "daily_last_"+t.key)
 			due, key, next := nextDailyDue(now, at, lastKey)
 			if due && !running[t.key] {
 				// 每日刮削（含其后的夜间链）正在跑：不抢锁触发封面/合集，
@@ -865,43 +912,43 @@ func runNightlyChain(ctx context.Context, db *store.DB, scraper *scrape.Scraper,
 		}
 	}
 	now := time.Now()
-	if at := dailySettingAt(db, "cover_daily_at", api.DefaultCoverDailyAt, true); at != "" && dailyTimeReached(now, at) {
+	if at := dailySettingAt(ctx, db, "cover_daily_at", api.DefaultCoverDailyAt, true); at != "" && dailyTimeReached(now, at) {
 		key := dailyKey(now, at)
-		if last, _ := db.GetSetting("daily_last_covers"); last != key {
+		if last, _ := db.GetSetting(ctx, "daily_last_covers"); last != key {
 			logger.Info("nightly chain: covers begin", "event", "chain.covers_begin", "at", at)
 			coverGen.RunPreGenerateCovers("每日（刮削后）")
-			_ = db.SetSetting("daily_last_covers", key)
+			_ = db.SetSetting(ctx, "daily_last_covers", key)
 			logger.Info("nightly chain: covers done", "event", "chain.covers_done")
 		}
 	}
-	if !scraper.Enabled() || !dailyCollectionAllowed(db) || ctx.Err() != nil {
+	if !scraper.Enabled() || !dailyCollectionAllowed(ctx, db) || ctx.Err() != nil {
 		return
 	}
 	now = time.Now()
-	if at := dailySettingAt(db, "collection_daily_at", api.DefaultCollectionDailyAt, true); at != "" && dailyTimeReached(now, at) {
+	if at := dailySettingAt(ctx, db, "collection_daily_at", api.DefaultCollectionDailyAt, true); at != "" && dailyTimeReached(now, at) {
 		key := dailyKey(now, at)
-		if last, _ := db.GetSetting("daily_last_collections"); last != key {
+		if last, _ := db.GetSetting(ctx, "daily_last_collections"); last != key {
 			logger.Info("nightly chain: collections begin", "event", "chain.collections_begin", "at", at)
 			if err := scraper.RunCollectionBackfill(ctx); err != nil {
 				collectionLog.Warn("nightly chain: collections failed", "err", err)
 			} else {
-				_ = db.SetSetting("daily_last_collections", key)
+				_ = db.SetSetting(ctx, "daily_last_collections", key)
 				logger.Info("nightly chain: collections done", "event", "chain.collections_done")
 			}
 		}
 	}
 }
 
-func backupTarget(cfg config.Config, db *store.DB) (dir string, keep int) {
+func backupTarget(ctx context.Context, cfg config.Config, db *store.DB) (dir string, keep int) {
 	dir = cfg.BackupDir
-	if v, err := db.GetSetting("backup_dir"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := db.GetSetting(ctx, "backup_dir"); err == nil && strings.TrimSpace(v) != "" {
 		dir = strings.TrimSpace(v)
 	}
 	if dir == "" {
 		dir = cfg.DataDir
 	}
 	keep = cfg.BackupKeep
-	if v, err := db.GetSetting("backup_keep"); err == nil && v != "" {
+	if v, err := db.GetSetting(ctx, "backup_keep"); err == nil && v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			keep = n
 		}
@@ -972,7 +1019,7 @@ func runBackupOnce(ctx context.Context, dir string, db *store.DB, keep int, log 
 	start := time.Now()
 	name := "lime.db.bak-" + time.Now().Format("20060102-150405")
 	compress := false
-	if v, err := db.GetSetting("backup_compress"); err == nil {
+	if v, err := db.GetSetting(ctx, "backup_compress"); err == nil {
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "1", "true", "on", "yes":
 			compress = true
@@ -981,20 +1028,20 @@ func runBackupOnce(ctx context.Context, dir string, db *store.DB, keep int, log 
 	if compress {
 		name += ".gz"
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		_ = db.RecordTaskRun(ctx, "backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())
 		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", err)
 		return fmt.Errorf("备份目录不可用：%w", err)
 	}
 	dest := filepath.Join(dir, name)
 	var berr error
 	if compress {
-		berr = db.BackupToGzip(dest)
+		berr = db.BackupToGzip(ctx, dest)
 	} else {
-		berr = db.BackupTo(dest)
+		berr = db.BackupTo(ctx, dest)
 	}
 	if berr != nil {
-		_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+berr.Error())
+		_ = db.RecordTaskRun(ctx, "backup", start.Unix(), time.Now().Unix(), "error", "备份失败："+berr.Error())
 		log.Error("database backup failed", "event", "backup.error", "dir", dir, "err", berr)
 		return fmt.Errorf("备份失败：%w", berr)
 	}
@@ -1009,7 +1056,7 @@ func runBackupOnce(ctx context.Context, dir string, db *store.DB, keep int, log 
 	}
 	log.Info("database backup created", "event", "backup.finish",
 		"file", name, "dir", dir, "mb", size>>20, "dur", time.Since(start).Round(time.Second).String())
-	_ = db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "ok",
+	_ = db.RecordTaskRun(ctx, "backup", start.Unix(), time.Now().Unix(), "ok",
 		fmt.Sprintf("自动备份 %s（%d MB）", name, size>>20))
 	return nil
 }

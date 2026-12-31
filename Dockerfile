@@ -27,6 +27,10 @@ RUN sed -i \
       -e "s/style\.css?v=[0-9A-Za-z._-]*/style.css?v=${LIME_VERSION}/g" \
       -e "s/tokens\.css?v=[0-9A-Za-z._-]*/tokens.css?v=${LIME_VERSION}/g" \
       internal/webui/index.html \
+ && sed -i -E \
+      -e "s#(from '\./)([A-Za-z0-9_-]+\.js)'#\1\2?v=${LIME_VERSION}'#g" \
+      -e "s#(import ')\./ops/(main\.js)'#\1./ops/\2?v=${LIME_VERSION}'#g" \
+      internal/webui/ops/*.js internal/webui/app.js \
  && sed -i \
       -e "s/app\.js?v=[0-9A-Za-z._-]*/app.js?v=${LIME_VERSION}/g" \
       -e "s/app\.css?v=[0-9A-Za-z._-]*/app.css?v=${LIME_VERSION}/g" \

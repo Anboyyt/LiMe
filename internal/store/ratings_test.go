@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,7 @@ func TestRatingScore(t *testing.T) {
 // 家长控制查询：未分级放行，超限过滤。
 func TestQueryItemsMaxRating(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("电影", []string{"/strm/movies"}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "电影", []string{"/strm/movies"}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,15 +45,15 @@ func TestQueryItemsMaxRating(t *testing.T) {
 		{ID: "r", LibraryID: lib.ID, Type: TypeMovie, Name: "R", OfficialRating: "R"},
 		{ID: "none", LibraryID: lib.ID, Type: TypeMovie, Name: "None"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.UpdateItemRating(it.ID, it.OfficialRating); err != nil {
+		if err := db.UpdateItemRating(context.Background(), it.ID, it.OfficialRating); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	items, total, err := db.QueryItems(ItemQuery{Types: []string{TypeMovie}, MaxRating: 3})
+	items, total, err := db.QueryItems(context.Background(), ItemQuery{Types: []string{TypeMovie}, MaxRating: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,11 +71,11 @@ func TestQueryItemsMaxRating(t *testing.T) {
 // idx_items_rating_score 全扫 27 万条，这里锁死计划。
 func TestBackfillRatingScoresUsesPartialIndex(t *testing.T) {
 	db := newTestDB(t)
-	lib, err := db.CreateLibrary("电影", []string{"/strm/movies"}, "movies")
+	lib, err := db.CreateLibrary(context.Background(), "电影", []string{"/strm/movies"}, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "r1", LibraryID: lib.ID, Type: TypeMovie, Name: "PG13", OfficialRating: "PG-13",
 	}); err != nil {
 		t.Fatal(err)
@@ -106,7 +107,7 @@ func TestBackfillRatingScoresUsesPartialIndex(t *testing.T) {
 	if !found {
 		t.Fatal("BackfillRatingScores should use idx_items_rating_score_zero")
 	}
-	if err := db.BackfillRatingScores(); err != nil {
+	if err := db.BackfillRatingScores(context.Background()); err != nil {
 		t.Fatalf("BackfillRatingScores: %v", err)
 	}
 	var score int

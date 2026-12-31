@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestQueryItemsDatePlayedDescMatchesOrderAndPagination(t *testing.T) {
 	base := time.Unix(1700000000, 0)
 	for i, id := range []string{"e1", "e2", "e3", "e4", "e5", "e6"} {
 		sk := string(rune('a' + i))
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib", Type: TypeEpisode,
 			Name: "name-" + id, SortName: sk, SortKey: sk,
 			SeriesID: "s1", SeasonID: "se1", ParentIndexNumber: 1, IndexNumber: i + 1,
@@ -77,7 +78,7 @@ VALUES ('u1', ?, 0, 1, 0, 0, ?)`, id, ts); err != nil {
 	}
 	page := func(user string, start, limit int) []string {
 		t.Helper()
-		items, total, err := db.QueryItems(ItemQuery{
+		items, total, err := db.QueryItems(context.Background(), ItemQuery{
 			UserID: user, ParentID: "lib", Recursive: true, Types: []string{TypeEpisode},
 			SortBy: []string{"DatePlayed"}, Descending: true,
 			StartIndex: start, Limit: limit,
@@ -137,7 +138,7 @@ func TestQueryItemsMovieSeriesSortUsesCoverIndex(t *testing.T) {
 		{"s1", TypeSeries, "a"},
 		{"s2", TypeSeries, "c"},
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: row.id, LibraryID: "lib", ParentID: "lib", Type: row.typ,
 			Name: row.id, SortName: row.sortKey, SortKey: row.sortKey,
 			CreatedAt: base, UpdatedAt: base,
@@ -156,21 +157,21 @@ ORDER BY COALESCE(NULLIF(sort_key, ''), sort_name) ASC LIMIT 50 OFFSET 0`)
 		t.Fatalf("single-type sort plan still uses temp b-tree:\n%s", plan)
 	}
 
-	items, total, err := db.QueryItems(ItemQuery{Types: []string{TypeSeries}, SortBy: []string{"SortName"}, Limit: 1})
+	items, total, err := db.QueryItems(context.Background(), ItemQuery{Types: []string{TypeSeries}, SortBy: []string{"SortName"}, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if total != 2 || !fastPathSameStrings(fastPathItemIDs(items), []string{"s1"}) {
 		t.Fatalf("series page = %v total=%d, want [s1] total=2", fastPathItemIDs(items), total)
 	}
-	items, total, err = db.QueryItems(ItemQuery{Types: []string{TypeSeries}, SortBy: []string{"SortName"}, Descending: true, Limit: 2})
+	items, total, err = db.QueryItems(context.Background(), ItemQuery{Types: []string{TypeSeries}, SortBy: []string{"SortName"}, Descending: true, Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if total != 2 || !fastPathSameStrings(fastPathItemIDs(items), []string{"s2", "s1"}) {
 		t.Fatalf("series desc page = %v total=%d, want [s2 s1] total=2", fastPathItemIDs(items), total)
 	}
-	items, total, err = db.QueryItems(ItemQuery{Types: []string{TypeMovie, TypeSeries}, SortBy: []string{"SortName"}, Limit: 10})
+	items, total, err = db.QueryItems(context.Background(), ItemQuery{Types: []string{TypeMovie, TypeSeries}, SortBy: []string{"SortName"}, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +190,7 @@ func TestQueryItemsRandomUsesCoverIndexSample(t *testing.T) {
 	base := time.Unix(1700000000, 0)
 	for i := 0; i < 30; i++ {
 		id := "s" + string(rune('a'+i))
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib", Type: TypeSeries,
 			Name: id, SortName: id, SortKey: id, CreatedAt: base, UpdatedAt: base,
 		}); err != nil {
@@ -198,7 +199,7 @@ func TestQueryItemsRandomUsesCoverIndexSample(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		id := "o" + string(rune('a'+i))
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib2", ParentID: "lib2", Type: TypeSeries,
 			Name: id, SortName: id, SortKey: id, CreatedAt: base, UpdatedAt: base,
 		}); err != nil {
@@ -214,7 +215,7 @@ WHERE library_id = ? AND type = ? LIMIT ? OFFSET ?`, "lib", TypeSeries, 1000, 0)
 
 	for round := 0; round < 5; round++ {
 		seen := map[string]bool{}
-		items, total, err := db.QueryItems(ItemQuery{
+		items, total, err := db.QueryItems(context.Background(), ItemQuery{
 			ParentID: "lib", Recursive: true, Types: []string{TypeSeries},
 			SortBy: []string{"Random"}, Limit: 5,
 		})
@@ -259,18 +260,18 @@ func TestPlaystatesSyncItemMetaTriggers(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO users (id, name, password_hash, created_at) VALUES ('u1','u1','x',?)`, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "s1", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "s1", SortName: "s1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e1", LibraryID: "lib", ParentID: "s1", Type: TypeEpisode, Name: "e1", SortName: "e1",
 		SeriesID: "s1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
 	var sid, lib, typ string
@@ -282,7 +283,7 @@ func TestPlaystatesSyncItemMetaTriggers(t *testing.T) {
 		t.Fatalf("playstate meta = (%q,%q,%q), want (s1,lib,Episode)", sid, lib, typ)
 	}
 	// 条目元数据变化也要同步到已有记录。
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e1", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "e1", SortName: "e1",
 		SeriesID: "s2",
 	}); err != nil {

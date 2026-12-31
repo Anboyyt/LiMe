@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -51,7 +52,7 @@ func TestLoginLogRecordsSuccessAndFailure(t *testing.T) {
 
 func TestWebSessions(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.UpsertPlaybackSession(&store.PlaybackSession{
+	if err := f.env.db.UpsertPlaybackSession(context.Background(), &store.PlaybackSession{
 		ID: "sess-1", UserID: f.bob.ID, DeviceID: "dev", ItemID: "item-1",
 	}); err != nil {
 		t.Fatal(err)
@@ -79,12 +80,12 @@ func TestWebSessions(t *testing.T) {
 
 func TestWebSessionDelete(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.UpsertPlaybackSession(&store.PlaybackSession{
+	if err := f.env.db.UpsertPlaybackSession(context.Background(), &store.PlaybackSession{
 		ID: "sess-1", UserID: f.bob.ID, DeviceID: "dev", ItemID: "item-1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertPlaybackSession(&store.PlaybackSession{
+	if err := f.env.db.UpsertPlaybackSession(context.Background(), &store.PlaybackSession{
 		ID: "sess-2", UserID: f.bob.ID, DeviceID: "dev", ItemID: "item-2",
 	}); err != nil {
 		t.Fatal(err)
@@ -95,7 +96,7 @@ func TestWebSessionDelete(t *testing.T) {
 		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	sessions, err := f.env.db.ListPlaybackSessions()
+	sessions, err := f.env.db.ListPlaybackSessions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestUpdateUserPolicyPlayWindow(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 	}
-	u, err := f.env.db.GetUserByID(f.bob.ID)
+	u, err := f.env.db.GetUserByID(context.Background(), f.bob.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestUpdateUserPolicyPlayWindow(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("clear status = %d", rr.Code)
 	}
-	u, _ = f.env.db.GetUserByID(f.bob.ID)
+	u, _ = f.env.db.GetUserByID(context.Background(), f.bob.ID)
 	if !u.PlayWindow().IsZero() {
 		t.Fatalf("window should be cleared: %+v", u.PlayWindowRaw)
 	}

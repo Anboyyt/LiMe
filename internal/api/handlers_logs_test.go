@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -18,11 +19,11 @@ import (
 func TestWebLogsEndpoint(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("logadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "logadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,11 +71,11 @@ func TestWebLogsRequiresAdmin(t *testing.T) {
 func TestWebLogsExportEndpoint(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("logexport", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "logexport", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,11 +138,11 @@ func TestWebLogsExportRequiresAdmin(t *testing.T) {
 func TestWebLogsDebugEndpoint(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("logdebug", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "logdebug", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -72,11 +73,11 @@ func TestSourcePreferenceAPI(t *testing.T) {
 
 func TestPlaybackInfoUsesUserSourcePreference(t *testing.T) {
 	f := newUserFixture(t)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影",
 	}); err != nil {
@@ -88,22 +89,22 @@ func TestPlaybackInfoUsesUserSourcePreference(t *testing.T) {
 		{ID: "src-dv", ItemID: "m1", StrmPath: "/strm/dv.strm", URL: "http://x/dv", Container: "mkv", FileName: "dv.mkv", SortRank: 1000},
 	}
 	for _, s := range sources {
-		if err := f.env.db.UpsertMediaSource(s); err != nil {
+		if err := f.env.db.UpsertMediaSource(context.Background(), s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.env.db.SaveProbeSuccess("src-sdr", "m1", []store.MediaStream{
+	if err := f.env.db.SaveProbeSuccess(context.Background(), "src-sdr", "m1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Width: 1920, Height: 1080, VideoRange: "SDR"},
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.SaveProbeSuccess("src-dv", "m1", []store.MediaStream{
+	if err := f.env.db.SaveProbeSuccess(context.Background(), "src-dv", "m1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, VideoRange: "DoVi"},
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := f.env.db.SetSourcePreference(store.SourcePreferenceUser, f.bob.ID, store.SourcePreference{
+	if err := f.env.db.SetSourcePreference(context.Background(), store.SourcePreferenceUser, f.bob.ID, store.SourcePreference{
 		RangeOrder: []string{"dv", "hdr10+", "hdr10", "hlg", "hdr", "sdr"},
 		Resolution: "range",
 	}); err != nil {

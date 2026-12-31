@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"lime/internal/dto"
@@ -9,11 +10,11 @@ import (
 
 // allowedLibraries 返回用户可见的媒体库 ID。
 // all=true 表示不限制（管理员，或没有配置过权限）。
-func (h *Handler) allowedLibraries(user *store.User) (ids []string, all bool, err error) {
+func (h *Handler) allowedLibraries(ctx context.Context, user *store.User) (ids []string, all bool, err error) {
 	if user.IsAdmin {
 		return nil, true, nil
 	}
-	ids, err = h.db.LibraryAccess(user.ID)
+	ids, err = h.db.LibraryAccess(ctx, user.ID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -24,11 +25,11 @@ func (h *Handler) allowedLibraries(user *store.User) (ids []string, all bool, er
 }
 
 // canAccessLibrary 判断用户能否访问指定媒体库。
-func (h *Handler) canAccessLibrary(user *store.User, libraryID string) bool {
+func (h *Handler) canAccessLibrary(ctx context.Context, user *store.User, libraryID string) bool {
 	if user.IsAdmin {
 		return true
 	}
-	ids, err := h.db.LibraryAccess(user.ID)
+	ids, err := h.db.LibraryAccess(ctx, user.ID)
 	if err != nil {
 		// 权限查询失败时按拒绝处理，不能 fail-open 把受限库放出去。
 		return false
@@ -70,9 +71,9 @@ func (h *Handler) imageAccessAllowed(r *http.Request, libraryID string) bool {
 	if tok == "" {
 		return true
 	}
-	u, err := h.db.UserByToken(tok)
+	u, err := h.db.UserByToken(r.Context(), tok)
 	if err != nil {
 		return false
 	}
-	return h.canAccessLibrary(u, libraryID)
+	return h.canAccessLibrary(r.Context(), u, libraryID)
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,7 @@ func loginAt(h http.Handler, name, pw, remote string) *httptest.ResponseRecorder
 
 func TestPasswordlessLoginOnlyIPv4LAN(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.SetPasswordless(f.bob.ID, true, ""); err != nil {
+	if err := f.env.db.SetPasswordless(context.Background(), f.bob.ID, true, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,7 +68,7 @@ func TestNormalUserEmptyPasswordRejected(t *testing.T) {
 	f := newUserFixture(t)
 	// 历史遗留的“空字符串 argon2 哈希”也不能再用空密码登录。
 	emptyHash, _ := store.HashPassword("")
-	if err := f.env.db.UpdatePassword(f.bob.ID, emptyHash); err != nil {
+	if err := f.env.db.UpdatePassword(context.Background(), f.bob.ID, emptyHash); err != nil {
 		t.Fatal(err)
 	}
 	if rr := loginAt(f.env.handler, f.bob.Name, "", "192.168.5.42:1234"); rr.Code != http.StatusUnauthorized {
@@ -80,7 +81,7 @@ func TestNormalUserEmptyPasswordRejected(t *testing.T) {
 
 func TestPasswordlessTokenRestrictedToLAN(t *testing.T) {
 	f := newUserFixture(t)
-	if err := f.env.db.SetPasswordless(f.bob.ID, true, ""); err != nil {
+	if err := f.env.db.SetPasswordless(context.Background(), f.bob.ID, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	rr := loginAt(f.env.handler, f.bob.Name, "", "192.168.5.42:1234")
@@ -124,7 +125,7 @@ func TestPasswordlessAdminRules(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("enable = %d: %s", rr.Code, rr.Body.String())
 	}
-	u, err := f.env.db.GetUserByID(f.bob.ID)
+	u, err := f.env.db.GetUserByID(context.Background(), f.bob.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

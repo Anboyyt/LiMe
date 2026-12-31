@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 )
@@ -95,15 +96,15 @@ func CanonicalGenres(names []string) []string {
 //
 // 只处理 tmdb_id <> ” 的条目：本地 NFO 的类型可能是用户自定义标签，
 // 不应被 TMDB 映射规则改写。
-func (d *DB) NormalizeItemGenres() (int, error) {
-	if v, err := d.GetSetting(genreNormalizeKey); err == nil && v == "done" {
+func (d *DB) NormalizeItemGenres(ctx context.Context) (int, error) {
+	if v, err := d.GetSetting(ctx, genreNormalizeKey); err == nil && v == "done" {
 		return 0, nil
 	}
 
 	changed := 0
 	lastID := ""
 	for {
-		rows, err := d.Query(`
+		rows, err := d.QueryContext(ctx, `
 SELECT id, genres FROM items
 WHERE genres <> '' AND tmdb_id <> '' AND id > ?
 ORDER BY id LIMIT 400`, lastID)
@@ -128,7 +129,7 @@ ORDER BY id LIMIT 400`, lastID)
 		}
 		lastID = batch[len(batch)-1].id
 
-		tx, err := d.Begin()
+		tx, err := d.BeginTx(ctx, nil)
 		if err != nil {
 			return changed, err
 		}
@@ -145,7 +146,7 @@ ORDER BY id LIMIT 400`, lastID)
 			if err != nil {
 				continue
 			}
-			if _, err := tx.Exec(`UPDATE items SET genres = ? WHERE id = ?`,
+			if _, err := tx.ExecContext(ctx, `UPDATE items SET genres = ? WHERE id = ?`,
 				string(raw), r.id); err != nil {
 				_ = tx.Rollback()
 				return changed, err
@@ -156,7 +157,7 @@ ORDER BY id LIMIT 400`, lastID)
 			return changed, err
 		}
 	}
-	if err := d.SetSetting(genreNormalizeKey, "done"); err != nil {
+	if err := d.SetSetting(ctx, genreNormalizeKey, "done"); err != nil {
 		return changed, err
 	}
 	return changed, nil

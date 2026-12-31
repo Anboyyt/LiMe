@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"sort"
 
@@ -10,7 +11,7 @@ import (
 const segmentTicksPerSecond = int64(10_000_000)
 
 func (h *Handler) loadSegmentRules() {
-	rules, err := h.db.ListLibrarySegmentRules()
+	rules, err := h.db.ListLibrarySegmentRules(context.Background())
 	if err != nil {
 		h.log.Warn("load library segment rules", "err", err)
 		return

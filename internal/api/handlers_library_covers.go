@@ -26,7 +26,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		libs, err := h.db.ListLibraries()
+		libs, err := h.db.ListLibraries(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "list libraries failed")
 			return
@@ -75,7 +75,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "样式只能是 collage / minimal / latest")
 				return
 			}
-			if err := h.db.SetSetting("library_cover_style", style); err != nil {
+			if err := h.db.SetSetting(r.Context(), "library_cover_style", style); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
 				return
 			}
@@ -85,7 +85,7 @@ func (h *Handler) webLibraryCovers(w http.ResponseWriter, r *http.Request) {
 			if *p.Text {
 				val = "on"
 			}
-			if err := h.db.SetSetting("library_cover_text", val); err != nil {
+			if err := h.db.SetSetting(r.Context(), "library_cover_text", val); err != nil {
 				writeError(w, http.StatusInternalServerError, "save setting failed")
 				return
 			}

@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestSortByLatestEpisode(t *testing.T) {
 	db := newTestDB(t)
@@ -15,12 +18,12 @@ func TestSortByLatestEpisode(t *testing.T) {
 	}
 
 	// 新剧 s2 的最新一集是 2026-01-01，应该排在前面
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
 		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
 		PremiereDate: "2026-01-01",
@@ -28,7 +31,7 @@ func TestSortByLatestEpisode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, total, err := db.QueryItems(ItemQuery{
+	items, total, err := db.QueryItems(context.Background(), ItemQuery{
 		Types:  []string{TypeSeries},
 		SortBy: []string{"LatestEpisode"},
 	})
@@ -56,12 +59,12 @@ func TestSortByDateLastContentAdded(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET created_at = 900 WHERE id IN ('e1','e2')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
 		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
 	}); err != nil {
@@ -75,7 +78,7 @@ func TestSortByDateLastContentAdded(t *testing.T) {
 	}
 
 	for _, sortBy := range []string{"DateLastContentAdded", "DateLastMediaAdded"} {
-		items, _, err := db.QueryItems(ItemQuery{
+		items, _, err := db.QueryItems(context.Background(), ItemQuery{
 			Types:      []string{TypeSeries},
 			SortBy:     []string{sortBy},
 			Descending: true,
@@ -100,12 +103,12 @@ func TestSortByDateLastContentAddedPaged(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET created_at = 900 WHERE id IN ('e1','e2')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
 		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
 	}); err != nil {
@@ -119,7 +122,7 @@ func TestSortByDateLastContentAddedPaged(t *testing.T) {
 	}
 
 	for i, want := range []string{"s2", "s1"} {
-		items, total, err := db.QueryItems(ItemQuery{
+		items, total, err := db.QueryItems(context.Background(), ItemQuery{
 			ParentID:   "lib",
 			Recursive:  true,
 			Types:      []string{TypeSeries, TypeMovie, "Video", "MusicVideo", "MusicAlbum"},
@@ -144,16 +147,16 @@ func TestSortByDatePlayed(t *testing.T) {
 	seedPlaybackFixture(t, db) // lib + u1 + m1
 
 	for _, id := range []string{"m2", "m3"} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: id, SortName: id,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.UpsertPlaystate("u1", "m1", 100, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "m1", 100, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "m2", 100, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "m2", 100, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE playstates SET updated_at = 1000 WHERE item_id = 'm1'`); err != nil {
@@ -163,7 +166,7 @@ func TestSortByDatePlayed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, _, err := db.QueryItems(ItemQuery{
+	items, _, err := db.QueryItems(context.Background(), ItemQuery{
 		UserID:     "u1",
 		Types:      []string{TypeMovie},
 		SortBy:     []string{"DatePlayed"},
@@ -188,12 +191,12 @@ func TestSortByLastContentPremiereDate(t *testing.T) {
 	if _, err := db.Exec(`UPDATE items SET premiere_date = '2025-02-01' WHERE id = 'e2'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
 		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
 		PremiereDate: "2026-01-01",
@@ -208,7 +211,7 @@ func TestSortByLastContentPremiereDate(t *testing.T) {
 		{true, []string{"s2", "s1"}},
 		{false, []string{"s1", "s2"}},
 	} {
-		items, _, err := db.QueryItems(ItemQuery{
+		items, _, err := db.QueryItems(context.Background(), ItemQuery{
 			Types:      []string{TypeSeries},
 			SortBy:     []string{"LastContentPremiereDate"},
 			Descending: tc.desc,
@@ -236,12 +239,12 @@ func TestSortByLatestEpisodeFallsBackOnFutureDate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// s2 的最后一集是正常日期
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
 		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
 		PremiereDate: "2026-01-01",
@@ -252,7 +255,7 @@ func TestSortByLatestEpisodeFallsBackOnFutureDate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, _, err := db.QueryItems(ItemQuery{
+	items, _, err := db.QueryItems(context.Background(), ItemQuery{
 		Types:      []string{TypeSeries},
 		SortBy:     []string{"LatestEpisode"},
 		Descending: true,
@@ -277,7 +280,7 @@ func TestSortByProductionYear(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "m2", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "老电影", SortName: "老电影", ProductionYear: 1999,
 	}); err != nil {
@@ -287,7 +290,7 @@ func TestSortByProductionYear(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, _, err := db.QueryItems(ItemQuery{
+	items, _, err := db.QueryItems(context.Background(), ItemQuery{
 		Types:      []string{TypeMovie},
 		SortBy:     []string{"ProductionYear"},
 		Descending: true,
@@ -314,7 +317,7 @@ func TestSortByProductionYearWithinYearByPremiereDate(t *testing.T) {
 		{"m2", "腊月", "2024-12-20"},
 		{"m3", "六月", "2024-06-15"},
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: m.id, LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: m.name, SortName: m.name, ProductionYear: 2024, PremiereDate: m.date,
 		}); err != nil {
@@ -322,7 +325,7 @@ func TestSortByProductionYearWithinYearByPremiereDate(t *testing.T) {
 		}
 	}
 
-	items, _, err := db.QueryItems(ItemQuery{
+	items, _, err := db.QueryItems(context.Background(), ItemQuery{
 		Types:      []string{TypeMovie},
 		SortBy:     []string{"ProductionYear"},
 		Descending: true,
@@ -348,7 +351,7 @@ func TestSortByPremiereDate(t *testing.T) {
 		{"m1", "老片", "1999-01-01"},
 		{"m2", "新片", "2025-08-01"},
 	} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: m.id, LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 			Name: m.name, SortName: m.name, PremiereDate: m.date,
 		}); err != nil {
@@ -356,7 +359,7 @@ func TestSortByPremiereDate(t *testing.T) {
 		}
 	}
 
-	items, _, err := db.QueryItems(ItemQuery{
+	items, _, err := db.QueryItems(context.Background(), ItemQuery{
 		Types:      []string{TypeMovie},
 		SortBy:     []string{"PremiereDate"},
 		Descending: true,

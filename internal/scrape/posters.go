@@ -55,7 +55,7 @@ func (s *Scraper) StopPosterBackfill() bool {
 }
 
 func (s *Scraper) runPosterBackfill(ctx context.Context) {
-	total, err := s.db.CountPosterBackfillItems()
+	total, err := s.db.CountPosterBackfillItems(ctx)
 	if err != nil {
 		s.finishPoster(err)
 		return
@@ -101,7 +101,7 @@ func (s *Scraper) runPosterBackfill(ctx context.Context) {
 	var feedErr error
 feed:
 	for {
-		items, qerr := s.db.PosterBackfillItemsPage(afterID, backfillPageSize)
+		items, qerr := s.db.PosterBackfillItemsPage(ctx, afterID, backfillPageSize)
 		if qerr != nil {
 			feedErr = qerr
 			break
@@ -170,26 +170,26 @@ func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error 
 		s.recordAPIError(it.ID, it.TmdbID, err)
 		return err
 	}
-	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
+	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureNotFound, store.FailureAPI)
 	s.pace()
 	if path == "" {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+		_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailurePoster)
 		return nil
 	}
 	rel, err := s.tmdb().DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+		_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailurePoster, err.Error())
 		return err
 	}
-	_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailurePoster)
 	if rel == "" || rel == it.ImagePath {
 		return nil
 	}
 	// 原本没有海报：只改这一条。走 ReplacePoster 的话空旧路径会命中所有空海报条目。
 	if it.ImagePath == "" {
-		return s.db.SetPoster(it.ID, rel)
+		return s.db.SetPoster(ctx, it.ID, rel)
 	}
-	if err := s.db.ReplacePoster(it.ImagePath, rel); err != nil {
+	if err := s.db.ReplacePoster(ctx, it.ImagePath, rel); err != nil {
 		return err
 	}
 	s.removeOldPoster(it.ImagePath)
@@ -201,7 +201,7 @@ func (s *Scraper) removeOldPoster(rel string) {
 	if !strings.HasPrefix(rel, "images/") || strings.Contains(rel, "..") {
 		return
 	}
-	n, err := s.db.CountArtworkRefs("primary", rel)
+	n, err := s.db.CountArtworkRefs(s.baseCtx(), "primary", rel)
 	if err != nil || n > 0 {
 		return
 	}

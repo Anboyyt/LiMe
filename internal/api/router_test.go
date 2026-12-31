@@ -2,6 +2,7 @@ package api
 
 import (
 	"compress/gzip"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -39,7 +40,7 @@ func newTestEnvWithRealtime(t *testing.T, mutate func(*config.Config), realtime 
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -75,9 +76,11 @@ func TestWebUIRoutes(t *testing.T) {
 		// 媒体界面
 		{"/", http.StatusOK, "LiMe"},
 		{"/app/app.js", http.StatusOK, "renderHome"},
-		// 运维面板
+		// 运维面板：入口 app.js 只加载 ops/main.js，页面逻辑拆在 /web/ops/ 下
 		{"/web/", http.StatusOK, "LiMe"},
-		{"/web/app.js", http.StatusOK, "handleAction"},
+		{"/web/app.js", http.StatusOK, "ops/main.js"},
+		{"/web/ops/main.js", http.StatusOK, "handleAction"},
+		{"/web/ops/core.js", http.StatusOK, "confirmDialog"},
 		{"/web/style.css", http.StatusOK, ".item-card"},
 		// 运维接口必须登录
 		{"/web/api/stats", http.StatusUnauthorized, ""},

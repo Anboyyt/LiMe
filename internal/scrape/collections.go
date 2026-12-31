@@ -142,7 +142,7 @@ func (s *Scraper) finishCollection(err error) {
 			status = "error"
 			detail += "：" + err.Error()
 		}
-		_ = s.db.RecordTaskRun("collection", start.Unix(), time.Now().Unix(), status, detail)
+		_ = s.db.RecordTaskRun(s.baseCtx(), "collection", start.Unix(), time.Now().Unix(), status, detail)
 	}
 }
 
@@ -164,12 +164,12 @@ func (s *Scraper) runCollectionBackfill(ctx context.Context) {
 		s.finishCollection(errors.New("tmdb api key not configured"))
 		return
 	}
-	moviesTotal, err := s.db.CountMoviesMissingCollectionCheck()
+	moviesTotal, err := s.db.CountMoviesMissingCollectionCheck(ctx)
 	if err != nil {
 		s.finishCollection(err)
 		return
 	}
-	detailsTotal, err := s.db.CountCollectionsNeedingDetails()
+	detailsTotal, err := s.db.CountCollectionsNeedingDetails(ctx)
 	if err != nil {
 		s.finishCollection(err)
 		return
@@ -197,14 +197,14 @@ func (s *Scraper) runCollectionBackfill(ctx context.Context) {
 		return
 	}
 	// 电影重新识别成独立影片或删除后，旧合集可能已经没有成员，顺手清理。
-	if n, err := s.db.DeleteEmptyTMDBCollections(); err != nil {
+	if n, err := s.db.DeleteEmptyTMDBCollections(ctx); err != nil {
 		s.log.Warn("cleanup empty collections failed", "err", err)
 	} else if n > 0 {
 		s.log.Info("removed empty collections", "count", n)
 	}
 
 	// 阶段一可能新建了合集，重新统计待拉详情的数量，进度条才准。
-	remaining, err := s.db.CountCollectionsNeedingDetails()
+	remaining, err := s.db.CountCollectionsNeedingDetails(ctx)
 	if err == nil {
 		s.setCollectionProgress(done, done+remaining)
 	}
@@ -278,7 +278,7 @@ func (s *Scraper) backfillMovieCollections(ctx context.Context, failed *atomic.I
 	var feedErr error
 feed:
 	for {
-		page, err := s.db.MoviesMissingCollectionCheck(afterID, backfillPageSize)
+		page, err := s.db.MoviesMissingCollectionCheck(ctx, afterID, backfillPageSize)
 		if err != nil {
 			s.log.Warn("collection backfill candidates failed", "err", err)
 			feedErr = err
@@ -309,7 +309,7 @@ func (s *Scraper) applyMovieCollection(itemID string, ref *tmdb.CollectionRef) e
 		tmdbID = strconv.Itoa(ref.ID)
 		name = ref.Name
 	}
-	return s.db.SetItemTMDBCollection(itemID, tmdbID, name)
+	return s.db.SetItemTMDBCollection(s.baseCtx(), itemID, tmdbID, name)
 }
 
 // syncMovieCollection 是 scrapeMovie 的顺带写入：详情接口已经带回
@@ -327,7 +327,7 @@ func (s *Scraper) backfillCollectionDetails(ctx context.Context, base int, faile
 	var afterCreated int64
 	afterID := ""
 	for ctx.Err() == nil {
-		cols, err := s.db.CollectionsNeedingDetails(afterCreated, afterID, 20)
+		cols, err := s.db.CollectionsNeedingDetails(ctx, afterCreated, afterID, 20)
 		if err != nil {
 			s.log.Warn("collection details candidates failed", "err", err)
 			break
@@ -343,7 +343,7 @@ func (s *Scraper) backfillCollectionDetails(ctx context.Context, base int, faile
 				var nf *tmdb.NotFoundError
 				if errors.As(err, &nf) {
 					// TMDB 已删除这个合集：标记已同步，避免每次重跑都再拉一次 404。
-					if merr := s.db.MarkCollectionDetailsChecked(col.ID); merr != nil {
+					if merr := s.db.MarkCollectionDetailsChecked(ctx, col.ID); merr != nil {
 						failed.Add(1)
 						s.log.Warn("mark collection checked failed", "collection", col.ID, "err", merr)
 					} else {
@@ -380,7 +380,7 @@ func (s *Scraper) refreshCollectionDetails(ctx context.Context, col *store.Colle
 	if name == "" {
 		name = col.Name
 	}
-	if err := s.db.UpdateCollectionDetails(col.ID, name, detail.Overview, "", ""); err != nil {
+	if err := s.db.UpdateCollectionDetails(ctx, col.ID, name, detail.Overview, "", ""); err != nil {
 		return err
 	}
 	posterPath, backdropPath := detail.PosterPath, detail.BackdropPath
@@ -415,7 +415,7 @@ func (s *Scraper) refreshCollectionDetails(ctx context.Context, col *store.Colle
 		}
 	}
 	if poster != "" || backdrop != "" {
-		if uerr := s.db.UpdateCollectionArtwork(col.ID, poster, backdrop); uerr != nil {
+		if uerr := s.db.UpdateCollectionArtwork(ctx, col.ID, poster, backdrop); uerr != nil {
 			s.log.Warn("collection artwork save failed", "collection", col.ID, "err", uerr)
 		}
 	}

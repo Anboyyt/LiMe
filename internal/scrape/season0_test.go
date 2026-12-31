@@ -50,10 +50,10 @@ func newSeasonZeroFixture(t *testing.T) *seasonZeroFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", "/strm", "tvshows")
+	lib, err := db.UpsertLibrary(context.Background(), "test", "/strm", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func newSeasonZeroFixture(t *testing.T) *seasonZeroFixture {
 		{ID: "se0", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason, Name: "第 0 季", SortName: "Season 00", IndexNumber: 0, SeriesID: "s1", TmdbID: "123"},
 		{ID: "e1", LibraryID: lib.ID, ParentID: "se0", Type: store.TypeEpisode, Name: "第 1 集", SortName: "0001", SeriesID: "s1", SeasonID: "se0", IndexNumber: 1, ParentIndexNumber: 0},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,7 +100,7 @@ func TestBackfillEpisodeSeasonZero(t *testing.T) {
 	if !f.calledSeason("0") || f.calledSeason("1") {
 		t.Fatalf("expected only season/0 request, paths = %v", *f.paths)
 	}
-	ep, err := f.db.GetItem("e1")
+	ep, err := f.db.GetItem(context.Background(), "e1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,14 +118,14 @@ func TestScrapeSeasonZero(t *testing.T) {
 	if !f.calledSeason("0") || f.calledSeason("1") {
 		t.Fatalf("expected only season/0 request, paths = %v", *f.paths)
 	}
-	se, err := f.db.GetItem("se0")
+	se, err := f.db.GetItem(context.Background(), "se0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if se.Overview != "ova 简介" {
 		t.Fatalf("season overview = %q", se.Overview)
 	}
-	ep, _ := f.db.GetItem("e1")
+	ep, _ := f.db.GetItem(context.Background(), "e1")
 	if ep.Name != "特典一" || ep.ScrapedAt == 0 {
 		t.Fatalf("episode not scraped: name=%q scraped_at=%d", ep.Name, ep.ScrapedAt)
 	}

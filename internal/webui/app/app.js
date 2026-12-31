@@ -353,9 +353,7 @@
     if (url) {
       const fallback = esc((it.Name || '?').slice(0, 1));
       return `<div class="poster" data-fallback="${fallback}"><img class="poster-img" loading="lazy" decoding="async" src="${esc(url)}"${srcset
-        ? ` srcset="${esc(srcset)}" sizes="(max-width: 720px) 108px, 168px"` : ''} alt=""
-        onload="this.classList.add('loaded')"
-        onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">${hint}${progress}</div>`;
+        ? ` srcset="${esc(srcset)}" sizes="(max-width: 720px) 108px, 168px"` : ''} alt="">${hint}${progress}</div>`;
     }
     return `<div class="poster"><div class="placeholder">${esc((it.Name || '?').slice(0, 1))}</div>${hint}${progress}</div>`;
   }
@@ -392,8 +390,7 @@
       : '';
     const media = bg
       ? `<img class="lcard-img" loading="lazy" decoding="async" src="${esc(bg)}"${bgSet
-        ? ` srcset="${esc(bgSet)}" sizes="(max-width: 720px) 86vw, 380px"` : ''} alt=""
-        onerror="this.style.display='none'">`
+        ? ` srcset="${esc(bgSet)}" sizes="(max-width: 720px) 86vw, 380px"` : ''} alt="">`
       : `<div class="lcard-fallback">${fallback}</div>`;
     return `<a class="card lcard" href="#/item/${encodeURIComponent(it.Id)}">
       <div class="lcard-media">
@@ -405,6 +402,22 @@
       <div class="lcard-sub">${esc(epName + seen + left)}</div>
     </a>`;
   }
+
+  // CSP 禁止内联事件属性（onload/onerror）：图片加载状态改由文档级监听统一处理。
+  // load 不冒泡，但捕获阶段能收到；失败时隐藏图片并给容器加 img-failed，
+  // .poster.img-failed 会显示首字占位。选中海报加水印的 loaded 类也在这里补上。
+  document.addEventListener('load', (e) => {
+    const img = e.target;
+    if (img && img.tagName === 'IMG' && img.classList.contains('poster-img')) {
+      img.classList.add('loaded');
+    }
+  }, true);
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG') return;
+    img.style.display = 'none';
+    if (img.parentElement) img.parentElement.classList.add('img-failed');
+  }, true);
 
   // 视口外图片卸载：长列表翻到后面时，释放前面已看不到的海报位图。
   // 卡片有 aspect-ratio 占位，不会造成布局跳动；图片 HTTP 缓存 7 天，回来恢复很快。
@@ -963,8 +976,7 @@
     const url = libraryCoverUrl(v);
     const fallback = esc((v.Name || '?').slice(0, 1));
     const cover = url
-      ? `<img class="lib-img" loading="lazy" decoding="async" src="${esc(url)}" alt=""
-           onerror="this.style.display='none';this.parentElement.classList.add('img-failed')">`
+      ? `<img class="lib-img" loading="lazy" decoding="async" src="${esc(url)}" alt="">`
       : `<div class="lib-fallback">${fallback}</div>`;
     const kind = v.CollectionType === 'tvshows' ? '剧集' : v.CollectionType === 'movies' ? '电影' : '';
     const count = v.ChildCount > 0
@@ -1082,28 +1094,65 @@
     });
   }
 
+  // 媒体库列表缓存：从详情返回时直接用上次已加载的条目复原，
+  // 否则只重新拉第一页，滚动位置被夹回顶部。3 分钟过期，最多留 3 个库，
+  // 过期后重新拉取，新入库的条目不会被长时间挡住。
+  const LIST_CACHE_TTL = 3 * 60 * 1000;
+  const LIST_CACHE_MAX = 3;
+  const listCache = new Map();
+
+  function listCacheGet(key) {
+    const e = listCache.get(key);
+    if (!e) return null;
+    if (Date.now() - e.ts > LIST_CACHE_TTL) {
+      listCache.delete(key);
+      return null;
+    }
+    return e;
+  }
+
+  function listCacheSet(key, value) {
+    listCache.delete(key); // 重新插入，Map 的顺序即最近使用顺序
+    listCache.set(key, Object.assign({ ts: Date.now() }, value));
+    while (listCache.size > LIST_CACHE_MAX) {
+      listCache.delete(listCache.keys().next().value);
+    }
+  }
+
   async function renderLibrary(id, sort = 'SortName', seq) {
     if (!state.views.length) await loadViews();
     const lib = state.views.find((v) => v.Id === id);
     const type = lib && lib.CollectionType === 'tvshows' ? 'Series' : 'Movie';
     const title = lib ? lib.Name : '媒体库';
     const order = sortOrder(sort);
+    const cacheKey = id + '|' + sort;
 
-    const data = await api('/Items?' + new URLSearchParams({
-      ParentId: id,
-      Recursive: 'true',
-      IncludeItemTypes: type,
-      SortBy: sort,
-      SortOrder: order,
-      Limit: '40',
-      StartIndex: '0',
-    }));
+    const cached = listCacheGet(cacheKey);
+    let items;
+    let total;
+    if (cached) {
+      items = cached.items.slice();
+      total = cached.total;
+    } else {
+      const data = await api('/Items?' + new URLSearchParams({
+        ParentId: id,
+        Recursive: 'true',
+        IncludeItemTypes: type,
+        SortBy: sort,
+        SortOrder: order,
+        Limit: '40',
+        StartIndex: '0',
+      }));
+      items = data.Items || [];
+      total = data.TotalRecordCount || 0;
+      listCacheSet(cacheKey, { items: items.slice(), total, id, type, sort, order });
+    }
 
-    state.list = { id, type, sort, order, items: data.Items || [], total: data.TotalRecordCount || 0 };
+    state.list = { id, type, sort, order, items, total, cacheKey };
 
     const sortButtons = librarySorts(type).map((s) => `
       <button class="btn ${sort === s.key ? 'primary' : ''}" data-sort="${s.key}">${s.label}</button>`).join('');
-    const heroImg = libraryHeroImage(lib, data.Items || []);
+    const heroImg = libraryHeroImage(lib, items);
     const typeLabel = type === 'Series' ? '剧集' : '电影';
 
     if (seq !== undefined && seq !== routeSeq) return;
@@ -1190,6 +1239,13 @@
       const newItems = data.Items || [];
       list.items.push(...newItems);
       list.total = data.TotalRecordCount || list.total;
+      // 追加的页也写回缓存，从详情返回时已加载的页数和滚动位置都还在。
+      if (list.cacheKey) {
+        listCacheSet(list.cacheKey, {
+          items: list.items, total: list.total,
+          id: list.id, type: list.type, sort: list.sort, order: list.order,
+        });
+      }
       // 只追加新卡片，避免整块网格重绘导致图片闪烁和滚动跳动。
       const grid = $('#grid');
       if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
@@ -2684,9 +2740,27 @@
   });
   $('#search').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
+    clearTimeout(searchDebounce);
     const term = e.target.value.trim();
     if (term) location.hash = '#/search/' + encodeURIComponent(term);
   });
+  // 搜索即时化：手机键盘上不用再按一次搜索键。输入停顿 300ms 且至少 2 个字
+  // 自动进结果页；中文输入法组词期间（isComposing）不触发，避免拿拼音去搜。
+  let searchDebounce = 0;
+  const scheduleSearch = () => {
+    const term = ($('#search').value || '').trim();
+    clearTimeout(searchDebounce);
+    if (term.length < 2) return;
+    searchDebounce = setTimeout(() => {
+      const target = '#/search/' + encodeURIComponent(term);
+      if (location.hash !== target) location.hash = target;
+    }, 300);
+  };
+  $('#search').addEventListener('input', (e) => {
+    if (e.isComposing) return;
+    scheduleSearch();
+  });
+  $('#search').addEventListener('compositionend', scheduleSearch);
   // 手机底部导航的「搜索」：回到顶部并聚焦搜索框，键盘可以直接打字。
   $('#mobileSearchBtn').addEventListener('click', () => {
     window.scrollTo({ top: 0, behavior: scrollBehavior() });

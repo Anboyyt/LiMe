@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
@@ -92,37 +93,37 @@ func VerifyPassword(encoded, password string) bool {
 
 // ---------- 查询 ----------
 
-func (d *DB) CreateUser(name, passwordHash string, isAdmin bool) (*User, error) {
+func (d *DB) CreateUser(ctx context.Context, name, passwordHash string, isAdmin bool) (*User, error) {
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().Unix()
-	_, err = d.Exec(
+	_, err = d.ExecContext(ctx,
 		`INSERT INTO users (id, name, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)`,
 		id, name, passwordHash, boolToInt(isAdmin), now,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return d.GetUserByID(id)
+	return d.GetUserByID(ctx, id)
 }
 
-func (d *DB) GetUserByName(name string) (*User, error) {
-	return d.scanUser(d.QueryRow(
+func (d *DB) GetUserByName(ctx context.Context, name string) (*User, error) {
+	return d.scanUser(ctx, d.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users WHERE name = ?`, name,
 	))
 }
 
-func (d *DB) GetUserByID(id string) (*User, error) {
-	return d.scanUser(d.QueryRow(
+func (d *DB) GetUserByID(ctx context.Context, id string) (*User, error) {
+	return d.scanUser(ctx, d.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users WHERE id = ?`, id,
 	))
 }
 
-func (d *DB) ListUsers() ([]*User, error) {
-	rows, err := d.Query(
-		`SELECT ` + userColumns + ` FROM users ORDER BY name`,
+func (d *DB) ListUsers(ctx context.Context) ([]*User, error) {
+	rows, err := d.QueryContext(ctx,
+		`SELECT `+userColumns+` FROM users ORDER BY name`,
 	)
 	if err != nil {
 		return nil, err
@@ -131,7 +132,7 @@ func (d *DB) ListUsers() ([]*User, error) {
 
 	users := make([]*User, 0, 4)
 	for rows.Next() {
-		u, err := d.scanUser(rows)
+		u, err := d.scanUser(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +141,7 @@ func (d *DB) ListUsers() ([]*User, error) {
 	return users, rows.Err()
 }
 
-func (d *DB) scanUser(row interface {
+func (d *DB) scanUser(ctx context.Context, row interface {
 	Scan(dest ...any) error
 }) (*User, error) {
 	var (
@@ -175,25 +176,25 @@ func (d *DB) scanUser(row interface {
 	return &u, nil
 }
 
-func (d *DB) TouchLogin(userID string) {
+func (d *DB) TouchLogin(ctx context.Context, userID string) {
 	now := time.Now().Unix()
-	_, _ = d.Exec(`UPDATE users SET last_login_at = ?, last_active_at = ? WHERE id = ?`, now, now, userID)
+	_, _ = d.ExecContext(ctx, `UPDATE users SET last_login_at = ?, last_active_at = ? WHERE id = ?`, now, now, userID)
 }
 
 // TouchActive 记录用户最近一次带 token 的活动（播放、浏览、进度上报）。
 // 调用方负责限频：客户端进度上报是 10 秒一次，每次都写会抢 SQLite 写锁。
-func (d *DB) TouchActive(userID string) error {
-	_, err := d.Exec(`UPDATE users SET last_active_at = ? WHERE id = ?`, time.Now().Unix(), userID)
+func (d *DB) TouchActive(ctx context.Context, userID string) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET last_active_at = ? WHERE id = ?`, time.Now().Unix(), userID)
 	return err
 }
 
 // TouchDeviceSeen 刷新设备的最近活动时间。登录以外的播放/浏览也会调用，
 // 面板「设备」列表按它排序，不再只停在登录那天。
-func (d *DB) TouchDeviceSeen(userID, deviceID string) error {
+func (d *DB) TouchDeviceSeen(ctx context.Context, userID, deviceID string) error {
 	if deviceID == "" {
 		return nil
 	}
-	_, err := d.Exec(
+	_, err := d.ExecContext(ctx,
 		`UPDATE devices SET last_seen_at = ? WHERE user_id = ? AND device_id = ?`,
 		time.Now().Unix(), userID, deviceID,
 	)
@@ -209,9 +210,9 @@ const (
 
 // EnsureAdmin 在用户表为空时创建初始管理员。
 // 同时记下初始管理员 ID，以及密码是否仍是公开的默认值（用于首页/面板提示）。
-func (d *DB) EnsureAdmin(name, password string) error {
+func (d *DB) EnsureAdmin(ctx context.Context, name, password string) error {
 	var count int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
@@ -222,18 +223,18 @@ func (d *DB) EnsureAdmin(name, password string) error {
 	if err != nil {
 		return err
 	}
-	user, err := d.CreateUser(name, hash, true)
+	user, err := d.CreateUser(ctx, name, hash, true)
 	if err != nil {
 		return err
 	}
-	if err := d.SetSetting(BootstrapAdminIDKey, user.ID); err != nil {
+	if err := d.SetSetting(ctx, BootstrapAdminIDKey, user.ID); err != nil {
 		return err
 	}
 	defaultPassword := "0"
 	if password == DefaultAdminPassword {
 		defaultPassword = "1"
 	}
-	if err := d.SetSetting(BootstrapDefaultPasswordKey, defaultPassword); err != nil {
+	if err := d.SetSetting(ctx, BootstrapDefaultPasswordKey, defaultPassword); err != nil {
 		return err
 	}
 	slog.Info("created initial admin user", "name", name)
@@ -241,118 +242,118 @@ func (d *DB) EnsureAdmin(name, password string) error {
 }
 
 // BootstrapDefaultAdmin 返回仍在使用默认密码的初始管理员；不再需要提示时返回空。
-func (d *DB) BootstrapDefaultAdmin() (name string, ok bool) {
-	id, err := d.GetSetting(BootstrapAdminIDKey)
+func (d *DB) BootstrapDefaultAdmin(ctx context.Context) (name string, ok bool) {
+	id, err := d.GetSetting(ctx, BootstrapAdminIDKey)
 	if err != nil || id == "" {
 		return "", false
 	}
-	v, err := d.GetSetting(BootstrapDefaultPasswordKey)
+	v, err := d.GetSetting(ctx, BootstrapDefaultPasswordKey)
 	if err != nil || v != "1" {
 		return "", false
 	}
-	u, err := d.GetUserByID(id)
+	u, err := d.GetUserByID(ctx, id)
 	if err != nil || u.IsDisabled {
 		return "", false
 	}
 	return u.Name, true
 }
 
-func (d *DB) UpdateUserName(userID, name string) error {
-	_, err := d.Exec(`UPDATE users SET name = ? WHERE id = ?`, name, userID)
-	d.invalidateAuthCache()
+func (d *DB) UpdateUserName(ctx context.Context, userID, name string) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET name = ? WHERE id = ?`, name, userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
-func (d *DB) UpdatePassword(userID, passwordHash string) error {
-	if _, err := d.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID); err != nil {
+func (d *DB) UpdatePassword(ctx context.Context, userID, passwordHash string) error {
+	if _, err := d.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID); err != nil {
 		return err
 	}
-	d.invalidateAuthCache()
+	d.invalidateAuthCache(ctx)
 	// 初始管理员改过密码后，首页/面板的默认密码提示不再显示。
-	if id, err := d.GetSetting(BootstrapAdminIDKey); err == nil && id == userID {
-		_ = d.SetSetting(BootstrapDefaultPasswordKey, "0")
+	if id, err := d.GetSetting(ctx, BootstrapAdminIDKey); err == nil && id == userID {
+		_ = d.SetSetting(ctx, BootstrapDefaultPasswordKey, "0")
 	}
 	return nil
 }
 
 // SetPasswordless 开启/关闭无密码登录。
 // 开启时清空密码哈希；关闭时必须同时提供新密码哈希。
-func (d *DB) SetPasswordless(userID string, on bool, passwordHash string) error {
+func (d *DB) SetPasswordless(ctx context.Context, userID string, on bool, passwordHash string) error {
 	if on {
-		_, err := d.Exec(
+		_, err := d.ExecContext(ctx,
 			`UPDATE users SET password_hash = '', passwordless = 1 WHERE id = ?`, userID)
-		d.invalidateAuthCache()
+		d.invalidateAuthCache(ctx)
 		return err
 	}
 	if passwordHash == "" {
 		return errors.New("password required")
 	}
-	_, err := d.Exec(
+	_, err := d.ExecContext(ctx,
 		`UPDATE users SET password_hash = ?, passwordless = 0 WHERE id = ?`, passwordHash, userID)
-	d.invalidateAuthCache()
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
-func (d *DB) SetUserAdmin(userID string, admin bool) error {
-	_, err := d.Exec(`UPDATE users SET is_admin = ? WHERE id = ?`, boolToInt(admin), userID)
-	d.invalidateAuthCache()
+func (d *DB) SetUserAdmin(ctx context.Context, userID string, admin bool) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET is_admin = ? WHERE id = ?`, boolToInt(admin), userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
 // SetUserMaxRating 设置用户最高允许分级，0 表示不限制。
-func (d *DB) SetUserMaxRating(userID string, rating int) error {
-	_, err := d.Exec(`UPDATE users SET max_parental_rating = ? WHERE id = ?`, rating, userID)
-	d.invalidateAuthCache()
+func (d *DB) SetUserMaxRating(ctx context.Context, userID string, rating int) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET max_parental_rating = ? WHERE id = ?`, rating, userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
 // SetUserMaxActiveSessions 设置并发播放上限，0 表示不限制。
-func (d *DB) SetUserMaxActiveSessions(userID string, n int) error {
-	_, err := d.Exec(`UPDATE users SET max_active_sessions = ? WHERE id = ?`, n, userID)
-	d.invalidateAuthCache()
+func (d *DB) SetUserMaxActiveSessions(ctx context.Context, userID string, n int) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET max_active_sessions = ? WHERE id = ?`, n, userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
-func (d *DB) SetUserAllowDownload(userID string, allow bool) error {
-	_, err := d.Exec(`UPDATE users SET allow_download = ? WHERE id = ?`, boolToInt(allow), userID)
-	d.invalidateAuthCache()
+func (d *DB) SetUserAllowDownload(ctx context.Context, userID string, allow bool) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET allow_download = ? WHERE id = ?`, boolToInt(allow), userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
-func (d *DB) SetUserAllowPlayback(userID string, allow bool) error {
-	_, err := d.Exec(`UPDATE users SET allow_playback = ? WHERE id = ?`, boolToInt(allow), userID)
-	d.invalidateAuthCache()
+func (d *DB) SetUserAllowPlayback(ctx context.Context, userID string, allow bool) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET allow_playback = ? WHERE id = ?`, boolToInt(allow), userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
 // SetUserPlayWindow 保存允许播放时段，空字符串表示不限制。
-func (d *DB) SetUserPlayWindow(userID, raw string) error {
-	_, err := d.Exec(`UPDATE users SET play_window = ? WHERE id = ?`, raw, userID)
-	d.invalidateAuthCache()
+func (d *DB) SetUserPlayWindow(ctx context.Context, userID, raw string) error {
+	_, err := d.ExecContext(ctx, `UPDATE users SET play_window = ? WHERE id = ?`, raw, userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
 // SetUserDisabled 禁用用户时顺手吊销其所有 token。
-func (d *DB) SetUserDisabled(userID string, disabled bool) error {
-	if _, err := d.Exec(`UPDATE users SET is_disabled = ? WHERE id = ?`, boolToInt(disabled), userID); err != nil {
+func (d *DB) SetUserDisabled(ctx context.Context, userID string, disabled bool) error {
+	if _, err := d.ExecContext(ctx, `UPDATE users SET is_disabled = ? WHERE id = ?`, boolToInt(disabled), userID); err != nil {
 		return err
 	}
-	d.invalidateAuthCache()
+	d.invalidateAuthCache(ctx)
 	if disabled {
-		return d.DeleteTokensForUser(userID)
+		return d.DeleteTokensForUser(ctx, userID)
 	}
 	return nil
 }
 
-func (d *DB) DeleteUser(userID string) error {
-	_, err := d.Exec(`DELETE FROM users WHERE id = ?`, userID)
-	d.invalidateAuthCache()
+func (d *DB) DeleteUser(ctx context.Context, userID string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	d.invalidateAuthCache(ctx)
 	return err
 }
 
-func (d *DB) CountAdmins() (int, error) {
+func (d *DB) CountAdmins(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`SELECT COUNT(*) FROM users WHERE is_admin = 1`).Scan(&n)
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE is_admin = 1`).Scan(&n)
 	return n, err
 }
 
@@ -373,11 +374,11 @@ type UserSummary struct {
 	DeviceCount       int
 }
 
-func (d *DB) UserSummaries() ([]*UserSummary, error) {
+func (d *DB) UserSummaries(ctx context.Context) ([]*UserSummary, error) {
 	// DeviceCount 只算还有有效登录凭据的设备：改密码/开关无密码会吊销旧 token，
 	// 但 devices 表保留历史记录，直接 COUNT 会一直显示曾经登录过的全部设备。
 	now := time.Now().Unix()
-	rows, err := d.Query(
+	rows, err := d.QueryContext(ctx,
 		`SELECT u.id, u.name, u.passwordless, u.is_admin, u.is_disabled, u.max_parental_rating,
 		        u.max_active_sessions, u.allow_download, u.allow_playback, u.play_window,
 		        u.last_login_at, u.last_active_at,
@@ -434,12 +435,12 @@ func (d *DB) UserSummaries() ([]*UserSummary, error) {
 
 // ---------- 设备 ----------
 
-func (d *DB) UpsertDevice(userID, deviceID, client, name, ip, appVersion string) error {
+func (d *DB) UpsertDevice(ctx context.Context, userID, deviceID, client, name, ip, appVersion string) error {
 	if deviceID == "" {
 		deviceID = "unknown"
 	}
 	now := time.Now().Unix()
-	_, err := d.Exec(
+	_, err := d.ExecContext(ctx,
 		`INSERT INTO devices (id, user_id, device_id, client, name, last_ip, app_version, last_seen_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (user_id, device_id) DO UPDATE SET
@@ -464,9 +465,9 @@ type Device struct {
 }
 
 // ListDevices 列出某个用户登录过的设备，附带该设备当前有效的 token 数。
-func (d *DB) ListDevices(userID string) ([]*Device, error) {
+func (d *DB) ListDevices(ctx context.Context, userID string) ([]*Device, error) {
 	now := time.Now().Unix()
-	rows, err := d.Query(
+	rows, err := d.QueryContext(ctx,
 		`SELECT d.device_id, d.client, d.name, d.last_ip, COALESCE(d.last_seen_at, 0),
 		        (SELECT COUNT(*) FROM access_tokens t
 		          WHERE t.user_id = d.user_id
@@ -511,13 +512,13 @@ func (d *DB) ListDevices(userID string) ([]*Device, error) {
 }
 
 // DeleteDevice 吊销该设备的登录凭据并移除设备记录。
-func (d *DB) DeleteDevice(userID, deviceID string) error {
-	if _, err := d.Exec(
+func (d *DB) DeleteDevice(ctx context.Context, userID, deviceID string) error {
+	if _, err := d.ExecContext(ctx,
 		`DELETE FROM access_tokens WHERE user_id = ? AND device_id = ?`, userID, deviceID,
 	); err != nil {
 		return err
 	}
-	_, err := d.Exec(`DELETE FROM devices WHERE user_id = ? AND device_id = ?`, userID, deviceID)
+	_, err := d.ExecContext(ctx, `DELETE FROM devices WHERE user_id = ? AND device_id = ?`, userID, deviceID)
 	return err
 }
 

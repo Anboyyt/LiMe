@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ const maskedSecret = "********"
 // nextUpIncludeResumable 默认关闭：没看完的本集只留在「继续观看」，
 // 「接下来观看」只显示上一集已看完、下一集还没开始的剧，避免两条栏目重复。
 func (h *Handler) nextUpIncludeResumable() bool {
-	v, err := h.db.GetSetting("nextup_include_resumable")
+	v, err := h.db.GetSetting(context.Background(), "nextup_include_resumable")
 	if err != nil {
 		return false
 	}
@@ -33,7 +34,7 @@ func (h *Handler) nextUpIncludeResumable() bool {
 
 // nextUpLookbackDays 默认 365 天；0 表示不限。
 func (h *Handler) nextUpLookbackDays() int {
-	v, err := h.db.GetSetting("nextup_lookback_days")
+	v, err := h.db.GetSetting(context.Background(), "nextup_lookback_days")
 	if err != nil {
 		return 365
 	}
@@ -65,7 +66,7 @@ func (h *Handler) segmentPendingCached() int {
 }
 
 func (h *Handler) refreshSegmentPending() {
-	n, err := h.db.SegmentPendingCount()
+	n, err := h.db.SegmentPendingCount(context.Background())
 	h.segmentPendingMu.Lock()
 	h.segmentPendingInflight = false
 	if err == nil {
@@ -105,7 +106,7 @@ func normalizeDailyTime(s string) (string, bool) {
 
 // tmdbKeys 返回当前生效的 key 列表：数据库优先，其次环境变量。
 func (h *Handler) tmdbKeys() []string {
-	if v, err := h.db.GetSetting("tmdb_api_keys"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tmdb_api_keys"); err == nil && v != "" {
 		keys := make([]string, 0, 4)
 		for _, k := range strings.Split(v, "\n") {
 			if k = strings.TrimSpace(k); k != "" {
@@ -116,7 +117,7 @@ func (h *Handler) tmdbKeys() []string {
 			return keys
 		}
 	}
-	if v, err := h.db.GetSetting("tmdb_api_key"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "tmdb_api_key"); err == nil && v != "" {
 		return []string{v}
 	}
 	return h.cfg.TMDBAPIKeys
@@ -135,13 +136,13 @@ func (h *Handler) warmupConfig() probe.WarmupConfig {
 		SegmentScope: h.segmentScopeValue(),
 	}
 	window := h.cfg.ProbeWindow
-	if v, err := h.db.GetSetting("probe_warmup"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "probe_warmup"); err == nil && v != "" {
 		c.Enabled = v == "true" || v == "1"
 	}
-	if v, err := h.db.GetSetting("probe_scope"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "probe_scope"); err == nil && v != "" {
 		c.Scope = v
 	}
-	if v, err := h.db.GetSetting("probe_window"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "probe_window"); err == nil && v != "" {
 		window = v
 	}
 	// 空值和格式错误回退默认夜间窗口；只有明确写 all 才允许全天。
@@ -155,7 +156,7 @@ func (h *Handler) warmupConfig() probe.WarmupConfig {
 		}
 		c.StartMin, c.EndMin = s, e
 	}
-	if v, err := h.db.GetSetting("probe_max_run"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "probe_max_run"); err == nil && v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			c.MaxRun = d
 		}
@@ -165,7 +166,7 @@ func (h *Handler) warmupConfig() probe.WarmupConfig {
 
 func (h *Handler) directURLConcurrencyValue() int {
 	n := h.cfg.DirectURLConcurrency
-	if v, err := h.db.GetSetting("direct_url_concurrency"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "direct_url_concurrency"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -181,7 +182,7 @@ func (h *Handler) directURLConcurrencyValue() int {
 
 func (h *Handler) backgroundConcurrencyValue() int {
 	n := h.cfg.BackgroundConcurrency
-	if v, err := h.db.GetSetting("background_concurrency"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "background_concurrency"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -197,7 +198,7 @@ func (h *Handler) backgroundConcurrencyValue() int {
 
 func (h *Handler) playbackReserveValue() int {
 	n := h.cfg.PlaybackReserve
-	if v, err := h.db.GetSetting("playback_reserve"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "playback_reserve"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -213,7 +214,7 @@ func (h *Handler) playbackReserveValue() int {
 
 func (h *Handler) upstreamConcurrencyValue() int {
 	n := h.cfg.UpstreamConcurrency
-	if v, err := h.db.GetSetting("upstream_concurrency"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "upstream_concurrency"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -236,14 +237,14 @@ func (h *Handler) upstreamStats() upstream.Stats {
 
 // segmentExtractEnabled 合并环境变量与面板设置（面板优先）。
 func (h *Handler) segmentExtractEnabled() bool {
-	if v, err := h.db.GetSetting("segment_extract"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_extract"); err == nil && v != "" {
 		return v == "true" || v == "1"
 	}
 	return h.cfg.SegmentExtract
 }
 
 func (h *Handler) segmentScopeValue() string {
-	if v, err := h.db.GetSetting("segment_scope"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_scope"); err == nil && v != "" {
 		switch strings.ToLower(v) {
 		case "active", "favorites", "watching", "recent", "all":
 			return strings.ToLower(v)
@@ -255,7 +256,7 @@ func (h *Handler) segmentScopeValue() string {
 // segmentConcurrencyValue 返回指纹分析并发数（面板优先，1-8）。
 func (h *Handler) segmentConcurrencyValue() int {
 	n := h.cfg.SegmentConcurrency
-	if v, err := h.db.GetSetting("segment_concurrency"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_concurrency"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -271,7 +272,7 @@ func (h *Handler) segmentConcurrencyValue() int {
 
 // segmentPreferLowValue 返回是否优先用低码率片源做指纹。
 func (h *Handler) segmentPreferLowValue() bool {
-	if v, err := h.db.GetSetting("segment_prefer_low_bitrate"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_prefer_low_bitrate"); err == nil && v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			return b
 		}
@@ -280,7 +281,7 @@ func (h *Handler) segmentPreferLowValue() bool {
 }
 
 func (h *Handler) segmentAutoAfter() time.Duration {
-	if v, err := h.db.GetSetting("segment_auto_after"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_auto_after"); err == nil && v != "" {
 		if strings.EqualFold(v, "off") || v == "0" {
 			return 0
 		}
@@ -293,14 +294,14 @@ func (h *Handler) segmentAutoAfter() time.Duration {
 
 // segmentExternalEnabled 返回是否启用 TheIntroDB 外部片头片尾库。
 func (h *Handler) segmentExternalEnabled() bool {
-	if v, err := h.db.GetSetting("segment_external_enabled"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_external_enabled"); err == nil && v != "" {
 		return v == "true" || v == "1"
 	}
 	return h.cfg.SegmentExternalEnabled
 }
 
 func (h *Handler) segmentExternalKey() string {
-	if v, err := h.db.GetSetting("segment_external_key"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_external_key"); err == nil && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v)
 	}
 	return strings.TrimSpace(h.cfg.SegmentExternalAPIKey)
@@ -308,7 +309,7 @@ func (h *Handler) segmentExternalKey() string {
 
 func (h *Handler) segmentExternalRefreshDays() int {
 	n := h.cfg.SegmentExternalRefreshDays
-	if v, err := h.db.GetSetting("segment_external_refresh_days"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "segment_external_refresh_days"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -336,7 +337,7 @@ func shortDuration(d time.Duration) string {
 }
 
 func (h *Handler) probeIngestMaxValue() int {
-	if v, err := h.db.GetSetting("probe_ingest_max"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "probe_ingest_max"); err == nil && v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			return n
 		}
@@ -345,7 +346,7 @@ func (h *Handler) probeIngestMaxValue() int {
 }
 
 func (h *Handler) probeRecentDaysValue() int {
-	if v, err := h.db.GetSetting("probe_recent_days"); err == nil && v != "" {
+	if v, err := h.db.GetSetting(context.Background(), "probe_recent_days"); err == nil && v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}

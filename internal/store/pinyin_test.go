@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -15,7 +16,7 @@ func TestPinyinSortAndSearch(t *testing.T) {
 	mustItem := func(it *Item) {
 		t.Helper()
 		it.CreatedAt = now
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.Name, err)
 		}
 	}
@@ -26,7 +27,7 @@ func TestPinyinSortAndSearch(t *testing.T) {
 	mustItem(&Item{ID: "m3", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "Spider-Man", SortName: "spider-man"})
 
-	if _, err := db.EnsureSearchIndex(); err != nil {
+	if _, err := db.EnsureSearchIndex(context.Background()); err != nil {
 		t.Fatalf("ensure search index: %v", err)
 	}
 
@@ -41,7 +42,7 @@ func TestPinyinSortAndSearch(t *testing.T) {
 		{"spider", "m3"},  // 英文走 FTS，不应被拼音分支破坏
 	}
 	for _, c := range cases {
-		got, _, err := db.QueryItems(ItemQuery{
+		got, _, err := db.QueryItems(context.Background(), ItemQuery{
 			LibraryID:  "lib",
 			Types:      []string{TypeMovie},
 			SearchTerm: c.term,
@@ -59,7 +60,7 @@ func TestPinyinSortAndSearch(t *testing.T) {
 	}
 
 	// 按 SortName 排序应走拼音键：liulangdiqiu < santi < spider-man。
-	got, _, err := db.QueryItems(ItemQuery{
+	got, _, err := db.QueryItems(context.Background(), ItemQuery{
 		LibraryID: "lib",
 		Types:     []string{TypeMovie},
 		SortBy:    []string{"SortName"},
@@ -94,14 +95,14 @@ func TestBackfillPinyin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := db.BackfillPinyin()
+	n, err := db.BackfillPinyin(context.Background())
 	if err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
 	if n != 1 {
 		t.Fatalf("backfilled %d rows, want 1", n)
 	}
-	it, err := db.GetItem("old")
+	it, err := db.GetItem(context.Background(), "old")
 	if err != nil {
 		t.Fatal(err)
 	}

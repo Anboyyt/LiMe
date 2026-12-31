@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,23 +15,23 @@ import (
 func TestPersonsScopedByUserId(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewer, err := env.db.CreateUser("viewer", hash, false)
+	viewer, err := env.db.CreateUser(context.Background(), "viewer", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminTok, _ := env.db.CreateToken(admin.ID, "admin-dev")
-	viewerTok, _ := env.db.CreateToken(viewer.ID, "viewer-dev")
+	adminTok, _ := env.db.CreateToken(context.Background(), admin.ID, "admin-dev")
+	viewerTok, _ := env.db.CreateToken(context.Background(), viewer.ID, "viewer-dev")
 
-	libA, _ := env.db.UpsertLibrary("A", "/strm/a", "movies")
-	libB, _ := env.db.UpsertLibrary("B", "/strm/b", "movies")
-	if err := env.db.SetLibraryAccess(viewer.ID, []string{libA.ID}); err != nil {
+	libA, _ := env.db.UpsertLibrary(context.Background(), "A", "/strm/a", "movies")
+	libB, _ := env.db.UpsertLibrary(context.Background(), "B", "/strm/b", "movies")
+	if err := env.db.SetLibraryAccess(context.Background(), viewer.ID, []string{libA.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.EnsureItemPersonsIndex(); err != nil {
+	if err := env.db.EnsureItemPersonsIndex(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for _, it := range []*store.Item{
@@ -39,11 +40,11 @@ func TestPersonsScopedByUserId(t *testing.T) {
 		{ID: "b1", LibraryID: libB.ID, ParentID: libB.ID, Type: store.TypeMovie, Name: "b1", SortName: "b1",
 			People: `[{"Name":"乙演员","Type":"Actor"}]`},
 	} {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := env.db.BackfillPersonsFromItems(); err != nil {
+	if _, err := env.db.BackfillPersonsFromItems(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,7 +98,7 @@ func TestPersonsScopedByUserId(t *testing.T) {
 
 func TestIngestWebhookToken(t *testing.T) {
 	env := newTestEnv(t)
-	if err := env.db.SetSetting(ingestWebhookTokenKey, "tok-123"); err != nil {
+	if err := env.db.SetSetting(context.Background(), ingestWebhookTokenKey, "tok-123"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,15 +14,15 @@ import (
 func TestWebSegmentTargetsListAndAdd(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("segadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "segadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lib, err := env.db.CreateLibrary("测试库", []string{t.TempDir()}, "tvshows")
+	lib, err := env.db.CreateLibrary(context.Background(), "测试库", []string{t.TempDir()}, "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,12 +32,12 @@ func TestWebSegmentTargetsListAndAdd(t *testing.T) {
 		{ID: "e2", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeEpisode, Name: "第 2 集", SeriesID: "s1", IndexNumber: 2, ParentIndexNumber: 1},
 	}
 	for _, it := range items {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert item %s: %v", it.ID, err)
 		}
 	}
 	for _, id := range []string{"e1", "e2"} {
-		if err := env.db.UpsertMediaSource(&store.MediaSource{
+		if err := env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 			ID: "src-" + id, ItemID: id, URL: "http://example/" + id,
 		}); err != nil {
 			t.Fatalf("upsert source %s: %v", id, err)
@@ -104,7 +105,7 @@ func TestWebSegmentTargetsListAndAdd(t *testing.T) {
 
 	// 每一集都有 Intro 和 Outro 才算覆盖完成；只看一集不够。
 	for _, id := range []string{"e1", "e2"} {
-		if err := env.db.ReplaceMediaSegments(id, []store.MediaSegment{
+		if err := env.db.ReplaceMediaSegments(context.Background(), id, []store.MediaSegment{
 			{ItemID: id, Type: store.SegmentIntro, StartTicks: 1, EndTicks: 2, Source: "chapter"},
 			{ItemID: id, Type: store.SegmentOutro, StartTicks: 8, EndTicks: 9, Source: "chapter"},
 		}, "chapter", ""); err != nil {

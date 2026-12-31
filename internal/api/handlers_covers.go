@@ -77,7 +77,7 @@ func (h *Handler) webCoverState(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	it, err := h.db.GetItem(r.PathValue("itemId"))
+	it, err := h.db.GetItem(r.Context(), r.PathValue("itemId"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "item not found")
@@ -104,7 +104,7 @@ func (h *Handler) webCoverReset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported kind")
 		return
 	}
-	it, err := h.db.GetItem(r.PathValue("itemId"))
+	it, err := h.db.GetItem(r.Context(), r.PathValue("itemId"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "item not found")
@@ -133,7 +133,7 @@ func (h *Handler) webCoverReset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "恢复默认封面失败："+err.Error())
 		return
 	}
-	updated, err := h.db.GetItem(it.ID)
+	updated, err := h.db.GetItem(r.Context(), it.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -164,7 +164,7 @@ func (h *Handler) webCoversList(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	items, err := h.db.CustomArtworkItems(limit)
+	items, err := h.db.CustomArtworkItems(r.Context(), limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

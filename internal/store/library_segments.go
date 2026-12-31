@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -67,8 +68,8 @@ func boolPtr(v bool) *bool { return &v }
 
 // ListLibrarySegmentRules 返回所有显式配置过的库。没有记录的库
 // 由调用方使用 DefaultLibrarySegmentRule。
-func (d *DB) ListLibrarySegmentRules() (map[string]LibrarySegmentRule, error) {
-	rows, err := d.Query(`
+func (d *DB) ListLibrarySegmentRules(ctx context.Context) (map[string]LibrarySegmentRule, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT library_id, extract_enabled, intro_mode,
        intro_start_offset_sec, intro_end_offset_sec,
        intro_fixed_start_sec, intro_fixed_end_sec,
@@ -101,12 +102,12 @@ FROM library_segment_settings`)
 	return out, rows.Err()
 }
 
-func (d *DB) GetLibrarySegmentRule(libraryID string) (LibrarySegmentRule, error) {
+func (d *DB) GetLibrarySegmentRule(ctx context.Context, libraryID string) (LibrarySegmentRule, error) {
 	var (
 		r       LibrarySegmentRule
 		extract sql.NullInt64
 	)
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT library_id, extract_enabled, intro_mode,
        intro_start_offset_sec, intro_end_offset_sec,
        intro_fixed_start_sec, intro_fixed_end_sec,
@@ -129,7 +130,7 @@ FROM library_segment_settings WHERE library_id = ?`, libraryID).Scan(
 	return r.normalized(), nil
 }
 
-func (d *DB) SaveLibrarySegmentRule(r LibrarySegmentRule) error {
+func (d *DB) SaveLibrarySegmentRule(ctx context.Context, r LibrarySegmentRule) error {
 	r = r.normalized()
 	var extract any
 	if r.ExtractEnabled != nil {
@@ -139,7 +140,7 @@ func (d *DB) SaveLibrarySegmentRule(r LibrarySegmentRule) error {
 			extract = 0
 		}
 	}
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 INSERT INTO library_segment_settings (
   library_id, extract_enabled, intro_mode,
   intro_start_offset_sec, intro_end_offset_sec,
@@ -167,15 +168,15 @@ ON CONFLICT(library_id) DO UPDATE SET
 	return err
 }
 
-func (d *DB) DeleteLibrarySegmentRule(libraryID string) error {
-	_, err := d.Exec(`DELETE FROM library_segment_settings WHERE library_id = ?`, libraryID)
+func (d *DB) DeleteLibrarySegmentRule(ctx context.Context, libraryID string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM library_segment_settings WHERE library_id = ?`, libraryID)
 	return err
 }
 
 // LibraryIDForSeries 返回剧集所属媒体库，供指纹分析检查库规则。
-func (d *DB) LibraryIDForSeries(seriesID string) (string, error) {
+func (d *DB) LibraryIDForSeries(ctx context.Context, seriesID string) (string, error) {
 	var id string
-	err := d.QueryRow(`SELECT library_id FROM items WHERE id = ? AND type = 'Series'`, seriesID).Scan(&id)
+	err := d.QueryRowContext(ctx, `SELECT library_id FROM items WHERE id = ? AND type = 'Series'`, seriesID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}

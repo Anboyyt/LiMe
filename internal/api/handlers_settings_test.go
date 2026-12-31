@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -24,7 +25,7 @@ func (f *fakeRealtime) Enabled() bool  { return f.on }
 func (f *fakeRealtime) WatchDirs() int { return 0 }
 func (f *fakeRealtime) SetEnabled(v bool) error {
 	f.on = v
-	return f.db.SetSetting("realtime_monitor", strconv.FormatBool(v))
+	return f.db.SetSetting(context.Background(), "realtime_monitor", strconv.FormatBool(v))
 }
 
 func TestWebSettingsRealtimeMonitorToggle(t *testing.T) {
@@ -33,11 +34,11 @@ func TestWebSettingsRealtimeMonitorToggle(t *testing.T) {
 	m.db = env.db
 
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestWebSettingsRealtimeMonitorToggle(t *testing.T) {
 	if m.on {
 		t.Fatal("monitor still enabled after toggle")
 	}
-	if v, err := env.db.GetSetting("realtime_monitor"); err != nil || v != "false" {
+	if v, err := env.db.GetSetting(context.Background(), "realtime_monitor"); err != nil || v != "false" {
 		t.Fatalf("saved setting = %q, %v", v, err)
 	}
 	if got := get()["RealtimeMonitor"]; got != false {
@@ -83,11 +84,11 @@ func TestWebSettingsRealtimeMonitorToggle(t *testing.T) {
 func TestWebSettingsProbeWarmup(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin2", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin2", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestWebSettingsProbeWarmup(t *testing.T) {
 		"probe_max_run": "6h0m0s",
 		"probe_warmup":  "true",
 	} {
-		if got, _ := env.db.GetSetting(k); got != want {
+		if got, _ := env.db.GetSetting(context.Background(), k); got != want {
 			t.Fatalf("%s = %q, want %q", k, got, want)
 		}
 	}
@@ -137,11 +138,11 @@ func TestWebSettingsProbeWarmup(t *testing.T) {
 func TestWebSettingsIngestTelegram(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin-ingest", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin-ingest", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,18 +163,18 @@ func TestWebSettingsIngestTelegram(t *testing.T) {
 	if !cfg.Enabled || cfg.Token != "123:abc" || cfg.ChatID != "-1001" {
 		t.Fatalf("custom config = %+v", cfg)
 	}
-	if got, _ := env.db.GetSetting("ingest_tg_delay"); got != "2m" {
+	if got, _ := env.db.GetSetting(context.Background(), "ingest_tg_delay"); got != "2m" {
 		t.Fatalf("delay = %q, want 2m", got)
 	}
-	if got, _ := env.db.GetSetting("ingest_tg_bulk_limit"); got != "50" {
+	if got, _ := env.db.GetSetting(context.Background(), "ingest_tg_bulk_limit"); got != "50" {
 		t.Fatalf("bulk = %q, want 50", got)
 	}
 
 	// 切回复用播放 Bot：Token/Chat 应该跟着播放配置走。
-	if err := env.db.SetSetting("tg_bot_token", "999:play"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "tg_bot_token", "999:play"); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.SetSetting("tg_chat_id", "-2002"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "tg_chat_id", "-2002"); err != nil {
 		t.Fatal(err)
 	}
 	rr = put(`{"IngestTGMode":"playback"}`)
@@ -195,11 +196,11 @@ func TestWebSettingsIngestTelegram(t *testing.T) {
 func TestWebSettingsMaskedSecretsIgnored(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin-mask", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin-mask", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +209,7 @@ func TestWebSettingsMaskedSecretsIgnored(t *testing.T) {
 		"ingest_tg_bot_token": "456:ingest",
 		"webhook_secret":      "hook-secret",
 	} {
-		if err := env.db.SetSetting(key, val); err != nil {
+		if err := env.db.SetSetting(context.Background(), key, val); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,7 +228,7 @@ func TestWebSettingsMaskedSecretsIgnored(t *testing.T) {
 		"ingest_tg_bot_token": "456:ingest",
 		"webhook_secret":      "hook-secret",
 	} {
-		if got, _ := env.db.GetSetting(key); got != want {
+		if got, _ := env.db.GetSetting(context.Background(), key); got != want {
 			t.Fatalf("%s = %q, want %q", key, got, want)
 		}
 	}
@@ -259,11 +260,11 @@ func TestWebSettingsMaskedSecretsIgnored(t *testing.T) {
 func TestWebBackupCreatesSnapshot(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin3", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin3", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,11 +292,11 @@ func TestWebBackupCreatesSnapshot(t *testing.T) {
 func TestWebSettingsBackupSchedule(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin4", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin4", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,10 +311,10 @@ func TestWebSettingsBackupSchedule(t *testing.T) {
 	if code := put(`{"BackupDailyAt":"01:40","BackupKeep":5}`); code != http.StatusNoContent {
 		t.Fatalf("PUT = %d", code)
 	}
-	if v, _ := env.db.GetSetting("backup_daily_at"); v != "01:40" {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_daily_at"); v != "01:40" {
 		t.Fatalf("backup_daily_at = %q", v)
 	}
-	if v, _ := env.db.GetSetting("backup_keep"); v != "5" {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_keep"); v != "5" {
 		t.Fatalf("backup_keep = %q", v)
 	}
 	if code := put(`{"BackupDailyAt":"25:99"}`); code != http.StatusBadRequest {
@@ -327,11 +328,11 @@ func TestWebSettingsBackupSchedule(t *testing.T) {
 func TestWebSettingsBackupDir(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("admin5", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "admin5", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,7 @@ func TestWebSettingsBackupDir(t *testing.T) {
 	if code := put(fmt.Sprintf(`{"BackupDir":%q}`, dir)); code != http.StatusNoContent {
 		t.Fatalf("valid dir status = %d", code)
 	}
-	if v, _ := env.db.GetSetting("backup_dir"); v != dir {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_dir"); v != dir {
 		t.Fatalf("backup_dir = %q, want %q", v, dir)
 	}
 
@@ -380,7 +381,7 @@ func TestWebSettingsBackupDir(t *testing.T) {
 	if code := put(`{"BackupDir":""}`); code != http.StatusNoContent {
 		t.Fatalf("clear dir status = %d", code)
 	}
-	if v, _ := env.db.GetSetting("backup_dir"); v != "" {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_dir"); v != "" {
 		t.Fatalf("backup_dir after clear = %q", v)
 	}
 	if got := env.api.backupDir(); got != env.cfg.DataDir {

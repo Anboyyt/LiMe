@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ func newTestDB(t *testing.T) *DB {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db
@@ -44,7 +45,7 @@ func seedPlaybackFixture(t *testing.T, db *DB) {
 		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "电影", RunTimeTicks: 7200 * 10_000_000},
 	}
 	for _, it := range items {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert item %s: %v", it.ID, err)
 		}
 	}
@@ -54,12 +55,12 @@ func TestPlaybackSessionTTL(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertPlaybackSession(&PlaybackSession{
+	if err := db.UpsertPlaybackSession(context.Background(), &PlaybackSession{
 		ID: "fresh", UserID: "u1", ItemID: "m1", PositionTicks: 100,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaybackSession(&PlaybackSession{
+	if err := db.UpsertPlaybackSession(context.Background(), &PlaybackSession{
 		ID: "stale", UserID: "u1", ItemID: "e1", PositionTicks: 200,
 	}); err != nil {
 		t.Fatal(err)
@@ -69,7 +70,7 @@ func TestPlaybackSessionTTL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list, err := db.ListPlaybackSessions()
+	list, err := db.ListPlaybackSessions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,14 +79,14 @@ func TestPlaybackSessionTTL(t *testing.T) {
 	}
 
 	// 暂停超过 TTL 只是不显示，24 小时内不删除，恢复播放还能判断暂停状态。
-	if n, err := db.PurgeStalePlaybackSessions(time.Now().Add(-PlaybackSessionRetention)); err != nil || n != 0 {
+	if n, err := db.PurgeStalePlaybackSessions(context.Background(), time.Now().Add(-PlaybackSessionRetention)); err != nil || n != 0 {
 		t.Fatalf("purged within retention = %d, %v; want 0", n, err)
 	}
 	if _, err := db.Exec(`UPDATE playback_sessions SET updated_at = ? WHERE id = 'stale'`,
 		time.Now().Add(-PlaybackSessionRetention-time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	n, err := db.PurgeStalePlaybackSessions(time.Now().Add(-PlaybackSessionRetention))
+	n, err := db.PurgeStalePlaybackSessions(context.Background(), time.Now().Add(-PlaybackSessionRetention))
 	if err != nil || n != 1 {
 		t.Fatalf("purged = %d, %v; want 1", n, err)
 	}
@@ -117,30 +118,30 @@ func TestBackfillPlayedFromProgress(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertPlaystate("u1", "m1", 7200*10_000_000*95/100, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "m1", 7200*10_000_000*95/100, false); err != nil {
 		t.Fatal(err)
 	}
 	// 时长未知的条目不能凭进度推断已播。
-	if err := db.UpsertPlaystate("u1", "e1", 999999999, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 999999999, false); err != nil {
 		t.Fatal(err)
 	}
 	// 尾部容差：1500s 的集停在 1349s（89.9%），片尾曲开始就停了，应补成已播。
-	if err := db.UpsertItem(&Item{
+	if err := db.UpsertItem(context.Background(), &Item{
 		ID: "e2", LibraryID: "lib", ParentID: "se1", Type: TypeEpisode,
 		Name: "第 2 集", SeriesID: "s1", SeasonID: "se1",
 		IndexNumber: 2, ParentIndexNumber: 1, RunTimeTicks: 1500 * 10_000_000,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "e2", 1349*10_000_000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e2", 1349*10_000_000, false); err != nil {
 		t.Fatal(err)
 	}
 
-	n, err := db.BackfillPlayedFromProgress(PlayedPercent)
+	n, err := db.BackfillPlayedFromProgress(context.Background(), PlayedPercent)
 	if err != nil || n != 2 {
 		t.Fatalf("backfilled = %d, %v; want 2", n, err)
 	}
-	states, err := db.Playstates("u1", []string{"m1", "e1", "e2"})
+	states, err := db.Playstates(context.Background(), "u1", []string{"m1", "e1", "e2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,18 +160,18 @@ func TestResumeItemIDs(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertPlaystate("u1", "e1", 1200, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 1200, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "m1", 3000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "m1", 3000, false); err != nil {
 		t.Fatal(err)
 	}
 	// 已看完的不该出现
-	if err := db.UpsertPlaystate("u1", "e2", 0, true); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e2", 0, true); err != nil {
 		t.Fatal(err)
 	}
 	// 有记录但进度为 0 的也不该出现
-	if err := db.UpsertPlaystate("u1", "s1", 0, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "s1", 0, false); err != nil {
 		t.Fatal(err)
 	}
 	// 直接改 updated_at，验证按最近播放倒序（不靠 sleep，避免测试变慢）
@@ -188,7 +189,7 @@ func TestResumeItemIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ids, total, err := db.ResumeItemIDs("u1", nil, nil, 0, 20, 0)
+	ids, total, err := db.ResumeItemIDs(context.Background(), "u1", nil, nil, 0, 20, 0)
 	if err != nil {
 		t.Fatalf("resume: %v", err)
 	}
@@ -200,7 +201,7 @@ func TestResumeItemIDs(t *testing.T) {
 	}
 
 	// 类型过滤
-	ids, total, err = db.ResumeItemIDs("u1", []string{TypeEpisode}, nil, 0, 20, 0)
+	ids, total, err = db.ResumeItemIDs(context.Background(), "u1", []string{TypeEpisode}, nil, 0, 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,13 +214,13 @@ func TestSetPlayedAndFavorite(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertPlaystate("u1", "m1", 5000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "m1", 5000, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetFavorite("u1", "m1", true); err != nil {
+	if err := db.SetFavorite(context.Background(), "u1", "m1", true); err != nil {
 		t.Fatal(err)
 	}
-	states, err := db.Playstates("u1", []string{"m1"})
+	states, err := db.Playstates(context.Background(), "u1", []string{"m1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,10 +232,10 @@ func TestSetPlayedAndFavorite(t *testing.T) {
 		t.Fatalf("favorite changed position: %d", ps.PositionTicks)
 	}
 
-	if err := db.SetPlayed("u1", "m1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "m1", true); err != nil {
 		t.Fatal(err)
 	}
-	states, err = db.Playstates("u1", []string{"m1"})
+	states, err = db.Playstates(context.Background(), "u1", []string{"m1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,10 +248,10 @@ func TestSetPlayedAndFavorite(t *testing.T) {
 	}
 
 	// 取消已看：进度保持清零，收藏不受影响
-	if err := db.SetPlayed("u1", "m1", false); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "m1", false); err != nil {
 		t.Fatal(err)
 	}
-	states, _ = db.Playstates("u1", []string{"m1"})
+	states, _ = db.Playstates(context.Background(), "u1", []string{"m1"})
 	if states["m1"].Played {
 		t.Fatal("unset played failed")
 	}
@@ -260,11 +261,11 @@ func TestWatchProgress(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.SetPlayed("u1", "e1", true); err != nil {
+	if err := db.SetPlayed(context.Background(), "u1", "e1", true); err != nil {
 		t.Fatal(err)
 	}
 
-	progress, err := db.WatchProgress("u1", "series_id", []string{"s1"})
+	progress, err := db.WatchProgress(context.Background(), "u1", "series_id", []string{"s1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestWatchProgress(t *testing.T) {
 		t.Fatalf("series progress = %+v, want total 2 unplayed 1", p)
 	}
 
-	progress, err = db.WatchProgress("u1", "season_id", []string{"se1"})
+	progress, err = db.WatchProgress(context.Background(), "u1", "season_id", []string{"se1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +284,7 @@ func TestWatchProgress(t *testing.T) {
 	}
 
 	// 另一个用户不受影响
-	progress, err = db.WatchProgress("nobody", "series_id", []string{"s1"})
+	progress, err = db.WatchProgress(context.Background(), "nobody", "series_id", []string{"s1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +297,7 @@ func TestItemsByIDs(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	got, err := db.ItemsByIDs([]string{"e1", "m1", "missing"})
+	got, err := db.ItemsByIDs(context.Background(), []string{"e1", "m1", "missing"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,10 +314,10 @@ func TestResumeGroupsEpisodesBySeries(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db)
 
-	if err := db.UpsertPlaystate("u1", "e1", 1200, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e1", 1200, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate("u1", "e2", 2400, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), "u1", "e2", 2400, false); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
@@ -327,7 +328,7 @@ func TestResumeGroupsEpisodesBySeries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ids, total, err := db.ResumeItemIDs("u1", []string{TypeEpisode}, nil, 0, 20, 0)
+	ids, total, err := db.ResumeItemIDs(context.Background(), "u1", []string{TypeEpisode}, nil, 0, 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

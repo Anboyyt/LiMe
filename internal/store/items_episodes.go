@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // SeasonEpisodes 是一季里还没刮削的单集，按季聚合后一次 TMDB 请求补齐。
 type SeasonEpisodes struct {
@@ -40,13 +43,13 @@ func EpisodeRecheckDue(checkedAt, seriesCreatedAt, now int64) bool {
 // 全局刮削只处理电影/剧集/季，不直接处理单集；新增集数需要单独补。
 // 已尝试过但 TMDB 季详情里没有对应集的单集按冷却期过滤（见 EpisodeRecheckDue），
 // 避免每晚重复请求同一批季详情。
-func (d *DB) SeasonsWithUnscrapedEpisodes() ([]SeasonEpisodes, error) {
-	return d.SeasonsWithUnscrapedEpisodesAt(time.Now())
+func (d *DB) SeasonsWithUnscrapedEpisodes(ctx context.Context) ([]SeasonEpisodes, error) {
+	return d.SeasonsWithUnscrapedEpisodesAt(ctx, time.Now())
 }
 
 // SeasonsWithUnscrapedEpisodesAt 是 SeasonsWithUnscrapedEpisodes 的可注入时间版本，供测试使用。
-func (d *DB) SeasonsWithUnscrapedEpisodesAt(now time.Time) ([]SeasonEpisodes, error) {
-	rows, err := d.Query(`
+func (d *DB) SeasonsWithUnscrapedEpisodesAt(ctx context.Context, now time.Time) ([]SeasonEpisodes, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT s.id, s.parent_id, COALESCE(s.tmdb_id, ''), s.index_number, e.id, e.episode_checked_at, COALESCE(ser.created_at, 0)
 FROM items e
 JOIN items s ON s.id = e.season_id

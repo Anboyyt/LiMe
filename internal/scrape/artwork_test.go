@@ -22,7 +22,7 @@ func TestRefreshMissingArtworkFillsAndMarksNoSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO libraries (id,name,path,kind,created_at) VALUES ('lib','测试','/strm','movies',?)`,
@@ -30,7 +30,7 @@ func TestRefreshMissingArtworkFillsAndMarksNoSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m2"} {
-		if err := db.UpsertItem(&store.Item{
+		if err := db.UpsertItem(context.Background(), &store.Item{
 			ID: id, LibraryID: "lib", ParentID: "lib",
 			Type: store.TypeMovie, Name: id, TmdbID: map[string]string{"m1": "123", "m2": "124"}[id],
 		}); err != nil {
@@ -71,7 +71,7 @@ func TestRefreshMissingArtworkFillsAndMarksNoSource(t *testing.T) {
 	if err != nil || noSource {
 		t.Fatalf("m1: noSource=%v err=%v", noSource, err)
 	}
-	it, err := db.GetItem("m1")
+	it, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestStartArtworkBackfillQueuedWaitsForGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	s := New(config.Config{

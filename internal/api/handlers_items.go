@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -369,11 +370,11 @@ func itemModifiedAt(it *store.Item) string {
 
 // chaptersForItem 把 media_segments 转成 Emby 的章节标记。
 // SenPlayer 只认这个：IntroStart / IntroEnd / CreditsStart。
-func (h *Handler) chaptersForItem(it *store.Item) []dto.ChapterInfoDto {
+func (h *Handler) chaptersForItem(ctx context.Context, it *store.Item) []dto.ChapterInfoDto {
 	if it.Type != store.TypeEpisode && it.Type != store.TypeMovie {
 		return nil
 	}
-	segs, err := h.db.MediaSegmentsForItem(it.ID, nil)
+	segs, err := h.db.MediaSegmentsForItem(ctx, it.ID, nil)
 	if err != nil {
 		return nil
 	}
@@ -519,7 +520,7 @@ func (h *Handler) listMediaSources(r *http.Request, pref store.SourcePreference,
 // streamsForSources 一次批量取出本页所有片源的轨道；limit<=0 用默认上限。
 // 按列表顺序取前 limit 个片源：以前遍历 map 顺序随机，千集剧可能前几集
 // 恰好没带轨道，客户端详情页的媒体信息就空着。
-func (h *Handler) streamsForSources(items []*store.Item, sourcesByItem map[string][]*store.MediaSource, limit int) map[string][]*store.MediaStream {
+func (h *Handler) streamsForSources(ctx context.Context, items []*store.Item, sourcesByItem map[string][]*store.MediaSource, limit int) map[string][]*store.MediaStream {
 	if limit <= 0 {
 		limit = maxListStreamSources
 	}
@@ -543,7 +544,7 @@ func (h *Handler) streamsForSources(items []*store.Item, sourcesByItem map[strin
 	if len(ids) == 0 {
 		return nil
 	}
-	m, err := h.db.MediaStreamsBySources(ids)
+	m, err := h.db.MediaStreamsBySources(ctx, ids)
 	if err != nil {
 		h.log.Warn("load media streams", "err", err)
 		return nil
@@ -663,7 +664,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		}
 	}
 
-	states, err := h.db.Playstates(user.ID, ids)
+	states, err := h.db.Playstates(r.Context(), user.ID, ids)
 	if err != nil {
 		h.log.Warn("load playstates", "user", user.ID, "err", err)
 		states = nil
@@ -671,13 +672,13 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 
 	var seriesProgress, seasonProgress map[string]store.WatchProgress
 	if len(seriesIDs) > 0 {
-		seriesProgress, err = h.db.WatchProgress(user.ID, "series_id", seriesIDs)
+		seriesProgress, err = h.db.WatchProgress(r.Context(), user.ID, "series_id", seriesIDs)
 		if err != nil {
 			h.log.Warn("load series progress", "err", err)
 		}
 	}
 	if len(seasonIDs) > 0 {
-		seasonProgress, err = h.db.WatchProgress(user.ID, "season_id", seasonIDs)
+		seasonProgress, err = h.db.WatchProgress(r.Context(), user.ID, "season_id", seasonIDs)
 		if err != nil {
 			h.log.Warn("load season progress", "err", err)
 		}
@@ -685,7 +686,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 
 	// ChildCount / RecursiveItemCount 是 Jellyfin 的标准字段，缺了会让
 	// 部分客户端认为季是空的不渲染集列表。
-	seasonCounts, seriesSeasons, seriesEpisodes, err := h.db.ItemChildren(seriesIDs, seasonIDs)
+	seasonCounts, seriesSeasons, seriesEpisodes, err := h.db.ItemChildren(r.Context(), seriesIDs, seasonIDs)
 	if err != nil {
 		h.log.Warn("load child counts", "err", err)
 	}
@@ -693,7 +694,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	var parentItems map[string]*store.Item
 	if len(episodeParentIDs) > 0 {
 		var err error
-		parentItems, err = h.db.ItemsByIDs(episodeParentIDs)
+		parentItems, err = h.db.ItemsByIDs(r.Context(), episodeParentIDs)
 		if err != nil {
 			h.log.Warn("load episode parents", "err", err)
 		}
@@ -704,7 +705,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	sourcesByItem := preloadedSources(r.Context())
 	if sourcesByItem == nil {
 		var err error
-		sourcesByItem, err = h.db.MediaSourcesByItems(ids)
+		sourcesByItem, err = h.db.MediaSourcesByItems(r.Context(), ids)
 		if err != nil {
 			h.log.Warn("load media sources", "err", err)
 		}
@@ -715,7 +716,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		if len(items) > maxListStreamsCutoff {
 			streamLimit = maxListStreamSourcesLarge
 		}
-		streamsBy = h.streamsForSources(items, sourcesByItem, streamLimit)
+		streamsBy = h.streamsForSources(r.Context(), items, sourcesByItem, streamLimit)
 	}
 	// 外挂字幕按目录数设预算：季目录通常只有几个，扫描有缓存；片源分散在
 	// 太多目录（电影库网格等）时整页跳过，详情页仍会补上。
@@ -724,7 +725,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 	// Fields=Chapters：整页一次查完，避免一页几百条 SQL。
 	var chaptersByItem map[string][]dto.ChapterInfoDto
 	if f.has("Chapters") {
-		if segsByItem, err := h.db.MediaSegmentsByItems(ids); err != nil {
+		if segsByItem, err := h.db.MediaSegmentsByItems(r.Context(), ids); err != nil {
 			h.log.Warn("load media segments", "err", err)
 		} else {
 			chaptersByItem = make(map[string][]dto.ChapterInfoDto, len(segsByItem))
@@ -749,7 +750,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		if p, ok := extraParents[id]; ok {
 			return p
 		}
-		p, err := h.db.GetItem(id)
+		p, err := h.db.GetItem(r.Context(), id)
 		if err != nil {
 			p = nil
 		}
@@ -842,7 +843,7 @@ func (h *Handler) itemsToDto(r *http.Request, user *store.User, items []*store.I
 		d.CanDownload = h.downloadEnabled() && user != nil && user.AllowDownload && d.MediaSourceCount > 0
 		out = append(out, d)
 	}
-	h.fillPeopleImages(out)
+	h.fillPeopleImages(r.Context(), out)
 	return out
 }
 
@@ -936,7 +937,7 @@ func setLandscapeArtwork(d *dto.BaseItemDto, tag string, itemID string) {
 // fillPeopleImages 用 persons 表里的头像地址给 People 补 ImageTag。
 // 本地 NFO 库（如艺术库）的 people 只有名字，没有 ImageTag；不补的话
 // Jellyfin 客户端看到 ImageTags.Primary 为空就不会请求头像。
-func (h *Handler) fillPeopleImages(dtos []*dto.BaseItemDto) {
+func (h *Handler) fillPeopleImages(ctx context.Context, dtos []*dto.BaseItemDto) {
 	ids := make([]string, 0, 32)
 	seen := make(map[string]struct{}, 32)
 	for _, d := range dtos {
@@ -954,7 +955,7 @@ func (h *Handler) fillPeopleImages(dtos []*dto.BaseItemDto) {
 	if len(ids) == 0 {
 		return
 	}
-	urls, err := h.db.PersonImageURLsByIDs(ids)
+	urls, err := h.db.PersonImageURLsByIDs(ctx, ids)
 	if err != nil {
 		h.log.Warn("load person images", "err", err)
 		return
@@ -1005,7 +1006,7 @@ func (h *Handler) favoriteItems(w http.ResponseWriter, r *http.Request) {
 	q.FavoriteOnly = true
 	q.Limit = h.clampListLimit(q.Limit, 100)
 
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		h.log.Error("load library access", "err", aerr)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -1016,8 +1017,11 @@ func (h *Handler) favoriteItems(w http.ResponseWriter, r *http.Request) {
 	}
 	applyRatingLimit(user, &q)
 
-	items, total, err := h.db.QueryItems(q)
+	items, total, err := h.db.QueryItems(r.Context(), q)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		h.log.Error("query favorites", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -1072,7 +1076,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 
 	// 客户端点演员时通常传 PersonIds（32 位哈希 ID），这里还原成名字再查。
 	if ids := splitCSV(r.URL.Query().Get("PersonIds")); len(ids) > 0 {
-		names, err := h.db.PersonNamesByIDs(ids)
+		names, err := h.db.PersonNamesByIDs(r.Context(), ids)
 		if err != nil {
 			h.log.Error("resolve person ids", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
@@ -1096,7 +1100,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		h.log.Error("load library access", "err", aerr)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -1148,7 +1152,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 			mq := q
 			mq.StartIndex = start
 			mq.Limit = want
-			rows, total, err := h.db.QueryItems(mq)
+			rows, total, err := h.db.QueryItems(r.Context(), mq)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1161,7 +1165,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 			if limit <= 0 {
 				limit = 1 // 只为了拿总数
 			}
-			list, total, err := h.db.ListPersonsInLibraries(term, start, limit, allowed, all)
+			list, total, err := h.db.ListPersonsInLibraries(r.Context(), term, start, limit, allowed, all)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1269,8 +1273,11 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, total, err := h.db.QueryItems(q)
+	items, total, err := h.db.QueryItems(r.Context(), q)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		h.log.Error("query items", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -1278,7 +1285,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 	// 客户端也可能用 /Items?ParentId=季 列单集（不走 /Shows/{id}/Episodes）；
 	// 单集列表同样提前预热首片源直链，播的时候少等一跳解析。
 	if len(items) > 0 && len(q.Types) == 1 && q.Types[0] == store.TypeEpisode {
-		if srcs, err := h.db.MediaSourcesByItems(itemIDs(items)); err == nil {
+		if srcs, err := h.db.MediaSourcesByItems(r.Context(), itemIDs(items)); err == nil {
 			r = r.WithContext(withPreloadedSources(r.Context(), srcs))
 		}
 		if direct := h.resolveDirectURLs(r, items); len(direct) > 0 {
@@ -1362,12 +1369,12 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("itemId")
-	it, err := h.db.GetItem(id)
+	it, err := h.db.GetItem(r.Context(), id)
 	if err != nil {
 		// 媒体库本身也是 Jellyfin 的 CollectionFolder。Infuse 打开库时会
 		// 请求 /Users/{id}/Items/{libraryId}，不能只查 items 表。
-		if lib, lerr := h.db.GetLibrary(id); lerr == nil {
-			if !h.canAccessLibrary(user, lib.ID) {
+		if lib, lerr := h.db.GetLibrary(r.Context(), id); lerr == nil {
+			if !h.canAccessLibrary(r.Context(), user, lib.ID) {
 				writeError(w, http.StatusNotFound, "item not found")
 				return
 			}
@@ -1376,20 +1383,20 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 		}
 		// 合集（BoxSet）不是 items 行，按 ID 查 collections 表合成详情。
 		if id == collectionsViewID {
-			if v := h.collectionsViewDto(user); v != nil {
+			if v := h.collectionsViewDto(r.Context(), user); v != nil {
 				writeJSON(w, http.StatusOK, v)
 				return
 			}
 		}
-		if c, cerr := h.db.GetCollection(id); cerr == nil && c != nil {
-			if d, ok := h.collectionDetailDto(user, c, parseItemFields(r)); ok {
+		if c, cerr := h.db.GetCollection(r.Context(), id); cerr == nil && c != nil {
+			if d, ok := h.collectionDetailDto(r.Context(), user, c, parseItemFields(r)); ok {
 				writeJSON(w, http.StatusOK, d)
 				return
 			}
 		}
 		// 演员不是 media item；客户端点演员时可能直接请求 /Items/{personId}。
 		if looksLikePersonID(id) {
-			if p, perr := h.db.PersonImageByID(id); perr == nil {
+			if p, perr := h.db.PersonImageByID(r.Context(), id); perr == nil {
 				writeJSON(w, http.StatusOK, h.personToDto(p))
 				return
 			}
@@ -1397,7 +1404,7 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
-	if !h.canAccessLibrary(user, it.LibraryID) || !ratingAllowed(user, it) {
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
@@ -1407,14 +1414,14 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	// 就不显示演职人员。列表接口仍按 Fields 走，避免响应变大。
 	if len(d.People) == 0 && it.People != "" {
 		d.People = parsePeople(it.People)
-		h.fillPeopleImages([]*dto.BaseItemDto{d})
+		h.fillPeopleImages(r.Context(), []*dto.BaseItemDto{d})
 	}
 	// 单集详情总是带 Emby 章节标记：SenPlayer 不传 Fields=Chapters 也要能拿到。
-	d.Chapters = h.chaptersForItem(it)
+	d.Chapters = h.chaptersForItem(r.Context(), it)
 	// 详情打开时后台预取外部片头片尾库，等真正起播时标记通常已经就绪。
 	h.prefetchExternalForItem(it)
 
-	sources, err := h.db.MediaSourcesByItem(id)
+	sources, err := h.db.MediaSourcesByItem(r.Context(), id)
 	if err == nil && len(sources) > 0 {
 		sources = h.orderSources(user.ID, sources, nil)
 		// 详情页首选片源走高优先级探测，其余版本维持普通队列。
@@ -1432,13 +1439,13 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 			probeStart := time.Now()
 			probe.WaitAll([]<-chan struct{}{waitCh}, h.detailProbeWait())
 			// 探测结果只写回了数据库，已加载的条目/片源还是旧值，重新读一次。
-			if fresh, ferr := h.db.GetItem(id); ferr == nil {
+			if fresh, ferr := h.db.GetItem(r.Context(), id); ferr == nil {
 				it = fresh
 				d.DateModified = itemModifiedAt(it)
 				d.DateLastSaved = itemModifiedAt(it)
 				d.RunTimeTicks = it.RunTimeTicks
 			}
-			if fresh, ferr := h.db.MediaSourcesByItem(id); ferr == nil && len(fresh) > 0 {
+			if fresh, ferr := h.db.MediaSourcesByItem(r.Context(), id); ferr == nil && len(fresh) > 0 {
 				sources = h.orderSources(user.ID, fresh, nil)
 			}
 			if ms := time.Since(probeStart).Milliseconds(); ms > 300 {
@@ -1449,7 +1456,7 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 		for i, s := range sources {
 			sourceIDs[i] = s.ID
 		}
-		streamsBy, serr := h.db.MediaStreamsBySources(sourceIDs)
+		streamsBy, serr := h.db.MediaStreamsBySources(r.Context(), sourceIDs)
 		if serr != nil {
 			h.log.Warn("load detail media streams", "item", id, "err", serr)
 			streamsBy = nil
@@ -1600,7 +1607,7 @@ func firstPositive(vals ...int64) int64 {
 }
 
 func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64) dto.MediaSourceDto {
-	streams, _ := h.db.MediaStreamsBySource(s.ID)
+	streams, _ := h.db.MediaStreamsBySource(r.Context(), s.ID)
 	return h.mediaSourceDtoWithStreams(r, itemID, s, runtimeTicks, streams)
 }
 
@@ -1873,7 +1880,7 @@ func (h *Handler) userViews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	allowed, all, err := h.allowedLibraries(user)
+	allowed, all, err := h.allowedLibraries(r.Context(), user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -1903,7 +1910,7 @@ func (h *Handler) userViewGroupingOptions(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	allowed, all, err := h.allowedLibraries(user)
+	allowed, all, err := h.allowedLibraries(r.Context(), user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -1925,7 +1932,7 @@ func (h *Handler) userViewGroupingOptions(w http.ResponseWriter, r *http.Request
 // Jellyfin 在没有 ParentId 时会把查询落在 UserRootFolder 上，非递归返回的
 // 就是这些视图；不能退回「全库无过滤」，否则 26 万条会一次性返回。
 func (h *Handler) libraryViews(user *store.User) ([]*dto.BaseItemDto, error) {
-	libs, err := h.db.ListLibraries()
+	libs, err := h.db.ListLibraries(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -1935,7 +1942,7 @@ func (h *Handler) libraryViews(user *store.User) ([]*dto.BaseItemDto, error) {
 		items = append(items, h.libraryViewDto(lib))
 	}
 	// 有可见合集时追加「合集」视图（CollectionType=boxsets），关闭总开关后不出现。
-	if v := h.collectionsViewDto(user); v != nil {
+	if v := h.collectionsViewDto(context.Background(), user); v != nil {
 		items = append(items, v)
 	}
 	return items, nil
@@ -1994,12 +2001,12 @@ func (h *Handler) queryByParent(w http.ResponseWriter, r *http.Request, parentID
 		return
 	}
 
-	parent, err := h.db.GetItem(parentID)
+	parent, err := h.db.GetItem(r.Context(), parentID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if !h.canAccessLibrary(user, parent.LibraryID) {
+	if !h.canAccessLibrary(r.Context(), user, parent.LibraryID) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -2020,7 +2027,7 @@ func (h *Handler) queryByParent(w http.ResponseWriter, r *http.Request, parentID
 	}
 	applyRatingLimit(user, &q)
 
-	items, total, err := h.db.QueryItems(q)
+	items, total, err := h.db.QueryItems(r.Context(), q)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -2029,7 +2036,7 @@ func (h *Handler) queryByParent(w http.ResponseWriter, r *http.Request, parentID
 	if len(types) == 1 && types[0] == store.TypeEpisode && len(items) > 0 {
 		h.prefetchExternalForItems(items)
 		// 片源只查一次，resolveDirectURLs 和 itemsToDto 共用。
-		if srcs, err := h.db.MediaSourcesByItems(itemIDs(items)); err == nil {
+		if srcs, err := h.db.MediaSourcesByItems(r.Context(), itemIDs(items)); err == nil {
 			r = r.WithContext(withPreloadedSources(r.Context(), srcs))
 		}
 	}
@@ -2061,17 +2068,17 @@ func (h *Handler) latestItems(w http.ResponseWriter, r *http.Request) {
 	parentID := v.Get("ParentId")
 	groupItems := !strings.EqualFold(v.Get("GroupItems"), "false")
 
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if parentID != "" && !all {
 		ok := true
-		if lib, err := h.db.GetLibrary(parentID); err == nil {
-			ok = h.canAccessLibrary(user, lib.ID)
-		} else if it, err := h.db.GetItem(parentID); err == nil {
-			ok = h.canAccessLibrary(user, it.LibraryID)
+		if lib, err := h.db.GetLibrary(r.Context(), parentID); err == nil {
+			ok = h.canAccessLibrary(r.Context(), user, lib.ID)
+		} else if it, err := h.db.GetItem(r.Context(), parentID); err == nil {
+			ok = h.canAccessLibrary(r.Context(), user, it.LibraryID)
 		}
 		if !ok {
 			writeJSON(w, http.StatusOK, []*dto.BaseItemDto{})
@@ -2082,11 +2089,11 @@ func (h *Handler) latestItems(w http.ResponseWriter, r *http.Request) {
 	// 剧集库的「最新」按剧集吐卡片：同一部剧的多个新单集只出现一次。
 	// 否则首页会变成「第 180 集、第 181 集、第 182 集……」，全是同一部剧。
 	if parentID != "" && groupItems {
-		if lib, err := h.db.GetLibrary(parentID); err == nil && lib.Kind == "tvshows" {
+		if lib, err := h.db.GetLibrary(r.Context(), parentID); err == nil && lib.Kind == "tvshows" {
 			wantSeries := len(types) == 0 || containsFold(types, store.TypeSeries)
 			wantEpisodes := containsFold(types, store.TypeEpisode)
 			if wantSeries && !wantEpisodes {
-				items, err := h.db.LatestSeries(parentID, limit)
+				items, err := h.db.LatestSeries(r.Context(), parentID, limit)
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, "internal error")
 					return
@@ -2115,7 +2122,7 @@ func (h *Handler) latestItems(w http.ResponseWriter, r *http.Request) {
 	}
 	applyRatingLimit(user, &q)
 
-	items, _, err := h.db.QueryItems(q)
+	items, _, err := h.db.QueryItems(r.Context(), q)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -2147,7 +2154,7 @@ func (h *Handler) latestToDto(r *http.Request, user *store.User, items []*store.
 		return out
 	}
 
-	byID, err := h.db.ItemsByIDs(ids)
+	byID, err := h.db.ItemsByIDs(r.Context(), ids)
 	if err != nil {
 		return out
 	}
@@ -2174,7 +2181,7 @@ func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 	start := atoiDefault(v.Get("StartIndex"), 0)
 	types := normalizeTypes(splitCSV(v.Get("IncludeItemTypes")))
 
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -2187,14 +2194,14 @@ func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 	// 权限/分级过滤下推到 SQL：既避免分页后过滤导致页不满，
 	// 也保证 TotalRecordCount 是过滤后的真实总数。
 	// ParentId 下推：库内「继续观看」不应该混进别的库。
-	ids, total, err := h.db.ResumeItemIDs(user.ID, types, libIDs, maxRatingOf(user), limit, start, v.Get("ParentId"))
+	ids, total, err := h.db.ResumeItemIDs(r.Context(), user.ID, types, libIDs, maxRatingOf(user), limit, start, v.Get("ParentId"))
 	if err != nil {
 		h.log.Error("resume items", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	byID, err := h.db.ItemsByIDs(ids)
+	byID, err := h.db.ItemsByIDs(r.Context(), ids)
 	if err != nil {
 		h.log.Error("load resume items", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -2234,7 +2241,7 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed, all, aerr := h.allowedLibraries(user)
+	allowed, all, aerr := h.allowedLibraries(r.Context(), user)
 	if aerr != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -2252,10 +2259,10 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 	// 父级不可见时直接返回空，不能靠 store 解析出一个越权媒体库。
 	if parentID != "" && !all {
 		accessible := true
-		if lib, err := h.db.GetLibrary(parentID); err == nil {
-			accessible = h.canAccessLibrary(user, lib.ID)
-		} else if it, err := h.db.GetItem(parentID); err == nil {
-			accessible = h.canAccessLibrary(user, it.LibraryID)
+		if lib, err := h.db.GetLibrary(r.Context(), parentID); err == nil {
+			accessible = h.canAccessLibrary(r.Context(), user, lib.ID)
+		} else if it, err := h.db.GetItem(r.Context(), parentID); err == nil {
+			accessible = h.canAccessLibrary(r.Context(), user, it.LibraryID)
 		}
 		if !accessible {
 			writeJSON(w, http.StatusOK, dto.QueryResult{
@@ -2277,7 +2284,7 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	items, total, err := h.db.NextUpQuery(store.NextUpOptions{
+	items, total, err := h.db.NextUpQuery(r.Context(), store.NextUpOptions{
 		UserID:            user.ID,
 		Limit:             limit,
 		Start:             start,
@@ -2290,6 +2297,9 @@ func (h *Handler) nextUp(w http.ResponseWriter, r *http.Request) {
 		DateCutoff:        cutoff,
 	})
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		h.log.Error("next up", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

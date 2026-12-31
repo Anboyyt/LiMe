@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -33,7 +34,7 @@ func TestSeasonSourcesPreferLowBitrate(t *testing.T) {
 	seedSourcesForFingerprint(t, db)
 
 	// 默认按 sort_rank + 体积降序，取到 ms-big。
-	srcs, err := db.SeasonSources("s1", 1, false)
+	srcs, err := db.SeasonSources(context.Background(), "s1", 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestSeasonSourcesPreferLowBitrate(t *testing.T) {
 	}
 
 	// 低码率优先取体积最小的 ms-small（尽管 sort_rank 更靠后）。
-	srcs, err = db.SeasonSources("s1", 1, true)
+	srcs, err = db.SeasonSources(context.Background(), "s1", 1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestSegmentTargetsQueue(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedSourcesForFingerprint(t, db)
 
-	seasons, err := db.SeasonsNeedingSegments("s1")
+	seasons, err := db.SeasonsNeedingSegments(context.Background(), "s1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,27 +65,27 @@ func TestSegmentTargetsQueue(t *testing.T) {
 		t.Fatalf("seasons = %v, want [1]", seasons)
 	}
 
-	added, err := db.AddSegmentTargets([]SegmentTarget{{SeriesID: "s1", Season: 1}})
+	added, err := db.AddSegmentTargets(context.Background(), []SegmentTarget{{SeriesID: "s1", Season: 1}})
 	if err != nil || added != 1 {
 		t.Fatalf("add = %d, %v; want 1", added, err)
 	}
-	counts, err := db.SegmentTargetCounts()
+	counts, err := db.SegmentTargetCounts(context.Background())
 	if err != nil || counts["queued"] != 1 {
 		t.Fatalf("counts = %v, %v; want queued=1", counts, err)
 	}
 
-	target, err := db.NextQueuedSegmentTarget()
+	target, err := db.NextQueuedSegmentTarget(context.Background())
 	if err != nil || target == nil || target.SeriesID != "s1" || target.Season != 1 {
 		t.Fatalf("next = %+v, %v", target, err)
 	}
-	if err := db.SetSegmentTargetStatus("s1", 1, "done", "saved=2"); err != nil {
+	if err := db.SetSegmentTargetStatus(context.Background(), "s1", 1, "done", "saved=2"); err != nil {
 		t.Fatal(err)
 	}
-	if target, err = db.NextQueuedSegmentTarget(); err != nil || target != nil {
+	if target, err = db.NextQueuedSegmentTarget(context.Background()); err != nil || target != nil {
 		t.Fatalf("next after done = %+v, %v; want nil", target, err)
 	}
 
-	list, err := db.ListSegmentTargets(10)
+	list, err := db.ListSegmentTargets(context.Background(), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,7 @@ func TestSearchSeries(t *testing.T) {
 	seedPlaybackFixture(t, db)
 	seedSourcesForFingerprint(t, db)
 
-	hits, err := db.SearchSeries("剧", 10)
+	hits, err := db.SearchSeries(context.Background(), "剧", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,18 +108,18 @@ func TestSearchSeries(t *testing.T) {
 		hits[0].PendingSeasons != 1 {
 		t.Fatalf("hits = %+v, want s1 with 1 season / 2 episodes / 1 pending", hits)
 	}
-	if hits, err := db.SearchSeries("%", 10); err != nil || len(hits) != 0 {
+	if hits, err := db.SearchSeries(context.Background(), "%", 10); err != nil || len(hits) != 0 {
 		t.Fatalf("wildcard should be literal: %+v, %v", hits, err)
 	}
 
 	// 只有部分集有片段仍然算待提取：章节探测经常只覆盖一部分集。
-	if err := db.ReplaceMediaSegments("e1", []MediaSegment{
+	if err := db.ReplaceMediaSegments(context.Background(), "e1", []MediaSegment{
 		{ItemID: "e1", Type: SegmentIntro, StartTicks: 1, EndTicks: 2, Source: "chapter"},
 		{ItemID: "e1", Type: SegmentOutro, StartTicks: 8, EndTicks: 9, Source: "chapter"},
 	}, "chapter", ""); err != nil {
 		t.Fatal(err)
 	}
-	hits, err = db.SearchSeries("剧", 10)
+	hits, err = db.SearchSeries(context.Background(), "剧", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +127,13 @@ func TestSearchSeries(t *testing.T) {
 		t.Fatalf("hits after partial segments = %+v, want PendingSeasons=1", hits)
 	}
 	// 每一集都有 Intro 和 Outro 才算覆盖完成。
-	if err := db.ReplaceMediaSegments("e2", []MediaSegment{
+	if err := db.ReplaceMediaSegments(context.Background(), "e2", []MediaSegment{
 		{ItemID: "e2", Type: SegmentIntro, StartTicks: 1, EndTicks: 2, Source: "chapter"},
 		{ItemID: "e2", Type: SegmentOutro, StartTicks: 8, EndTicks: 9, Source: "chapter"},
 	}, "chapter", ""); err != nil {
 		t.Fatal(err)
 	}
-	hits, err = db.SearchSeries("剧", 10)
+	hits, err = db.SearchSeries(context.Background(), "剧", 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -93,7 +94,7 @@ func (h *Handler) nameFormat() sourceNameFormat {
 }
 
 func (h *Handler) loadSourceNameFormat() {
-	raw, _ := h.db.GetSetting(sourceNameFormatKey)
+	raw, _ := h.db.GetSetting(context.Background(), sourceNameFormatKey)
 	f := parseSourceNameFormat(raw)
 	h.sourceNameFormat.Store(&f)
 }

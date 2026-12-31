@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 )
@@ -20,8 +21,8 @@ type NextUpOptions struct {
 }
 
 // NextUp 保留旧签名，默认按 Jellyfin 的 enableResumable=true 行为。
-func (d *DB) NextUp(userID string, limit, start int, seriesID string, libraryIDs []string, maxRating int) ([]*Item, int, error) {
-	return d.NextUpQuery(NextUpOptions{
+func (d *DB) NextUp(ctx context.Context, userID string, limit, start int, seriesID string, libraryIDs []string, maxRating int) ([]*Item, int, error) {
+	return d.NextUpQuery(ctx, NextUpOptions{
 		UserID:           userID,
 		Limit:            limit,
 		Start:            start,
@@ -39,7 +40,8 @@ func (d *DB) NextUp(userID string, limit, start int, seriesID string, libraryIDs
 // 以前逐部剧调用 nextEpisodeForSeries，每部 2~5 条 SQL，看过的剧一多首页
 // 就要几百次查询。现在用两条批量 SQL 算完所有剧的下一集（重看分支只在
 // 开启且确实有剧全看完时再跑一条），顺序与语义保持不变。
-func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
+// NextUpQuery 计算下一集列表，SQL 全部随 ctx 取消。
+func (d *DB) NextUpQuery(ctx context.Context, opts NextUpOptions) ([]*Item, int, error) {
 	if opts.UserID == "" {
 		return []*Item{}, 0, nil
 	}
@@ -48,7 +50,7 @@ func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
 	parentID := strings.TrimSpace(opts.ParentID)
 	libraryIDs := opts.LibraryIDs
 	if parentID != "" {
-		if it, err := d.GetItem(parentID); err == nil {
+		if it, err := d.getItem(ctx, parentID); err == nil {
 			switch it.Type {
 			case TypeSeries:
 				seriesID = it.ID
@@ -63,7 +65,7 @@ func (d *DB) NextUpQuery(opts NextUpOptions) ([]*Item, int, error) {
 					libraryIDs = []string{it.LibraryID}
 				}
 			}
-		} else if lib, err := d.GetLibrary(parentID); err == nil {
+		} else if lib, err := d.getLibrary(ctx, parentID); err == nil {
 			libraryIDs = []string{lib.ID}
 		} else {
 			return []*Item{}, 0, nil
@@ -132,7 +134,7 @@ LEFT JOIN lastk lk ON lk.sid = w.sid
 ORDER BY w.last_at DESC`
 	args = append(args, opts.UserID)
 
-	rows, err := d.Query(query, args...)
+	rows, err := d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -163,7 +165,7 @@ ORDER BY w.last_at DESC`
 			}
 		}
 		if len(missing) > 0 {
-			if err := d.rewatchNextEpisodes(opts.UserID, missing, nextBySeries); err != nil {
+			if err := d.rewatchNextEpisodes(ctx, opts.UserID, missing, nextBySeries); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -179,7 +181,7 @@ ORDER BY w.last_at DESC`
 	// 下一集本身看到一半：官方默认保留（会和继续观看重复）；
 	// 面板默认关闭，跳过整部剧，等这一集看完再出现。
 	if !opts.IncludeResumable && len(ids) > 0 {
-		states, err := d.Playstates(opts.UserID, ids)
+		states, err := d.playstates(ctx, opts.UserID, ids)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -193,7 +195,7 @@ ORDER BY w.last_at DESC`
 	}
 
 	// 把库权限/家长分级过滤放在分页之前，否则过滤后 total 会变成页大小。
-	ids, err = d.filterItemIDs(ids, libraryIDs, opts.MaxRating)
+	ids, err = d.filterItemIDs(ctx, ids, libraryIDs, opts.MaxRating)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -216,7 +218,7 @@ ORDER BY w.last_at DESC`
 	}
 
 	page := ids[start:end]
-	byID, err := d.ItemsByIDs(page)
+	byID, err := d.itemsByIDs(ctx, page)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -231,7 +233,7 @@ ORDER BY w.last_at DESC`
 
 // rewatchNextEpisodes 给全看完的剧按最近一次播放的集往后找下一集
 // （不要求未看完），结果写入 out。批量查询，单次最多 400 部剧。
-func (d *DB) rewatchNextEpisodes(userID string, seriesIDs []string, out map[string]string) error {
+func (d *DB) rewatchNextEpisodes(ctx context.Context, userID string, seriesIDs []string, out map[string]string) error {
 	const chunk = 400
 	for start := 0; start < len(seriesIDs); start += chunk {
 		end := start + chunk
@@ -268,7 +270,7 @@ WHERE r.rn = 1`
 		for _, sid := range part {
 			args = append(args, sid)
 		}
-		rows, err := d.Query(query, args...)
+		rows, err := d.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -292,7 +294,7 @@ WHERE r.rn = 1`
 
 // filterItemIDs 按媒体库和家长分级过滤 ID 列表，保持原顺序。
 // 空 libraryIDs 表示不限库；maxRating <= 0 表示不限分级。
-func (d *DB) filterItemIDs(ids, libraryIDs []string, maxRating int) ([]string, error) {
+func (d *DB) filterItemIDs(ctx context.Context, ids, libraryIDs []string, maxRating int) ([]string, error) {
 	if len(ids) == 0 || (len(libraryIDs) == 0 && maxRating <= 0) {
 		return ids, nil
 	}
@@ -322,7 +324,7 @@ func (d *DB) filterItemIDs(ids, libraryIDs []string, maxRating int) ([]string, e
 			args = append(args, maxRating)
 		}
 
-		rows, err := d.Query(`SELECT id FROM items WHERE `+strings.Join(where, " AND "), args...)
+		rows, err := d.QueryContext(ctx, `SELECT id FROM items WHERE `+strings.Join(where, " AND "), args...)
 		if err != nil {
 			return nil, err
 		}

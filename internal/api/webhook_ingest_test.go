@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,7 @@ import (
 
 func TestIngestWebhookAuth(t *testing.T) {
 	env := newTestEnv(t)
-	if err := env.db.SetSetting(ingestWebhookTokenKey, "tok123456"); err != nil {
+	if err := env.db.SetSetting(context.Background(), ingestWebhookTokenKey, "tok123456"); err != nil {
 		t.Fatal(err)
 	}
 

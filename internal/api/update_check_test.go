@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -53,11 +54,11 @@ func resetUpdateCache() {
 func adminToken(t *testing.T, env *testEnv) string {
 	t.Helper()
 	hash, _ := store.HashPassword("pw")
-	user, err := env.db.CreateUser("admin", hash, true)
+	user, err := env.db.CreateUser(context.Background(), "admin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(user.ID, "dev")
+	tok, err := env.db.CreateToken(context.Background(), user.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -68,7 +68,7 @@ func (s *Scraper) StopBackdropBackfill() bool {
 }
 
 func (s *Scraper) runBackdropBackfill(ctx context.Context) {
-	total, err := s.db.CountBackdropBackfillItems()
+	total, err := s.db.CountBackdropBackfillItems(ctx)
 	if err != nil {
 		s.finishBackdrop(err)
 		return
@@ -115,7 +115,7 @@ func (s *Scraper) runBackdropBackfill(ctx context.Context) {
 	var feedErr error
 feed:
 	for {
-		items, qerr := s.db.BackdropBackfillItemsPage(afterID, backfillPageSize)
+		items, qerr := s.db.BackdropBackfillItemsPage(ctx, afterID, backfillPageSize)
 		if qerr != nil {
 			feedErr = qerr
 			break
@@ -182,24 +182,24 @@ func (s *Scraper) refreshBackdrop(ctx context.Context, it store.BackdropItem) er
 		s.recordAPIError(it.ID, it.TmdbID, err)
 		return err
 	}
-	_ = s.db.ClearScrapeFailure(it.ID, store.FailureNotFound, store.FailureAPI)
+	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureNotFound, store.FailureAPI)
 	s.pace()
 
 	path := tmdb.PickBackdrop(set.Backdrops)
 	if path == "" {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+		_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureBackdrop)
 		return nil
 	}
 	rel, err := s.tmdb().DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
 	if err != nil {
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+		_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailureBackdrop, err.Error())
 		return err
 	}
-	_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureBackdrop)
 	if rel == "" || rel == it.BackdropPath {
 		return nil
 	}
-	if err := s.db.ReplaceBackdrop(it.ID, it.BackdropPath, rel); err != nil {
+	if err := s.db.ReplaceBackdrop(ctx, it.ID, it.BackdropPath, rel); err != nil {
 		return err
 	}
 	s.removeOldBackdrop(it.BackdropPath)
@@ -211,7 +211,7 @@ func (s *Scraper) removeOldBackdrop(rel string) {
 	if !strings.HasPrefix(rel, "images/") || strings.Contains(rel, "..") {
 		return
 	}
-	n, err := s.db.CountArtworkRefs("backdrop", rel)
+	n, err := s.db.CountArtworkRefs(s.baseCtx(), "backdrop", rel)
 	if err != nil || n > 0 {
 		return
 	}

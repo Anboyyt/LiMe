@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,17 +13,17 @@ import (
 // 不清播放进度，重新播放后还能回来。
 func TestHideFromResume(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("M", "/strm/m", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "M", "/strm/m", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "m1", SortName: "m1",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertPlaystate(user.ID, "m1", 1000, false); err != nil {
+	if err := env.db.UpsertPlaystate(context.Background(), user.ID, "m1", 1000, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,7 +54,7 @@ func TestHideFromResume(t *testing.T) {
 	}
 
 	// 重新上报进度 = 又开始看了，自动取消隐藏。
-	if err := env.db.UpsertPlaystate(user.ID, "m1", 2000, false); err != nil {
+	if err := env.db.UpsertPlaystate(context.Background(), user.ID, "m1", 2000, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := resumeTotal(); got != 1 {

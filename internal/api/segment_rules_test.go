@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -101,15 +102,15 @@ func TestParseSegmentLibraryRule(t *testing.T) {
 func TestWebSegmentLibrariesRuleAPI(t *testing.T) {
 	env := newTestEnv(t)
 	hash, _ := store.HashPassword("pw")
-	admin, err := env.db.CreateUser("segadmin", hash, true)
+	admin, err := env.db.CreateUser(context.Background(), "segadmin", hash, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(admin.ID, "test")
+	tok, err := env.db.CreateToken(context.Background(), admin.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lib, err := env.db.CreateLibrary("测试库", []string{t.TempDir()}, "tvshows")
+	lib, err := env.db.CreateLibrary(context.Background(), "测试库", []string{t.TempDir()}, "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestWebSegmentLibrariesRuleAPI(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	rule, err := env.db.GetLibrarySegmentRule(lib.ID)
+	rule, err := env.db.GetLibrarySegmentRule(context.Background(), lib.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +156,7 @@ func TestWebSegmentLibrariesRuleAPI(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("DELETE status = %d", rr.Code)
 	}
-	rule, _ = env.db.GetLibrarySegmentRule(lib.ID)
+	rule, _ = env.db.GetLibrarySegmentRule(context.Background(), lib.ID)
 	if rule.IntroMode != "auto" || rule.ExtractEnabled != nil {
 		t.Fatalf("reset rule = %+v", rule)
 	}

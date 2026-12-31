@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -26,10 +27,10 @@ func TestRemoveMissingCleansItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +42,14 @@ func TestRemoveMissingCleansItems(t *testing.T) {
 	}
 
 	count := func() int {
-		_, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+		_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return total
 	}
 	if got := count(); got != 4 { // 电影 + 剧 + 季 + 集
-		items, _, _ := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+		items, _, _ := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 		for _, it := range items {
 			t.Logf("item type=%s name=%s parent=%s", it.Type, it.Name, it.ParentID)
 		}
@@ -56,14 +57,14 @@ func TestRemoveMissingCleansItems(t *testing.T) {
 	}
 
 	// 文件还在时不应该误删。
-	if n, err := sc.RemoveMissing([]string{movie}); err != nil || n != 0 {
+	if n, err := sc.RemoveMissing(context.Background(), []string{movie}); err != nil || n != 0 {
 		t.Fatalf("RemoveMissing existing = %d, %v", n, err)
 	}
 
 	if err := os.Remove(movie); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sc.RemoveMissing([]string{movie}); err != nil || n != 1 {
+	if n, err := sc.RemoveMissing(context.Background(), []string{movie}); err != nil || n != 1 {
 		t.Fatalf("RemoveMissing movie = %d, %v", n, err)
 	}
 	if got := count(); got != 3 {
@@ -74,7 +75,7 @@ func TestRemoveMissingCleansItems(t *testing.T) {
 	if err := os.RemoveAll(seriesDir); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sc.RemoveMissing([]string{seriesDir}); err != nil || n != 1 {
+	if n, err := sc.RemoveMissing(context.Background(), []string{seriesDir}); err != nil || n != 1 {
 		t.Fatalf("RemoveMissing series dir = %d, %v", n, err)
 	}
 	if got := count(); got != 0 {
@@ -95,10 +96,10 @@ func TestFastScanRemovesFileDeletedWhileStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestFastScanRemovesFileDeletedWhileStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +142,10 @@ func TestFullScanKeepsItemWhenParseFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestFullScanKeepsItemWhenParseFails(t *testing.T) {
 	if _, err := sc.ScanAll(); err != nil {
 		t.Fatal(err)
 	}
-	items, _, _ := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true})
+	items, _, _ := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true})
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
@@ -166,10 +167,10 @@ func TestFullScanKeepsItemWhenParseFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := db.GetItem(itemID); err != nil {
+	if _, err := db.GetItem(context.Background(), itemID); err != nil {
 		t.Fatalf("item should be kept, got: %v", err)
 	}
-	srcs, _ := db.MediaSourcesByItem(itemID)
+	srcs, _ := db.MediaSourcesByItem(context.Background(), itemID)
 	if len(srcs) != 1 {
 		t.Fatalf("sources = %d, want 1", len(srcs))
 	}
@@ -177,7 +178,7 @@ func TestFullScanKeepsItemWhenParseFails(t *testing.T) {
 
 func countLibraryItems(t *testing.T, db *store.DB, libID string) int {
 	t.Helper()
-	_, total, err := db.QueryItems(store.ItemQuery{LibraryID: libID, Recursive: true})
+	_, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: libID, Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,10 +207,10 @@ func TestScanRemovesLastStrmWithLocalMeta(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if err := db.Migrate(); err != nil {
+			if err := db.Migrate(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			lib, err := db.UpsertLibrary("test", root, "movies")
+			lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,10 +253,10 @@ func TestScanKeepsSourcesWhenRootEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,10 +294,10 @@ func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,14 +310,14 @@ func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash, _ := store.HashPassword("pw")
-	user, err := db.CreateUser("u1", hash, false)
+	user, err := db.CreateUser(context.Background(), "u1", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate(user.ID, oldID, 6000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), user.ID, oldID, 6000, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetFavorite(user.ID, oldID, true); err != nil {
+	if err := db.SetFavorite(context.Background(), user.ID, oldID, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -326,7 +327,7 @@ func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
 	if _, err := sc.ScanAllFast(); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := db.TombstoneCount(); n != 1 {
+	if n, _ := db.TombstoneCount(context.Background()); n != 1 {
 		t.Fatalf("tombstones = %d, want 1", n)
 	}
 
@@ -335,7 +336,7 @@ func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
 	if _, err := sc.ScanAllFast(); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := db.TombstoneCount(); n != 0 {
+	if n, _ := db.TombstoneCount(context.Background()); n != 0 {
 		t.Fatalf("tombstones after re-add = %d, want 0", n)
 	}
 	if got := countLibraryItems(t, db, lib.ID); got != 1 {
@@ -351,7 +352,7 @@ func TestDeletedItemTombstoneMigratesToReplacement(t *testing.T) {
 	if !strings.Contains(imagePath, "poster.jpg") {
 		t.Fatalf("image_path = %q, want migrated local poster", imagePath)
 	}
-	states, err := db.Playstates(user.ID, []string{newID})
+	states, err := db.Playstates(context.Background(), user.ID, []string{newID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,10 +375,10 @@ func TestDeletedItemTombstoneSameID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "movies")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,11 +391,11 @@ func TestDeletedItemTombstoneSameID(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash, _ := store.HashPassword("pw")
-	user, err := db.CreateUser("u1", hash, false)
+	user, err := db.CreateUser(context.Background(), "u1", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertPlaystate(user.ID, oldID, 5000, false); err != nil {
+	if err := db.UpsertPlaystate(context.Background(), user.ID, oldID, 5000, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -408,13 +409,13 @@ func TestDeletedItemTombstoneSameID(t *testing.T) {
 	if _, err := sc.ScanAllFast(); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := db.TombstoneCount(); n != 0 {
+	if n, _ := db.TombstoneCount(context.Background()); n != 0 {
 		t.Fatalf("tombstones = %d, want 0", n)
 	}
 	if got := countLibraryItems(t, db, lib.ID); got != 1 {
 		t.Fatalf("items = %d, want 1", got)
 	}
-	states, err := db.Playstates(user.ID, []string{oldID})
+	states, err := db.Playstates(context.Background(), user.ID, []string{oldID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,10 +435,10 @@ func TestManualDeleteReaddsOnNextScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := db.UpsertLibrary("test", root, "auto")
+	lib, err := db.UpsertLibrary(context.Background(), "test", root, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,21 +448,21 @@ func TestManualDeleteReaddsOnNextScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeMovie}})
+	items, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeMovie}})
 	if err != nil || total != 1 {
 		t.Fatalf("movies = %d, err=%v", total, err)
 	}
-	if _, err := db.DeleteEntry(items[0].ID); err != nil {
+	if _, err := db.DeleteEntry(context.Background(), items[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true}); err != nil || total != 0 {
+	if _, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true}); err != nil || total != 0 {
 		t.Fatalf("after delete total = %d, err=%v", total, err)
 	}
 
 	if _, err := sc.ScanAllFast(); err != nil {
 		t.Fatal(err)
 	}
-	if _, total, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeMovie}}); err != nil || total != 1 {
+	if _, total, err := db.QueryItems(context.Background(), store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeMovie}}); err != nil || total != 1 {
 		t.Fatalf("after rescan movies = %d, err=%v", total, err)
 	}
 }

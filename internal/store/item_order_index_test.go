@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestQueryItemsDefaultEpisodeOrderUsesCoverIndex(t *testing.T) {
 		it.ParentID = "lib"
 		it.CreatedAt = base
 		it.UpdatedAt = base
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -53,7 +54,7 @@ LIMIT 2`, "lib")
 		t.Fatalf("plan did not use idx_items_lib_type_ep_order:\n%s", plan.String())
 	}
 
-	items, total, err := db.QueryItems(ItemQuery{
+	items, total, err := db.QueryItems(context.Background(), ItemQuery{
 		ParentID: "lib", Recursive: true, Types: []string{TypeMovie, TypeEpisode}, Limit: 10,
 	})
 	if err != nil {
@@ -71,7 +72,7 @@ LIMIT 2`, "lib")
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 
-	page2, _, err := db.QueryItems(ItemQuery{
+	page2, _, err := db.QueryItems(context.Background(), ItemQuery{
 		ParentID: "lib", Recursive: true, Types: []string{TypeMovie, TypeEpisode}, Limit: 2, StartIndex: 2,
 	})
 	if err != nil {
@@ -105,13 +106,13 @@ SELECT id FROM items WHERE library_id = ? AND type = 'Series' ORDER BY created_a
 	}
 
 	// Types 里有 Series 等其他类型时退回普通查询路径，不能强引用部分索引。
-	if _, _, err := db.QueryItems(ItemQuery{
+	if _, _, err := db.QueryItems(context.Background(), ItemQuery{
 		ParentID: "lib", Recursive: true, Types: []string{TypeEpisode, TypeSeries}, Limit: 10,
 	}); err != nil {
 		t.Fatalf("mixed episode+series query failed: %v", err)
 	}
 	// 只有 Episode 时也要能命中部分索引（type='Episode' AND type IN (...))。
-	if _, total, err := db.QueryItems(ItemQuery{
+	if _, total, err := db.QueryItems(context.Background(), ItemQuery{
 		ParentID: "lib", Recursive: true, Types: []string{TypeEpisode}, Limit: 10,
 	}); err != nil || total != 3 {
 		t.Fatalf("episode-only query = %v, %d", err, total)
@@ -135,12 +136,12 @@ func TestQueryItemsDateLastContentAddedAggregateOrder(t *testing.T) {
 		it.LibraryID = "lib"
 		it.ParentID = "lib"
 		it.UpdatedAt = it.CreatedAt
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	got, total, err := db.QueryItems(ItemQuery{
+	got, total, err := db.QueryItems(context.Background(), ItemQuery{
 		ParentID:   "lib",
 		Recursive:  true,
 		Types:      []string{TypeSeries, TypeMovie},

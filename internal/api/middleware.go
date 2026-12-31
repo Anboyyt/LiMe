@@ -327,7 +327,8 @@ func withLogging(log *slog.Logger, verbose bool, next http.Handler) http.Handler
 		// 静态资源和健康检查正常时不刷日志；健康检查失败仍要留证据。
 		quiet := sw.status < http.StatusBadRequest &&
 			(strings.HasPrefix(path, "/health") || strings.HasPrefix(path, "/app/") ||
-				strings.HasPrefix(path, "/web/style.css") || strings.HasPrefix(path, "/web/app.js"))
+				strings.HasPrefix(path, "/web/style.css") || strings.HasPrefix(path, "/web/app.js") ||
+				strings.HasPrefix(path, "/web/ops/"))
 		// 串流请求量大，只在出错时记录，避免正常播放把日志刷满。
 		streamErr := isStreamPath(path) && httpErr
 		if !quiet && (verbose || alwaysLoggable(path) || streamErr || httpErr || slow || adminWrite) {

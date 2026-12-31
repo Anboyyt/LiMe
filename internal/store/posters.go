@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"path"
 	"strings"
 )
@@ -18,8 +19,8 @@ type PosterItem struct {
 // scraped_at 挡在每日刮削之外，这里是它们唯一的重试入口。
 // 面板手工上传的封面（文件名形如 <itemID>-primary-<时间戳>.jpg）和本地
 // poster.jpg（local: 前缀）要跳过，否则回填会把用户自己换的图覆盖掉。
-func (d *DB) PosterBackfillItems() ([]PosterItem, error) {
-	rows, err := d.Query(
+func (d *DB) PosterBackfillItems(ctx context.Context) ([]PosterItem, error) {
+	rows, err := d.QueryContext(ctx,
 		`SELECT id, type, tmdb_id, image_path
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
@@ -49,8 +50,8 @@ func (d *DB) PosterBackfillItems() ([]PosterItem, error) {
 
 // SetPoster 给原本没有海报的条目单独写一张。
 // 不能复用 ReplacePoster：旧路径为空时它按 image_path 匹配，会一次改掉所有空海报条目。
-func (d *DB) SetPoster(id, rel string) error {
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, rel, id)
+func (d *DB) SetPoster(ctx context.Context, id, rel string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, rel, id)
 	return err
 }
 
@@ -79,15 +80,15 @@ func TMDBImagePath(rel string) bool {
 
 // ReplacePoster 把同组条目的海报一起换掉：季/集通常共享剧集海报，
 // 只改主条目会让子条目继续指向旧文件。
-func (d *DB) ReplacePoster(oldPath, newPath string) error {
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE image_path = ? AND poster_locked = 0`, newPath, oldPath)
+func (d *DB) ReplacePoster(ctx context.Context, oldPath, newPath string) error {
+	_, err := d.ExecContext(ctx, `UPDATE items SET image_path = ? WHERE image_path = ? AND poster_locked = 0`, newPath, oldPath)
 	return err
 }
 
 // ReferencedImagePaths 返回所有条目仍在引用的 data/images 相对路径。
 // 图片清理只删不在这个集合里的文件。
-func (d *DB) ReferencedImagePaths() (map[string]struct{}, error) {
-	rows, err := d.Query(`
+func (d *DB) ReferencedImagePaths(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT image_path FROM items WHERE image_path LIKE 'images/%'
 UNION
 SELECT backdrop_path FROM items WHERE backdrop_path LIKE 'images/%'
@@ -114,19 +115,19 @@ SELECT backdrop_path FROM collections WHERE backdrop_path LIKE 'images/%'`)
 }
 
 // CountPosterRefs 统计还有多少条目引用这张海报（用于安全删除旧文件）。
-func (d *DB) CountPosterRefs(rel string) (int, error) {
+func (d *DB) CountPosterRefs(ctx context.Context, rel string) (int, error) {
 	var n int
-	err := d.QueryRow(`SELECT COUNT(*) FROM items WHERE image_path = ?`, rel).Scan(&n)
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE image_path = ?`, rel).Scan(&n)
 	return n, err
 }
 
 // PosterBackfillItemsPage 按 id 游标分页返回海报回填条目。
 // SQL 先排除 local: 和明显不是 TMDB 缓存的路径，再在 Go 里用 TMDBImagePath 校验。
-func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, error) {
+func (d *DB) PosterBackfillItemsPage(ctx context.Context, afterID string, limit int) ([]PosterItem, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := d.Query(
+	rows, err := d.QueryContext(ctx,
 		`SELECT id, type, tmdb_id, image_path
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
@@ -155,9 +156,9 @@ func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, e
 }
 
 // CountPosterBackfillItems 返回海报回填候选总数（面板上传封面不计入）。
-func (d *DB) CountPosterBackfillItems() (int, error) {
+func (d *DB) CountPosterBackfillItems(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(
+	err := d.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND poster_locked = 0

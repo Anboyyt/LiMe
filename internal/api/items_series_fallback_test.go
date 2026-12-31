@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -14,7 +15,7 @@ import (
 func TestEpisodeSeriesNameFallsBackToSeason(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
 
-	lib, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +26,7 @@ func TestEpisodeSeriesNameFallsBackToSeason(t *testing.T) {
 		{ID: "e1", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 1 集",
 			SeasonID: "se1", ParentIndexNumber: 1, IndexNumber: 1},
 	} {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}

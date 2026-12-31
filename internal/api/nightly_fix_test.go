@@ -94,9 +94,9 @@ func waitQueued(t *testing.T, owner string) {
 func TestScheduleHints(t *testing.T) {
 	env := newTestEnv(t)
 	tok := adminToken(t, env)
-	_ = env.db.SetSetting("scan_daily_at", "03:00")
-	_ = env.db.SetSetting("scrape_daily_at", "03:00")
-	_ = env.db.SetSetting("backup_daily_at", "off")
+	_ = env.db.SetSetting(context.Background(), "scan_daily_at", "03:00")
+	_ = env.db.SetSetting(context.Background(), "scrape_daily_at", "03:00")
+	_ = env.db.SetSetting(context.Background(), "backup_daily_at", "off")
 
 	req := httptest.NewRequest(http.MethodGet, "/web/api/settings", nil)
 	req.Header.Set("X-Emby-Token", tok)
@@ -161,13 +161,13 @@ func TestBackupCompressSetting(t *testing.T) {
 	if code := put(`{"BackupCompress":true}`); code != http.StatusNoContent {
 		t.Fatalf("PUT true = %d", code)
 	}
-	if v, _ := env.db.GetSetting("backup_compress"); v != "1" || !get() {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_compress"); v != "1" || !get() {
 		t.Fatalf("after enable: setting=%q view=%v", v, get())
 	}
 	if code := put(`{"BackupCompress":false}`); code != http.StatusNoContent {
 		t.Fatalf("PUT false = %d", code)
 	}
-	if v, _ := env.db.GetSetting("backup_compress"); v != "0" || get() {
+	if v, _ := env.db.GetSetting(context.Background(), "backup_compress"); v != "0" || get() {
 		t.Fatalf("after disable: setting=%q view=%v", v, get())
 	}
 }
@@ -175,7 +175,7 @@ func TestBackupCompressSetting(t *testing.T) {
 // latest 封面样式没有可预生成的封面：不等全局门、不排队，只记一条任务记录。
 func TestPreGenerateCoversLatestSkipsGate(t *testing.T) {
 	env := newTestEnv(t)
-	_ = env.db.SetSetting("library_cover_style", "latest")
+	_ = env.db.SetSetting(context.Background(), "library_cover_style", "latest")
 	ctx := context.Background()
 	if !nightly.Lock(ctx, "scan") {
 		t.Fatal("lock scan")
@@ -197,7 +197,7 @@ func TestPreGenerateCoversLatestSkipsGate(t *testing.T) {
 			t.Fatal("covers should not queue for latest style")
 		}
 	}
-	runs, err := env.db.TaskRuns(10)
+	runs, err := env.db.TaskRuns(context.Background(), 10)
 	if err != nil {
 		t.Fatal(err)
 	}

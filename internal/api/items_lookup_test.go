@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -18,7 +19,7 @@ type lookupResult struct {
 
 func seedLookupMovies(t *testing.T, f *userFixture) *store.Library {
 	t.Helper()
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +28,7 @@ func seedLookupMovies(t *testing.T, f *userFixture) *store.Library {
 		{"m2", "B Movie"},
 		{"m3", "C Movie"},
 	} {
-		if err := f.env.db.UpsertItem(&store.Item{
+		if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 			ID:        m.id,
 			LibraryID: lib.ID,
 			ParentID:  lib.ID,
@@ -67,7 +68,7 @@ func TestItemsIdsLookup(t *testing.T) {
 func TestFavoriteItemsList(t *testing.T) {
 	f := newUserFixture(t)
 	seedLookupMovies(t, f)
-	if err := f.env.db.SetFavorite(f.admin.ID, "m2", true); err != nil {
+	if err := f.env.db.SetFavorite(context.Background(), f.admin.ID, "m2", true); err != nil {
 		t.Fatal(err)
 	}
 

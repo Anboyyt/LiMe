@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"time"
 )
@@ -24,20 +25,20 @@ type PlaybackHistory struct {
 }
 
 // AddPlaybackHistory 写入一条记录，并顺手清掉超过保留期的旧记录。
-func (d *DB) AddPlaybackHistory(h *PlaybackHistory) error {
+func (d *DB) AddPlaybackHistory(ctx context.Context, h *PlaybackHistory) error {
 	now := time.Now()
 	if h.CreatedAt.IsZero() {
 		h.CreatedAt = now
 	}
 
-	if _, err := d.Exec(
+	if _, err := d.ExecContext(ctx,
 		`DELETE FROM playback_history WHERE created_at < ?`,
 		now.Add(-PlaybackHistoryRetention).Unix(),
 	); err != nil {
 		return err
 	}
 
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 INSERT INTO playback_history (
   user_id, user_name, device_id, device_name,
   item_id, item_name, item_type, event, position_ticks, created_at
@@ -50,13 +51,13 @@ INSERT INTO playback_history (
 }
 
 // PlaybackHistory 按时间倒序返回保留期内的记录。
-func (d *DB) PlaybackHistory(limit int) ([]*PlaybackHistory, error) {
+func (d *DB) PlaybackHistory(ctx context.Context, limit int) ([]*PlaybackHistory, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
 	cutoff := time.Now().Add(-PlaybackHistoryRetention).Unix()
 
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT id, user_id, user_name, device_id, device_name,
        item_id, item_name, item_type, event, position_ticks, created_at
 FROM playback_history
@@ -89,8 +90,8 @@ LIMIT ?`, cutoff, limit)
 
 // DeletePlaybackHistory 删除一条播放记录。只删事件流水，
 // 不动 playstates 里的播放进度 / 已看 / 收藏。
-func (d *DB) DeletePlaybackHistory(id int64) error {
-	res, err := d.Exec(`DELETE FROM playback_history WHERE id = ?`, id)
+func (d *DB) DeletePlaybackHistory(ctx context.Context, id int64) error {
+	res, err := d.ExecContext(ctx, `DELETE FROM playback_history WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -105,8 +106,8 @@ func (d *DB) DeletePlaybackHistory(id int64) error {
 }
 
 // ClearPlaybackHistory 清空全部播放记录，返回删除条数。
-func (d *DB) ClearPlaybackHistory() (int64, error) {
-	res, err := d.Exec(`DELETE FROM playback_history`)
+func (d *DB) ClearPlaybackHistory(ctx context.Context) (int64, error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM playback_history`)
 	if err != nil {
 		return 0, err
 	}
@@ -114,9 +115,9 @@ func (d *DB) ClearPlaybackHistory() (int64, error) {
 }
 
 // PlaybackSessionPaused 返回某个播放会话上一次的暂停状态。
-func (d *DB) PlaybackSessionPaused(id string) (paused bool, found bool, err error) {
+func (d *DB) PlaybackSessionPaused(ctx context.Context, id string) (paused bool, found bool, err error) {
 	var v int
-	err = d.QueryRow(`SELECT is_paused FROM playback_sessions WHERE id = ?`, id).Scan(&v)
+	err = d.QueryRowContext(ctx, `SELECT is_paused FROM playback_sessions WHERE id = ?`, id).Scan(&v)
 	if err == sql.ErrNoRows {
 		return false, false, nil
 	}

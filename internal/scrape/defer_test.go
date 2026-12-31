@@ -53,24 +53,24 @@ func TestScrapeDefersIncompleteTmdbEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO libraries (id,name,path,kind,created_at) VALUES ('lib','测试','/strm','movies',?)`,
 		time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "新片", TmdbID: "101",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1", LibraryID: "lib", ParentID: "lib", Type: store.TypeSeries, Name: "新剧", TmdbID: "201",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertItem(&store.Item{
+	if err := db.UpsertItem(context.Background(), &store.Item{
 		ID: "s1e1", LibraryID: "lib", ParentID: "s1", SeriesID: "s1",
 		Type: store.TypeSeason, Name: "第 1 季", IndexNumber: 1, TmdbID: "201",
 	}); err != nil {
@@ -88,7 +88,7 @@ func TestScrapeDefersIncompleteTmdbEntry(t *testing.T) {
 
 	scrapeOne := func(id string) {
 		t.Helper()
-		it, err := db.GetItem(id)
+		it, err := db.GetItem(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +116,7 @@ func TestScrapeDefersIncompleteTmdbEntry(t *testing.T) {
 	// 首次刮削：资料为空 → 不推进 scraped_at，下一次每日刮削还会选中它们。
 	for _, id := range []string{"m1", "s1", "s1e1"} {
 		scrapeOne(id)
-		got, err := db.GetItem(id)
+		got, err := db.GetItem(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +128,7 @@ func TestScrapeDefersIncompleteTmdbEntry(t *testing.T) {
 		}
 	}
 	for _, typ := range []string{store.TypeMovie, store.TypeSeries, store.TypeSeason} {
-		items, err := db.ItemsForScrape(typ)
+		items, err := db.ItemsForScrape(context.Background(), typ)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestScrapeDefersIncompleteTmdbEntry(t *testing.T) {
 	filled = true
 	for _, id := range []string{"m1", "s1", "s1e1"} {
 		scrapeOne(id)
-		got, err := db.GetItem(id)
+		got, err := db.GetItem(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestScrapeDefersIncompleteTmdbEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	scrapeOne("m1")
-	got, err := db.GetItem("m1")
+	got, err := db.GetItem(context.Background(), "m1")
 	if err != nil {
 		t.Fatal(err)
 	}

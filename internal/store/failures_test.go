@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestScrapeFailuresCarriesSeriesName(t *testing.T) {
 	db := newTestDB(t)
@@ -11,18 +14,18 @@ func TestScrapeFailuresCarriesSeriesName(t *testing.T) {
 		{ID: "se1", LibraryID: "lib", ParentID: "s1", Type: TypeSeason, Name: "第 3 季", SeriesID: "s1"},
 		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "某电影", SortName: "某电影"},
 	} {
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.RecordScrapeFailure("se1", FailureNotFound, "404"); err != nil {
+	if err := db.RecordScrapeFailure(context.Background(), "se1", FailureNotFound, "404"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RecordScrapeFailure("m1", FailureNotFound, "404"); err != nil {
+	if err := db.RecordScrapeFailure(context.Background(), "m1", FailureNotFound, "404"); err != nil {
 		t.Fatal(err)
 	}
 
-	fails, err := db.ScrapeFailures(10)
+	fails, err := db.ScrapeFailures(context.Background(), 10)
 	if err != nil || len(fails) != 2 {
 		t.Fatalf("failures = %+v, %v", fails, err)
 	}

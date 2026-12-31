@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"time"
 )
 
@@ -20,8 +21,8 @@ type LoginLog struct {
 // LoginLogRetention 是登录流水的保留时间。
 const LoginLogRetention = 30 * 24 * time.Hour
 
-func (d *DB) AddLoginLog(e *LoginLog) error {
-	_, err := d.Exec(
+func (d *DB) AddLoginLog(ctx context.Context, e *LoginLog) error {
+	_, err := d.ExecContext(ctx,
 		`INSERT INTO login_log (id, user_id, user_name, ip, client, device, success, reason, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		mustID(), e.UserID, e.UserName, e.IP, e.Client, e.Device,
@@ -31,7 +32,7 @@ func (d *DB) AddLoginLog(e *LoginLog) error {
 }
 
 // LoginLogs 返回登录记录；userID 为空表示全部用户。
-func (d *DB) LoginLogs(userID string, limit int) ([]*LoginLog, error) {
+func (d *DB) LoginLogs(ctx context.Context, userID string, limit int) ([]*LoginLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -46,7 +47,7 @@ func (d *DB) LoginLogs(userID string, limit int) ([]*LoginLog, error) {
 	q += ` ORDER BY created_at DESC, rowid DESC LIMIT ?`
 	args = append(args, limit)
 
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +71,8 @@ func (d *DB) LoginLogs(userID string, limit int) ([]*LoginLog, error) {
 	return out, rows.Err()
 }
 
-func (d *DB) PruneLoginLogs(before time.Time) (int64, error) {
-	res, err := d.Exec(`DELETE FROM login_log WHERE created_at < ?`, before.Unix())
+func (d *DB) PruneLoginLogs(ctx context.Context, before time.Time) (int64, error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM login_log WHERE created_at < ?`, before.Unix())
 	if err != nil {
 		return 0, err
 	}

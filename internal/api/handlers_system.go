@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -35,7 +36,7 @@ func (h *Handler) publicSystemInfo(w http.ResponseWriter, r *http.Request) {
 // fillBootstrapHint 只给“仍在用默认密码的初始管理员”打提示标记。
 // 改过密码或没有标记的已有部署不会出现任何提示。
 func (h *Handler) fillBootstrapHint(info *dto.PublicSystemInfo) {
-	if name, ok := h.db.BootstrapDefaultAdmin(); ok {
+	if name, ok := h.db.BootstrapDefaultAdmin(context.Background()); ok {
 		info.BootstrapDefaultAdmin = true
 		info.BootstrapAdminName = name
 	}

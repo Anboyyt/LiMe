@@ -11,7 +11,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html app.js style.css
+//go:embed index.html app.js style.css ops
 var ops embed.FS
 
 //go:embed app

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -126,8 +127,8 @@ func collectionSortKey(name string) string {
 }
 
 // GetCollection 按 ID 取合集；不存在返回 ErrNotFound。
-func (d *DB) GetCollection(id string) (*Collection, error) {
-	c, err := scanCollection(d.QueryRow(`SELECT `+collectionColumns+` FROM collections WHERE id = ?`, id))
+func (d *DB) GetCollection(ctx context.Context, id string) (*Collection, error) {
+	c, err := scanCollection(d.QueryRowContext(ctx, `SELECT `+collectionColumns+` FROM collections WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -137,7 +138,7 @@ func (d *DB) GetCollection(id string) (*Collection, error) {
 // UpsertTMDBCollection 按 TMDB 合集 ID 写入/更新自动合集。
 // name / poster / backdrop 为空时保留旧值，避免备用语言或个别影片的空字段
 // 覆盖已写入的中文名和已下载的图片；管理员改过名称（name_locked）时也不覆盖名称。
-func (d *DB) UpsertTMDBCollection(tmdbID, name, poster, backdrop string) (*Collection, error) {
+func (d *DB) UpsertTMDBCollection(ctx context.Context, tmdbID, name, poster, backdrop string) (*Collection, error) {
 	tmdbID = strings.TrimSpace(tmdbID)
 	if tmdbID == "" {
 		return nil, errors.New("empty tmdb collection id")
@@ -146,7 +147,7 @@ func (d *DB) UpsertTMDBCollection(tmdbID, name, poster, backdrop string) (*Colle
 	now := time.Now().Unix()
 	name = strings.TrimSpace(name)
 
-	cur, err := d.GetCollection(id)
+	cur, err := d.GetCollection(ctx, id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
@@ -155,7 +156,7 @@ func (d *DB) UpsertTMDBCollection(tmdbID, name, poster, backdrop string) (*Colle
 		if insertName == "" {
 			insertName = "TMDB 合集 " + tmdbID
 		}
-		_, err = d.Exec(`
+		_, err = d.ExecContext(ctx, `
 INSERT INTO collections (id, tmdb_id, name, sort_name, sort_key, overview, poster_path, backdrop_path,
   source, hidden, metadata_checked, created_at, updated_at)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -171,7 +172,7 @@ ON CONFLICT(id) DO UPDATE SET
 		if err != nil {
 			return nil, err
 		}
-		return d.GetCollection(id)
+		return d.GetCollection(ctx, id)
 	}
 
 	newName := cur.Name
@@ -193,20 +194,20 @@ ON CONFLICT(id) DO UPDATE SET
 	if newName != cur.Name {
 		newSortKey = collectionSortKey(newName)
 	}
-	_, err = d.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, poster_path = ?, backdrop_path = ?, updated_at = ? WHERE id = ?`,
+	_, err = d.ExecContext(ctx, `UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, poster_path = ?, backdrop_path = ?, updated_at = ? WHERE id = ?`,
 		newName, newName, newSortKey, newPoster, newBackdrop, now, id)
 	if err != nil {
 		return nil, err
 	}
-	return d.GetCollection(id)
+	return d.GetCollection(ctx, id)
 }
 
 // UpdateCollectionDetails 写入合集详情文字（名称、简介）并标记已拉取当前版本。
 // 传入空字符串表示保留旧值（先落文字、图片下载失败也不影响名称/简介保存）；
 // 名称被管理员锁定（name_locked）时保留管理员的名称。
-func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string) error {
+func (d *DB) UpdateCollectionDetails(ctx context.Context, id, name, overview, poster, backdrop string) error {
 	now := time.Now().Unix()
-	cur, err := d.GetCollection(id)
+	cur, err := d.GetCollection(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -230,15 +231,15 @@ func (d *DB) UpdateCollectionDetails(id, name, overview, poster, backdrop string
 	if newName != cur.Name {
 		newSortKey = collectionSortKey(newName)
 	}
-	_, err = d.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, poster_path = ?, backdrop_path = ?, metadata_checked = 1, details_version = ?, updated_at = ? WHERE id = ?`,
+	_, err = d.ExecContext(ctx, `UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, poster_path = ?, backdrop_path = ?, metadata_checked = 1, details_version = ?, updated_at = ? WHERE id = ?`,
 		newName, newName, newSortKey, newOverview, newPoster, newBackdrop, CollectionDetailsVersion, now, id)
 	return err
 }
 
 // UpdateCollectionArtwork 只更新合集海报/背景图路径（尊重自定义图锁定），
 // 不改变同步状态。详情刷新时先保存文字元数据，再单独补图，图片失败不拖住文字。
-func (d *DB) UpdateCollectionArtwork(id, poster, backdrop string) error {
-	cur, err := d.GetCollection(id)
+func (d *DB) UpdateCollectionArtwork(ctx context.Context, id, poster, backdrop string) error {
+	cur, err := d.GetCollection(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -253,14 +254,14 @@ func (d *DB) UpdateCollectionArtwork(id, poster, backdrop string) error {
 	if newPoster == cur.PosterPath && newBackdrop == cur.BackdropPath {
 		return nil
 	}
-	_, err = d.Exec(`UPDATE collections SET poster_path = ?, backdrop_path = ?, updated_at = ? WHERE id = ?`,
+	_, err = d.ExecContext(ctx, `UPDATE collections SET poster_path = ?, backdrop_path = ?, updated_at = ? WHERE id = ?`,
 		newPoster, newBackdrop, time.Now().Unix(), id)
 	return err
 }
 
 // SetCollectionImage 写入合集自定义封面路径：primary → poster_path，backdrop → backdrop_path。
 // rel 非空时加锁，TMDB 回填/重刮不再覆盖该图；rel 为空时清空并解锁，回退到 TMDB/成员图兜底。
-func (d *DB) SetCollectionImage(id, imageType, rel string) error {
+func (d *DB) SetCollectionImage(ctx context.Context, id, imageType, rel string) error {
 	var col, lockCol string
 	switch strings.ToLower(imageType) {
 	case "primary":
@@ -274,7 +275,7 @@ func (d *DB) SetCollectionImage(id, imageType, rel string) error {
 	if rel != "" {
 		locked = 1
 	}
-	res, err := d.Exec(`UPDATE collections SET `+col+` = ?, `+lockCol+` = ?, updated_at = ? WHERE id = ?`,
+	res, err := d.ExecContext(ctx, `UPDATE collections SET `+col+` = ?, `+lockCol+` = ?, updated_at = ? WHERE id = ?`,
 		rel, locked, time.Now().Unix(), id)
 	if err != nil {
 		return err
@@ -287,18 +288,18 @@ func (d *DB) SetCollectionImage(id, imageType, rel string) error {
 
 // MarkCollectionDetailsChecked 把合集标记为详情已处理（如 TMDB 已删除该合集的 404），
 // 避免每次回填都重复请求同一个不存在的合集。
-func (d *DB) MarkCollectionDetailsChecked(id string) error {
-	_, err := d.Exec(`UPDATE collections SET metadata_checked = 1, details_version = ?, updated_at = ? WHERE id = ?`,
+func (d *DB) MarkCollectionDetailsChecked(ctx context.Context, id string) error {
+	_, err := d.ExecContext(ctx, `UPDATE collections SET metadata_checked = 1, details_version = ?, updated_at = ? WHERE id = ?`,
 		CollectionDetailsVersion, time.Now().Unix(), id)
 	return err
 }
 
 // LinkItemCollection 建立成员映射；已存在时保留原 source（手动加进自动合集不降级）。
-func (d *DB) LinkItemCollection(itemID, collectionID, source string) error {
+func (d *DB) LinkItemCollection(ctx context.Context, itemID, collectionID, source string) error {
 	if source == "" {
 		source = CollectionSourceTMDB
 	}
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 INSERT INTO item_collections (item_id, collection_id, source, added_at) VALUES (?,?,?,?)
 ON CONFLICT(item_id, collection_id) DO NOTHING`, itemID, collectionID, source, time.Now().Unix())
 	return err
@@ -306,8 +307,8 @@ ON CONFLICT(item_id, collection_id) DO NOTHING`, itemID, collectionID, source, t
 
 // UnlinkItemTMDBCollections 删掉某条目所有自动合集映射（影片不再属于该系列时用），
 // 手动加入的映射保留。
-func (d *DB) UnlinkItemTMDBCollections(itemID string) error {
-	_, err := d.Exec(`DELETE FROM item_collections WHERE item_id = ? AND source = ?`, itemID, CollectionSourceTMDB)
+func (d *DB) UnlinkItemTMDBCollections(ctx context.Context, itemID string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM item_collections WHERE item_id = ? AND source = ?`, itemID, CollectionSourceTMDB)
 	return err
 }
 
@@ -315,10 +316,10 @@ func (d *DB) UnlinkItemTMDBCollections(itemID string) error {
 // tmdbID 非空时确保合集存在（不覆盖管理员锁定的名称）、替换旧的自动映射并建立新映射；
 // tmdbID 为空表示独立影片，只清掉自动映射（手动映射保留）。最后标记已回填。
 // 拆成多步单独执行时中途失败会丢归属，所以统一放进一个事务。
-func (d *DB) SetItemTMDBCollection(itemID, tmdbID, name string) error {
+func (d *DB) SetItemTMDBCollection(ctx context.Context, itemID, tmdbID, name string) error {
 	tmdbID = strings.TrimSpace(tmdbID)
 	name = strings.TrimSpace(name)
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -332,7 +333,7 @@ func (d *DB) SetItemTMDBCollection(itemID, tmdbID, name string) error {
 			insertName = "TMDB 合集 " + tmdbID
 		}
 		insertKey := collectionSortKey(insertName)
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO collections (id, tmdb_id, name, sort_name, sort_key, overview, poster_path, backdrop_path,
   source, hidden, metadata_checked, created_at, updated_at)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -343,24 +344,24 @@ ON CONFLICT(id) DO NOTHING`,
 		}
 		if name != "" {
 			key := collectionSortKey(name)
-			if _, err := tx.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, updated_at = ?
+			if _, err := tx.ExecContext(ctx, `UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, updated_at = ?
 WHERE id = ? AND name_locked = 0 AND (name <> ? OR sort_name <> ? OR sort_key <> ?)`,
 				name, name, key, now, id, name, name, key); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM item_collections WHERE item_id = ? AND source = ?`, itemID, CollectionSourceTMDB); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM item_collections WHERE item_id = ? AND source = ?`, itemID, CollectionSourceTMDB); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO item_collections (item_id, collection_id, source, added_at) VALUES (?,?,?,?)
 ON CONFLICT(item_id, collection_id) DO NOTHING`, itemID, id, CollectionSourceTMDB, now); err != nil {
 			return err
 		}
-	} else if _, err := tx.Exec(`DELETE FROM item_collections WHERE item_id = ? AND source = ?`, itemID, CollectionSourceTMDB); err != nil {
+	} else if _, err := tx.ExecContext(ctx, `DELETE FROM item_collections WHERE item_id = ? AND source = ?`, itemID, CollectionSourceTMDB); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO item_collection_checks (item_id, checked_at) VALUES (?, ?)
 ON CONFLICT(item_id) DO UPDATE SET checked_at = excluded.checked_at`, itemID, now); err != nil {
 		return err
@@ -370,8 +371,8 @@ ON CONFLICT(item_id) DO UPDATE SET checked_at = excluded.checked_at`, itemID, no
 
 // DeleteEmptyTMDBCollections 删掉已经没有任何成员的自动合集（电影重新识别成
 // 独立影片或删除后留下），避免孤儿合集一直占着统计数字。
-func (d *DB) DeleteEmptyTMDBCollections() (int64, error) {
-	res, err := d.Exec(`DELETE FROM collections WHERE source = ?
+func (d *DB) DeleteEmptyTMDBCollections(ctx context.Context) (int64, error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM collections WHERE source = ?
   AND NOT EXISTS (SELECT 1 FROM item_collections ic WHERE ic.collection_id = collections.id)`,
 		CollectionSourceTMDB)
 	if err != nil {
@@ -381,16 +382,16 @@ func (d *DB) DeleteEmptyTMDBCollections() (int64, error) {
 }
 
 // MarkItemCollectionChecked 记录某部电影已回填过合集归属。
-func (d *DB) MarkItemCollectionChecked(itemID string) error {
-	_, err := d.Exec(`
+func (d *DB) MarkItemCollectionChecked(ctx context.Context, itemID string) error {
+	_, err := d.ExecContext(ctx, `
 INSERT INTO item_collection_checks (item_id, checked_at) VALUES (?, ?)
 ON CONFLICT(item_id) DO UPDATE SET checked_at = excluded.checked_at`, itemID, time.Now().Unix())
 	return err
 }
 
 // ClearItemCollectionCheck 清掉回填标记（重新识别 TMDB ID / 重置刮削后重查）。
-func (d *DB) ClearItemCollectionCheck(itemID string) error {
-	_, err := d.Exec(`DELETE FROM item_collection_checks WHERE item_id = ?`, itemID)
+func (d *DB) ClearItemCollectionCheck(ctx context.Context, itemID string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM item_collection_checks WHERE item_id = ?`, itemID)
 	return err
 }
 
@@ -401,11 +402,11 @@ type MovieCollectionCandidate struct {
 }
 
 // MoviesMissingCollectionCheck 按 id 游标分页返回还没查过合集归属的电影。
-func (d *DB) MoviesMissingCollectionCheck(afterID string, limit int) ([]MovieCollectionCandidate, error) {
+func (d *DB) MoviesMissingCollectionCheck(ctx context.Context, afterID string, limit int) ([]MovieCollectionCandidate, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT i.id, i.tmdb_id FROM items i
 LEFT JOIN item_collection_checks c ON c.item_id = i.id
 WHERE i.type = 'Movie' AND i.tmdb_id <> '' AND c.item_id IS NULL AND i.id > ?
@@ -426,9 +427,9 @@ ORDER BY i.id LIMIT ?`, afterID, limit)
 }
 
 // CountMoviesMissingCollectionCheck 返回待回填合集归属的电影数。
-func (d *DB) CountMoviesMissingCollectionCheck() (int, error) {
+func (d *DB) CountMoviesMissingCollectionCheck(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM items i
 LEFT JOIN item_collection_checks c ON c.item_id = i.id
 WHERE i.type = 'Movie' AND i.tmdb_id <> '' AND c.item_id IS NULL`).Scan(&n)
@@ -437,11 +438,11 @@ WHERE i.type = 'Movie' AND i.tmdb_id <> '' AND c.item_id IS NULL`).Scan(&n)
 
 // CollectionsNeedingDetails 按 (created_at, id) 游标分页返回还没拉过合集
 // 详情/图片的自动合集。拉取失败的合集不推进游标以外的状态，下次运行会重试。
-func (d *DB) CollectionsNeedingDetails(afterCreated int64, afterID string, limit int) ([]*Collection, error) {
+func (d *DB) CollectionsNeedingDetails(ctx context.Context, afterCreated int64, afterID string, limit int) ([]*Collection, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := d.Query(`SELECT `+collectionColumns+` FROM collections
+	rows, err := d.QueryContext(ctx, `SELECT `+collectionColumns+` FROM collections
 WHERE source = ? AND tmdb_id <> '' AND (metadata_checked = 0 OR details_version < ?)
   AND (created_at > ? OR (created_at = ? AND id > ?))
 ORDER BY created_at, id LIMIT ?`, CollectionSourceTMDB, CollectionDetailsVersion, afterCreated, afterCreated, afterID, limit)
@@ -461,15 +462,15 @@ ORDER BY created_at, id LIMIT ?`, CollectionSourceTMDB, CollectionDetailsVersion
 }
 
 // CountCollectionsNeedingDetails 返回待拉取详情/图片的自动合集数（含低版本待重刷）。
-func (d *DB) CountCollectionsNeedingDetails() (int, error) {
+func (d *DB) CountCollectionsNeedingDetails(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`SELECT COUNT(*) FROM collections WHERE source = ? AND tmdb_id <> '' AND (metadata_checked = 0 OR details_version < ?)`,
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM collections WHERE source = ? AND tmdb_id <> '' AND (metadata_checked = 0 OR details_version < ?)`,
 		CollectionSourceTMDB, CollectionDetailsVersion).Scan(&n)
 	return n, err
 }
 
 // CollectionsForItems 批量查条目所属的合集（含隐藏的，调用方决定是否过滤）。
-func (d *DB) CollectionsForItems(itemIDs []string) (map[string][]*Collection, error) {
+func (d *DB) CollectionsForItems(ctx context.Context, itemIDs []string) (map[string][]*Collection, error) {
 	out := make(map[string][]*Collection)
 	if len(itemIDs) == 0 {
 		return out, nil
@@ -478,7 +479,7 @@ func (d *DB) CollectionsForItems(itemIDs []string) (map[string][]*Collection, er
 	for _, id := range itemIDs {
 		ids = append(ids, id)
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT ic.item_id, `+collectionColumnsC+`
 FROM item_collections ic JOIN collections c ON c.id = ic.collection_id
 WHERE ic.item_id IN (`+placeholders(len(itemIDs))+`)
@@ -506,7 +507,7 @@ ORDER BY c.sort_name, c.name`, ids...)
 // CollectionItemLinks 返回合集成员关系：item_id -> 合集 ID 列表。
 // 只查传入的合集（通常是当前用户可见合集），供电影库列表把成员影片折叠成
 // 合集条目。按入参顺序分批查询，同一影片属于多个合集时列表大致按入参顺序排列。
-func (d *DB) CollectionItemLinks(collectionIDs []string) (map[string][]string, error) {
+func (d *DB) CollectionItemLinks(ctx context.Context, collectionIDs []string) (map[string][]string, error) {
 	out := make(map[string][]string)
 	if len(collectionIDs) == 0 {
 		return out, nil
@@ -519,7 +520,7 @@ func (d *DB) CollectionItemLinks(collectionIDs []string) (map[string][]string, e
 		}
 		part := collectionIDs[start:end]
 		err := func() error {
-			rows, err := d.Query(`SELECT item_id, collection_id FROM item_collections
+			rows, err := d.QueryContext(ctx, `SELECT item_id, collection_id FROM item_collections
 WHERE collection_id IN (`+placeholders(len(part))+`) ORDER BY collection_id, item_id`, toAnyArgs(part)...)
 			if err != nil {
 				return err
@@ -565,7 +566,7 @@ type CollectionFilter struct {
 // 只列出「当前用户可见成员 ≥ MinCollectionMembers」的合集，
 // 成员数按 LibraryIDs / MaxRating 过滤后计算，避免受限用户从合集里
 // 看到无权访问或超出家长分级的影片。
-func (d *DB) ListCollections(f CollectionFilter) ([]*Collection, int, error) {
+func (d *DB) ListCollections(ctx context.Context, f CollectionFilter) ([]*Collection, int, error) {
 	var sources []string
 	if f.IncludeAuto {
 		sources = append(sources, CollectionSourceTMDB)
@@ -618,7 +619,7 @@ HAVING COUNT(i.id) >= ?`
 	}
 
 	var total int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM (SELECT c.id `+group+`)`, groupArgs...).Scan(&total); err != nil {
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT c.id `+group+`)`, groupArgs...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if total == 0 {
@@ -647,7 +648,7 @@ HAVING COUNT(i.id) >= ?`
 	query := `SELECT ` + collectionColumnsC + `, COUNT(i.id), COALESCE(SUM(CASE WHEN ps.played = 1 THEN 1 ELSE 0 END), 0) ` + group +
 		` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	qArgs := append(append([]any{}, groupArgs...), limit, max0(f.StartIndex))
-	rows, err := d.Query(query, qArgs...)
+	rows, err := d.QueryContext(ctx, query, qArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -669,7 +670,7 @@ HAVING COUNT(i.id) >= ?`
 }
 
 // CollectionMembers 返回合集内当前用户可见的成员（按上映日期升序）。
-func (d *DB) CollectionMembers(collectionID string, libraryIDs []string, maxRating int) ([]*Item, error) {
+func (d *DB) CollectionMembers(ctx context.Context, collectionID string, libraryIDs []string, maxRating int) ([]*Item, error) {
 	q := `SELECT ` + itemColumns + ` FROM items
 WHERE id IN (SELECT item_id FROM item_collections WHERE collection_id = ?)`
 	args := []any{collectionID}
@@ -683,7 +684,7 @@ WHERE id IN (SELECT item_id FROM item_collections WHERE collection_id = ?)`
 	}
 	q += ` ORDER BY CASE WHEN premiere_date = '' THEN 1 ELSE 0 END, premiere_date ASC, production_year ASC,
 COALESCE(NULLIF(sort_key, ''), sort_name) ASC, name ASC`
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -700,8 +701,8 @@ COALESCE(NULLIF(sort_key, ''), sort_name) ASC, name ASC`
 }
 
 // CollectionMemberIDs 返回合集全部成员 ID（不过滤权限，用于权限判断/统计）。
-func (d *DB) CollectionMemberIDs(collectionID string) ([]string, error) {
-	rows, err := d.Query(`SELECT item_id FROM item_collections WHERE collection_id = ?`, collectionID)
+func (d *DB) CollectionMemberIDs(ctx context.Context, collectionID string) ([]string, error) {
+	rows, err := d.QueryContext(ctx, `SELECT item_id FROM item_collections WHERE collection_id = ?`, collectionID)
 	if err != nil {
 		return nil, err
 	}
@@ -718,14 +719,14 @@ func (d *DB) CollectionMemberIDs(collectionID string) ([]string, error) {
 }
 
 // CreateManualCollection 创建手动合集并写入初始成员（只接受已存在的条目）。
-func (d *DB) CreateManualCollection(name, overview string, itemIDs []string) (*Collection, error) {
+func (d *DB) CreateManualCollection(ctx context.Context, name, overview string, itemIDs []string) (*Collection, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, errors.New("collection name is required")
 	}
 	id := NewManualCollectionID()
 	now := time.Now().Unix()
-	if _, err := d.Exec(`
+	if _, err := d.ExecContext(ctx, `
 INSERT INTO collections (id, tmdb_id, name, sort_name, sort_key, overview, poster_path, backdrop_path,
   source, hidden, metadata_checked, created_at, updated_at)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -734,27 +735,27 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		return nil, err
 	}
 	if len(itemIDs) > 0 {
-		if _, err := d.AddCollectionItems(id, itemIDs, CollectionSourceManual); err != nil {
+		if _, err := d.AddCollectionItems(ctx, id, itemIDs, CollectionSourceManual); err != nil {
 			return nil, err
 		}
 	}
-	return d.GetCollection(id)
+	return d.GetCollection(ctx, id)
 }
 
 // sqlRunner 同时被 *DB 与 *sql.Tx 满足，用于在事务里复用同一套读写逻辑。
 type sqlRunner interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	QueryRow(query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // UpdateCollectionMeta 修改合集名称/简介/隐藏状态；nil 表示不改。
 // 改过名称的合集置 name_locked，之后 TMDB 回填/重刮不再覆盖该名称。
-func (d *DB) UpdateCollectionMeta(id string, name, overview *string, hidden *bool) error {
-	return updateCollectionMeta(d, id, name, overview, hidden)
+func (d *DB) UpdateCollectionMeta(ctx context.Context, id string, name, overview *string, hidden *bool) error {
+	return updateCollectionMeta(ctx, d, id, name, overview, hidden)
 }
 
-func updateCollectionMeta(q sqlRunner, id string, name, overview *string, hidden *bool) error {
-	cur, err := scanCollection(q.QueryRow(`SELECT `+collectionColumns+` FROM collections WHERE id = ?`, id))
+func updateCollectionMeta(ctx context.Context, q sqlRunner, id string, name, overview *string, hidden *bool) error {
+	cur, err := scanCollection(q.QueryRowContext(ctx, `SELECT `+collectionColumns+` FROM collections WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -782,29 +783,29 @@ func updateCollectionMeta(q sqlRunner, id string, name, overview *string, hidden
 	if cur.NameLocked || nameChanged {
 		locked = 1
 	}
-	_, err = q.Exec(`UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, hidden = ?, name_locked = ?, updated_at = ? WHERE id = ?`,
+	_, err = q.ExecContext(ctx, `UPDATE collections SET name = ?, sort_name = ?, sort_key = ?, overview = ?, hidden = ?, name_locked = ?, updated_at = ? WHERE id = ?`,
 		newName, newName, collectionSortKey(newName), newOverview, h, locked, time.Now().Unix(), id)
 	return err
 }
 
 // SetCollectionHidden 隐藏/恢复单个合集（不删数据）。
-func (d *DB) SetCollectionHidden(id string, hidden bool) error {
+func (d *DB) SetCollectionHidden(ctx context.Context, id string, hidden bool) error {
 	h := 0
 	if hidden {
 		h = 1
 	}
-	_, err := d.Exec(`UPDATE collections SET hidden = ?, updated_at = ? WHERE id = ?`, h, time.Now().Unix(), id)
+	_, err := d.ExecContext(ctx, `UPDATE collections SET hidden = ?, updated_at = ? WHERE id = ?`, h, time.Now().Unix(), id)
 	return err
 }
 
 // DeleteCollection 删除合集（item_collections 随外键级联删除，不影响影片本身）。
-func (d *DB) DeleteCollection(id string) error {
-	_, err := d.Exec(`DELETE FROM collections WHERE id = ?`, id)
+func (d *DB) DeleteCollection(ctx context.Context, id string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM collections WHERE id = ?`, id)
 	return err
 }
 
 // AddCollectionItems 把已存在的影片加入合集；不存在的 ID 静默忽略。
-func (d *DB) AddCollectionItems(collectionID string, itemIDs []string, source string) (int64, error) {
+func (d *DB) AddCollectionItems(ctx context.Context, collectionID string, itemIDs []string, source string) (int64, error) {
 	if len(itemIDs) == 0 {
 		return 0, nil
 	}
@@ -825,7 +826,7 @@ func (d *DB) AddCollectionItems(collectionID string, itemIDs []string, source st
 	if len(ph) == 0 {
 		return 0, nil
 	}
-	res, err := d.Exec(`
+	res, err := d.ExecContext(ctx, `
 INSERT OR IGNORE INTO item_collections (item_id, collection_id, source, added_at)
 SELECT id, ?, ?, ? FROM items WHERE id IN (`+strings.Join(ph, ",")+`) AND type = 'Movie'`, args...)
 	if err != nil {
@@ -836,7 +837,7 @@ SELECT id, ?, ?, ? FROM items WHERE id IN (`+strings.Join(ph, ",")+`) AND type =
 }
 
 // RemoveCollectionItems 从合集移除成员（只删映射，不影响影片）。
-func (d *DB) RemoveCollectionItems(collectionID string, itemIDs []string) (int64, error) {
+func (d *DB) RemoveCollectionItems(ctx context.Context, collectionID string, itemIDs []string) (int64, error) {
 	if len(itemIDs) == 0 {
 		return 0, nil
 	}
@@ -854,7 +855,7 @@ func (d *DB) RemoveCollectionItems(collectionID string, itemIDs []string) (int64
 	if len(ph) == 0 {
 		return 0, nil
 	}
-	res, err := d.Exec(`DELETE FROM item_collections WHERE collection_id = ? AND item_id IN (`+strings.Join(ph, ",")+`)`, args...)
+	res, err := d.ExecContext(ctx, `DELETE FROM item_collections WHERE collection_id = ? AND item_id IN (`+strings.Join(ph, ",")+`)`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -863,13 +864,13 @@ func (d *DB) RemoveCollectionItems(collectionID string, itemIDs []string) (int64
 }
 
 // ReplaceManualCollectionItems 用给定影片列表整体替换合集成员（手动合集编辑用）。
-func (d *DB) ReplaceManualCollectionItems(collectionID string, itemIDs []string) error {
-	tx, err := d.Begin()
+func (d *DB) ReplaceManualCollectionItems(ctx context.Context, collectionID string, itemIDs []string) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := replaceManualItems(tx, collectionID, itemIDs); err != nil {
+	if err := replaceManualItems(ctx, tx, collectionID, itemIDs); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -877,25 +878,25 @@ func (d *DB) ReplaceManualCollectionItems(collectionID string, itemIDs []string)
 
 // UpdateManualCollection 在一个事务里改手动合集的名称/简介/隐藏状态并整体替换成员，
 // 避免改名成功但替换成员失败时只改了一半。
-func (d *DB) UpdateManualCollection(id string, name, overview *string, hidden *bool, itemIDs []string) error {
-	tx, err := d.Begin()
+func (d *DB) UpdateManualCollection(ctx context.Context, id string, name, overview *string, hidden *bool, itemIDs []string) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if name != nil || overview != nil || hidden != nil {
-		if err := updateCollectionMeta(tx, id, name, overview, hidden); err != nil {
+		if err := updateCollectionMeta(ctx, tx, id, name, overview, hidden); err != nil {
 			return err
 		}
 	}
-	if err := replaceManualItems(tx, id, itemIDs); err != nil {
+	if err := replaceManualItems(ctx, tx, id, itemIDs); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func replaceManualItems(tx *sql.Tx, collectionID string, itemIDs []string) error {
-	if _, err := tx.Exec(`DELETE FROM item_collections WHERE collection_id = ?`, collectionID); err != nil {
+func replaceManualItems(ctx context.Context, tx *sql.Tx, collectionID string, itemIDs []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM item_collections WHERE collection_id = ?`, collectionID); err != nil {
 		return err
 	}
 	seen := make(map[string]bool, len(itemIDs))
@@ -906,7 +907,7 @@ func replaceManualItems(tx *sql.Tx, collectionID string, itemIDs []string) error
 			continue
 		}
 		seen[id] = true
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO item_collections (item_id, collection_id, source, added_at)
 SELECT id, ?, ?, ? FROM items WHERE id = ? AND type = 'Movie'`,
 			collectionID, CollectionSourceManual, now, id); err != nil {
@@ -925,7 +926,7 @@ type CollectionArtwork struct {
 // CollectionFallbackArtwork 为没有自己图片的合集（典型是手动合集）挑一张可见
 // 成员的图作兜底：成员按上映日期升序（与合集详情顺序一致），取第一个有图的。
 // libraryIDs / maxRating 与列表口径一致，避免受限用户从兜底图看到无权成员的封面。
-func (d *DB) CollectionFallbackArtwork(collectionIDs []string, libraryIDs []string, maxRating int) (map[string]CollectionArtwork, error) {
+func (d *DB) CollectionFallbackArtwork(ctx context.Context, collectionIDs []string, libraryIDs []string, maxRating int) (map[string]CollectionArtwork, error) {
 	out := make(map[string]CollectionArtwork)
 	if len(collectionIDs) == 0 {
 		return out, nil
@@ -946,7 +947,7 @@ WHERE ic.collection_id IN (` + placeholders(len(collectionIDs)) + `)
 	q += ` ORDER BY ic.collection_id,
   CASE WHEN i.premiere_date = '' THEN 1 ELSE 0 END, i.premiere_date ASC,
   i.production_year ASC, COALESCE(NULLIF(i.sort_key, ''), i.sort_name) ASC, i.name ASC`
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -970,8 +971,8 @@ WHERE ic.collection_id IN (` + placeholders(len(collectionIDs)) + `)
 
 // CollectionStats 返回合集数量统计：自动合集数、手动合集数、被隐藏的合集数。
 // 面板设置页展示用，不按成员数过滤。
-func (d *DB) CollectionStats() (auto, manual, hidden int, err error) {
-	err = d.QueryRow(`SELECT
+func (d *DB) CollectionStats(ctx context.Context) (auto, manual, hidden int, err error) {
+	err = d.QueryRowContext(ctx, `SELECT
   COALESCE(SUM(CASE WHEN source = 'tmdb' THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN source = 'manual' THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN hidden = 1 THEN 1 ELSE 0 END), 0)
@@ -980,7 +981,7 @@ FROM collections`).Scan(&auto, &manual, &hidden)
 }
 
 // CollectionVisibleCount 返回某合集对当前用户可见的成员数（用于单合集权限判断）。
-func (d *DB) CollectionVisibleCount(collectionID string, libraryIDs []string, maxRating int) (int, error) {
+func (d *DB) CollectionVisibleCount(ctx context.Context, collectionID string, libraryIDs []string, maxRating int) (int, error) {
 	q := `SELECT COUNT(*) FROM item_collections ic JOIN items i ON i.id = ic.item_id WHERE ic.collection_id = ?`
 	args := []any{collectionID}
 	if len(libraryIDs) > 0 {
@@ -992,6 +993,6 @@ func (d *DB) CollectionVisibleCount(collectionID string, libraryIDs []string, ma
 		args = append(args, maxRating)
 	}
 	var n int
-	err := d.QueryRow(q, args...).Scan(&n)
+	err := d.QueryRowContext(ctx, q, args...).Scan(&n)
 	return n, err
 }

@@ -29,7 +29,7 @@ func (h *Handler) apiKeys(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		keys, err := h.db.ListAPITokens()
+		keys, err := h.db.ListAPITokens(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -60,14 +60,14 @@ func (h *Handler) apiKeys(w http.ResponseWriter, r *http.Request) {
 		// userId 查演员时需要按用户权限收窄，直接给该用户发 Key 更简单。
 		owner := caller
 		if uid := strings.TrimSpace(r.URL.Query().Get("UserId")); uid != "" && uid != caller.ID {
-			u, err := h.db.GetUserByID(uid)
+			u, err := h.db.GetUserByID(r.Context(), uid)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "user not found")
 				return
 			}
 			owner = u
 		}
-		if _, err := h.db.CreateAPIToken(owner.ID, app, nil); err != nil {
+		if _, err := h.db.CreateAPIToken(r.Context(), owner.ID, app, nil); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -80,7 +80,7 @@ func (h *Handler) apiKeys(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "missing key")
 			return
 		}
-		if err := h.db.DeleteAPIToken(key); err != nil {
+		if err := h.db.DeleteAPIToken(r.Context(), key); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "api key not found")
 				return
@@ -139,7 +139,7 @@ func (h *Handler) webAPICreate(w http.ResponseWriter, r *http.Request) {
 
 	owner := caller
 	if uid := strings.TrimSpace(req.UserID); uid != "" && uid != caller.ID {
-		u, err := h.db.GetUserByID(uid)
+		u, err := h.db.GetUserByID(r.Context(), uid)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "user not found")
 			return
@@ -156,7 +156,7 @@ func (h *Handler) webAPICreate(w http.ResponseWriter, r *http.Request) {
 		t := time.Now().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
 		expiresAt = &t
 	}
-	token, err := h.db.CreateAPIToken(owner.ID, app, expiresAt)
+	token, err := h.db.CreateAPIToken(r.Context(), owner.ID, app, expiresAt)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -180,7 +180,7 @@ func (h *Handler) webAPICreate(w http.ResponseWriter, r *http.Request) {
 // logout 吊销当前请求携带的 token。
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	if token := parseAuth(r).Token; token != "" {
-		if err := h.db.DeleteToken(token); err != nil {
+		if err := h.db.DeleteToken(r.Context(), token); err != nil {
 			h.log.Warn("delete token", "err", err)
 		}
 	}

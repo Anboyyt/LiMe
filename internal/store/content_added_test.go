@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func TestLastEpisodeAtMaintainedByTriggers(t *testing.T) {
 	mustUpsert := func(it *Item) {
 		t.Helper()
 		it.CreatedAt = time.Unix(it.UpdatedAt.Unix(), 0)
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
@@ -103,12 +104,12 @@ func TestDateLastContentAddedUsesMaintainedColumn(t *testing.T) {
 	}
 	for _, it := range items {
 		it.CreatedAt = time.Unix(it.UpdatedAt.Unix(), 0)
-		if err := db.UpsertItem(it); err != nil {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatalf("upsert %s: %v", it.ID, err)
 		}
 	}
 
-	got, total, err := db.QueryItems(ItemQuery{
+	got, total, err := db.QueryItems(context.Background(), ItemQuery{
 		ParentID:   "lib",
 		Recursive:  true,
 		Types:      []string{TypeSeries, TypeMovie},

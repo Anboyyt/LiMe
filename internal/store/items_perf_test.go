@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"testing"
@@ -16,7 +17,7 @@ func TestQueryItemsSkipTotal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m2", "m3"} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib",
 			Type: TypeMovie, Name: id, SortName: id, CreatedAt: time.Now(),
 		}); err != nil {
@@ -24,7 +25,7 @@ func TestQueryItemsSkipTotal(t *testing.T) {
 		}
 	}
 
-	items, total, err := db.QueryItems(ItemQuery{Types: []string{TypeMovie}, Limit: 2, SkipTotal: true})
+	items, total, err := db.QueryItems(context.Background(), ItemQuery{Types: []string{TypeMovie}, Limit: 2, SkipTotal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestQueryItemsSkipTotal(t *testing.T) {
 		t.Fatalf("items = %d, want 2", len(items))
 	}
 
-	_, total, err = db.QueryItems(ItemQuery{Types: []string{TypeMovie}, Limit: 2})
+	_, total, err = db.QueryItems(context.Background(), ItemQuery{Types: []string{TypeMovie}, Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +49,14 @@ func TestQueryItemsRandomUsesWindow(t *testing.T) {
 	db := newTestDB(t)
 	seedLibrary(t, db)
 	for _, id := range []string{"m1", "m2", "m3"} {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: id, LibraryID: "lib", ParentID: "lib",
 			Type: TypeMovie, Name: id, SortName: id, CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	items, _, err := db.QueryItems(ItemQuery{
+	items, _, err := db.QueryItems(context.Background(), ItemQuery{
 		Types: []string{TypeMovie}, SortBy: []string{"Random"}, Limit: 2,
 	})
 	if err != nil {
@@ -96,7 +97,7 @@ func TestQueryItemsRandomWithSkipTotalStillRandom(t *testing.T) {
 
 	seen := make(map[string]bool)
 	for i := 0; i < 8; i++ {
-		items, total, err := db.QueryItems(ItemQuery{
+		items, total, err := db.QueryItems(context.Background(), ItemQuery{
 			Types: []string{TypeMovie}, SortBy: []string{"Random"},
 			Limit: 2, SkipTotal: true,
 		})
@@ -130,14 +131,14 @@ func TestGenreNamesInDedupAndSort(t *testing.T) {
 		{"m3", ``},
 	}
 	for _, r := range rows {
-		if err := db.UpsertItem(&Item{
+		if err := db.UpsertItem(context.Background(), &Item{
 			ID: r.id, LibraryID: "lib", ParentID: "lib",
 			Type: TypeMovie, Name: r.id, SortName: r.id, Genres: r.genres, CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := db.GenreNamesIn(nil)
+	got, err := db.GenreNamesIn(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

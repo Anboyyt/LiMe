@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/url"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 // NextUpDateCutoff，并且面板默认不把看到一半的本集混进来。
 func TestNextUpCompatibilityParams(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,14 +25,14 @@ func TestNextUpCompatibilityParams(t *testing.T) {
 		{ID: "e3", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 3 集", SeriesID: "s1", SeasonID: "se1", IndexNumber: 3, ParentIndexNumber: 1},
 	}
 	for _, it := range items {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := env.db.SetPlayed(user.ID, "e1", true); err != nil {
+	if err := env.db.SetPlayed(context.Background(), user.ID, "e1", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertPlaystate(user.ID, "e2", 6000, false); err != nil {
+	if err := env.db.UpsertPlaystate(context.Background(), user.ID, "e2", 6000, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -54,7 +55,7 @@ func TestNextUpCompatibilityParams(t *testing.T) {
 	}
 
 	// 客户端明确关闭 → 即使面板开启也不返回 e2。
-	if err := env.db.SetSetting("nextup_include_resumable", "true"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "nextup_include_resumable", "true"); err != nil {
 		t.Fatal(err)
 	}
 	res.Items = nil
@@ -88,7 +89,7 @@ func TestNextUpCompatibilityParams(t *testing.T) {
 // HomeScreen 要单独暴露 NextUp 分区，Flow 才会显示「接下来观看」。
 func TestHomeScreenNextUpSection(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("剧集", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "剧集", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,11 +99,11 @@ func TestHomeScreenNextUpSection(t *testing.T) {
 		{ID: "e1", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 1 集", SeriesID: "s1", SeasonID: "se1", IndexNumber: 1, ParentIndexNumber: 1},
 		{ID: "e2", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 2 集", SeriesID: "s1", SeasonID: "se1", IndexNumber: 2, ParentIndexNumber: 1},
 	} {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := env.db.SetPlayed(user.ID, "e1", true); err != nil {
+	if err := env.db.SetPlayed(context.Background(), user.ID, "e1", true); err != nil {
 		t.Fatal(err)
 	}
 

@@ -27,7 +27,7 @@ func (h *Handler) webPlaybackHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	rows, err := h.db.PlaybackHistory(limit)
+	rows, err := h.db.PlaybackHistory(r.Context(), limit)
 	if err != nil {
 		h.log.Error("load playback history", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -63,7 +63,7 @@ func (h *Handler) webPlaybackHistoryDelete(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "invalid id")
 			return
 		}
-		if err := h.db.DeletePlaybackHistory(id); err != nil {
+		if err := h.db.DeletePlaybackHistory(r.Context(), id); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "record not found")
 				return
@@ -87,7 +87,7 @@ func (h *Handler) webPlaybackHistoryDelete(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "confirm required")
 		return
 	}
-	n, err := h.db.ClearPlaybackHistory()
+	n, err := h.db.ClearPlaybackHistory(r.Context())
 	if err != nil {
 		h.log.Error("clear playback history", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

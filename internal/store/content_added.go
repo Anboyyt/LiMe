@@ -1,11 +1,13 @@
 package store
 
+import "context"
+
 // EnsureItemLastContentAdded 创建维护 items.last_episode_at 的触发器：
 // Series 行的 last_episode_at 等于其 Episode 的最大 created_at（没有单集时为 0），
 // 供 DateLastContentAdded 排序直接读取，不再每次查询聚合一整库 Episode。
 //
 // 触发器不能放迁移文件里（迁移按分号切分）。每次 Migrate 重建，覆盖所有写入路径。
-func (d *DB) EnsureItemLastContentAdded() error {
+func (d *DB) EnsureItemLastContentAdded(ctx context.Context) error {
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS items_series_last_content_ai`,
 		`CREATE TRIGGER items_series_last_content_ai
@@ -69,7 +71,7 @@ BEGIN
 END`,
 	}
 	for _, s := range stmts {
-		if _, err := d.Exec(s); err != nil {
+		if _, err := d.ExecContext(ctx, s); err != nil {
 			return err
 		}
 	}

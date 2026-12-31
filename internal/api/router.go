@@ -341,5 +341,5 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	api = withRecovery(h.log, api)
 	api = withLogging(h.log, h.cfg.HTTPLog, api)
 	api = withCORS(api)
-	return withGzip(api)
+	return withSecurityHeaders(withGzip(api))
 }

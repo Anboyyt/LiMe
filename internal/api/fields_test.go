@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +13,11 @@ import (
 func fieldsEnv(t *testing.T) (*testEnv, string) {
 	t.Helper()
 	env, _, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.UpsertItem(&store.Item{
+	if err := env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 		Name: "电影", SortName: "电影", Overview: "一段简介",
 		People: `[{"Name":"演员甲","Role":"主角","Type":"Actor","ImageTag":"abc"}]`,

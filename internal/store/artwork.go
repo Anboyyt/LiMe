@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // MissingArtworkItem 是缺图回填需要的最小条目信息。
 type MissingArtworkItem struct {
@@ -16,8 +19,8 @@ type MissingArtworkItem struct {
 //   - 从没检查过的立即处理；
 //   - TMDB 确认无图的隔 noSourceBefore 再试；
 //   - 上次下载/接口失败、还没补上的隔 retryBefore 再试。
-func (d *DB) MissingArtworkCandidates(noSourceBefore, retryBefore int64) ([]MissingArtworkItem, error) {
-	rows, err := d.Query(`
+func (d *DB) MissingArtworkCandidates(ctx context.Context, noSourceBefore, retryBefore int64) ([]MissingArtworkItem, error) {
+	rows, err := d.QueryContext(ctx, `
 SELECT id, type, tmdb_id, image_path, backdrop_path
 FROM items
 WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
@@ -46,19 +49,19 @@ ORDER BY CASE WHEN image_path IS NULL OR image_path = '' THEN 0 ELSE 1 END,
 
 // MarkArtworkChecked 记录一次缺图检查。noSource=true 表示 TMDB 图片列表里
 // 确实没有可用图片，面板的「缺图」不再统计它，隔一个月再复查。
-func (d *DB) MarkArtworkChecked(id string, noSource bool) error {
+func (d *DB) MarkArtworkChecked(ctx context.Context, id string, noSource bool) error {
 	v := 0
 	if noSource {
 		v = 1
 	}
-	_, err := d.Exec(`UPDATE items SET art_checked_at = ?, art_missing = ? WHERE id = ?`,
+	_, err := d.ExecContext(ctx, `UPDATE items SET art_checked_at = ?, art_missing = ? WHERE id = ?`,
 		time.Now().Unix(), v, id)
 	return err
 }
 
 // CountArtworkRefs 统计仍引用某张图的条目与合集总数（用于删除旧文件前的安全检查）。
 // kind 口径与 ReplaceArtwork 一致：primary/poster/image 查海报列，backdrop 查背景图列。
-func (d *DB) CountArtworkRefs(kind, rel string) (int, error) {
+func (d *DB) CountArtworkRefs(ctx context.Context, kind, rel string) (int, error) {
 	if rel == "" {
 		return 0, nil
 	}
@@ -72,7 +75,7 @@ func (d *DB) CountArtworkRefs(kind, rel string) (int, error) {
 		return 0, ErrNotFound
 	}
 	var n int
-	err := d.QueryRow(
+	err := d.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM items WHERE `+itemCol+` = ?) +
 		        (SELECT COUNT(*) FROM collections WHERE `+collectionCol+` = ?)`,
 		rel, rel).Scan(&n)
@@ -82,11 +85,11 @@ func (d *DB) CountArtworkRefs(kind, rel string) (int, error) {
 // ClearImageRefs 把已经不存在的 images/ 引用从条目字段里清空，并重置对应
 // 的检查状态，让缺图回填 / 每日刮削重新补齐。只更新传入的缺失路径，
 // 其它条目和 local: 本地海报不受影响。
-func (d *DB) ClearImageRefs(missing []string) (int64, error) {
+func (d *DB) ClearImageRefs(ctx context.Context, missing []string) (int64, error) {
 	if len(missing) == 0 {
 		return 0, nil
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -116,7 +119,7 @@ func (d *DB) ClearImageRefs(missing []string) (int64, error) {
 			`UPDATE collections SET backdrop_path = '', metadata_checked = 0 WHERE backdrop_path IN (` + ph + `)`,
 		}
 		for _, stmt := range stmts {
-			res, err := tx.Exec(stmt, args...)
+			res, err := tx.ExecContext(ctx, stmt, args...)
 			if err != nil {
 				return 0, err
 			}
@@ -132,11 +135,11 @@ func (d *DB) ClearImageRefs(missing []string) (int64, error) {
 
 // MissingArtworkCandidatesPage 按 id 游标分页取缺图候选，避免一次性把
 // 大库的全部缺图条目加载进内存。
-func (d *DB) MissingArtworkCandidatesPage(noSourceBefore, retryBefore int64, afterID string, limit int) ([]MissingArtworkItem, error) {
+func (d *DB) MissingArtworkCandidatesPage(ctx context.Context, noSourceBefore, retryBefore int64, afterID string, limit int) ([]MissingArtworkItem, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT id, type, tmdb_id, image_path, backdrop_path
 FROM items
 WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
@@ -164,9 +167,9 @@ ORDER BY id LIMIT ?`,
 }
 
 // CountMissingArtworkCandidates 返回缺图候选总数，供面板进度使用。
-func (d *DB) CountMissingArtworkCandidates(noSourceBefore, retryBefore int64) (int, error) {
+func (d *DB) CountMissingArtworkCandidates(ctx context.Context, noSourceBefore, retryBefore int64) (int, error) {
 	var n int
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM items
 WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
   AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')

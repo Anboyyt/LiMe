@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // 相似推荐覆盖索引依赖的 sim_has_image / sim_has_overview 要随写入更新。
 func TestItemSimFlagsTriggers(t *testing.T) {
@@ -10,7 +13,7 @@ func TestItemSimFlagsTriggers(t *testing.T) {
 		ID: "mimg", LibraryID: "lib", ParentID: "lib", Type: TypeMovie,
 		Name: "有图电影", SortName: "有图电影", ImagePath: "images/x.jpg", Overview: "简介",
 	}
-	if err := db.UpsertItem(item); err != nil {
+	if err := db.UpsertItem(context.Background(), item); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	var img, ov int

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -24,12 +25,12 @@ type ExternalCheck struct {
 	ExpiresAt int64
 }
 
-func (d *DB) GetExternalCheck(itemID, provider string) (*ExternalCheck, error) {
+func (d *DB) GetExternalCheck(ctx context.Context, itemID, provider string) (*ExternalCheck, error) {
 	if itemID == "" || provider == "" {
 		return nil, nil
 	}
 	var c ExternalCheck
-	err := d.QueryRow(`
+	err := d.QueryRowContext(ctx, `
 SELECT item_id, provider, status, checked_at, expires_at
 FROM segment_external_checks WHERE item_id = ? AND provider = ?`, itemID, provider).
 		Scan(&c.ItemID, &c.Provider, &c.Status, &c.CheckedAt, &c.ExpiresAt)
@@ -42,14 +43,14 @@ FROM segment_external_checks WHERE item_id = ? AND provider = ?`, itemID, provid
 	return &c, nil
 }
 
-func (d *DB) SetExternalCheck(c ExternalCheck) error {
+func (d *DB) SetExternalCheck(ctx context.Context, c ExternalCheck) error {
 	if c.ItemID == "" || c.Provider == "" || c.Status == "" {
 		return nil
 	}
 	if c.CheckedAt == 0 {
 		c.CheckedAt = time.Now().Unix()
 	}
-	_, err := d.Exec(`
+	_, err := d.ExecContext(ctx, `
 INSERT INTO segment_external_checks (item_id, provider, status, checked_at, expires_at)
 VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(item_id, provider) DO UPDATE SET
@@ -63,17 +64,17 @@ ON CONFLICT(item_id, provider) DO UPDATE SET
 // ApplyExternalSegments 写入外部数据源的片段，保留手动标记；已有其他来源
 // （章节/指纹/其他外部源）时不覆盖，返回 false 让调用方保持原结果。
 // 同一来源再次写入时先替换旧的外部片段。
-func (d *DB) ApplyExternalSegments(itemID string, segs []MediaSegment, provider, note string) (bool, error) {
+func (d *DB) ApplyExternalSegments(ctx context.Context, itemID string, segs []MediaSegment, provider, note string) (bool, error) {
 	if itemID == "" || provider == "" {
 		return false, nil
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.Query(`SELECT source, type FROM media_segments WHERE item_id = ?`, itemID)
+	rows, err := tx.QueryContext(ctx, `SELECT source, type FROM media_segments WHERE item_id = ?`, itemID)
 	if err != nil {
 		return false, err
 	}
@@ -97,7 +98,7 @@ func (d *DB) ApplyExternalSegments(itemID string, segs []MediaSegment, provider,
 		return false, err
 	}
 
-	if _, err := tx.Exec(`DELETE FROM media_segments WHERE item_id = ? AND source = ?`, itemID, provider); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM media_segments WHERE item_id = ? AND source = ?`, itemID, provider); err != nil {
 		return false, err
 	}
 	now := time.Now().Unix()
@@ -113,7 +114,7 @@ func (d *DB) ApplyExternalSegments(itemID string, segs []MediaSegment, provider,
 		if conf <= 0 {
 			conf = 0.9
 		}
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO media_segments (id, item_id, type, start_ticks, end_ticks, source, confidence, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			segmentID(itemID, s.Type, s.StartTicks), itemID, s.Type,
@@ -121,7 +122,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			return false, err
 		}
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO segment_analysis (item_id, status, method, note, updated_at)
 VALUES (?, 'done', ?, ?, ?)
 ON CONFLICT(item_id) DO UPDATE SET status = 'done', method = excluded.method,
@@ -138,7 +139,7 @@ ON CONFLICT(item_id) DO UPDATE SET status = 'done', method = excluded.method,
 // SeasonEpisodesNeedingExternal 返回某季里还值得查外部库的集（按中心集附近优先）。
 // 已有非该来源片段、或外部查询记录还在有效期内、或没有片源的集都会跳过，
 // 放在一条 SQL 里避免每次预取都逐条查三张表。
-func (d *DB) SeasonEpisodesNeedingExternal(seriesID string, season int, provider string, now int64, center int, limit int) ([]string, error) {
+func (d *DB) SeasonEpisodesNeedingExternal(ctx context.Context, seriesID string, season int, provider string, now int64, center int, limit int) ([]string, error) {
 	if seriesID == "" || season < 0 || provider == "" {
 		return nil, nil
 	}
@@ -148,7 +149,7 @@ func (d *DB) SeasonEpisodesNeedingExternal(seriesID string, season int, provider
 	if limit > 60 {
 		limit = 60
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT e.id
 FROM items e
 WHERE e.type = 'Episode' AND e.series_id = ? AND e.parent_index_number = ?
@@ -180,8 +181,8 @@ LIMIT ?`, seriesID, season, provider, provider, now, center, limit)
 }
 
 // SeasonSegmentCoverage 返回一季可播放集总数，以及已经有 Intro/Outro 的集数。
-func (d *DB) SeasonSegmentCoverage(seriesID string, season int) (total, covered int, err error) {
-	err = d.QueryRow(`
+func (d *DB) SeasonSegmentCoverage(ctx context.Context, seriesID string, season int) (total, covered int, err error) {
+	err = d.QueryRowContext(ctx, `
 SELECT COUNT(*),
        COALESCE(SUM(CASE WHEN EXISTS (
          SELECT 1 FROM media_segments m

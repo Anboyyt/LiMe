@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestEpisodeRanges(t *testing.T) {
 
 func TestIngestGroupsEpisodesBySeason(t *testing.T) {
 	env := newTestEnv(t)
-	lib, err := env.db.UpsertLibrary("综艺", "/strm/综艺", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "综艺", "/strm/综艺", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,18 +36,18 @@ func TestIngestGroupsEpisodesBySeason(t *testing.T) {
 		Name: "女神配对计划", SortName: "女神配对计划", ProductionYear: 2025,
 		TmdbID: "293060", People: `[{"Name":"梁敏巧"},{"Name":"叶蒨文"},{"Name":"关嘉敏"},{"Name":"罗毓仪"},{"Name":"李芷晴"},{"Name":"第六人"}]`,
 	}
-	if err := env.db.UpsertItem(series); err != nil {
+	if err := env.db.UpsertItem(context.Background(), series); err != nil {
 		t.Fatal(err)
 	}
 	season := &store.Item{
 		ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason,
 		Name: "第 2 季", SortName: "Season 02", SeriesID: "s1", IndexNumber: 2,
 	}
-	if err := env.db.UpsertItem(season); err != nil {
+	if err := env.db.UpsertItem(context.Background(), season); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []int{1, 2, 3} {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID: "e" + string(rune('0'+n)), LibraryID: lib.ID, ParentID: "se1",
 			Type: store.TypeEpisode, Name: "第 " + string(rune('0'+n)) + " 集",
 			SeriesID: "s1", SeasonID: "se1", ParentIndexNumber: 2, IndexNumber: n,
@@ -67,7 +68,7 @@ func TestIngestGroupsEpisodesBySeason(t *testing.T) {
 			Cloud:    "115", Size: 1 << 30, IngestedAt: 102},
 	}
 
-	groups, orphans := env.api.groupIngestSources(pending)
+	groups, orphans := env.api.groupIngestSources(context.Background(), pending)
 	if len(orphans) != 0 {
 		t.Fatalf("orphans = %v", orphans)
 	}
@@ -97,12 +98,12 @@ func TestIngestGroupsEpisodesBySeason(t *testing.T) {
 
 func TestIngestMoviesStaySeparate(t *testing.T) {
 	env := newTestEnv(t)
-	lib, err := env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m2"} {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID: id, LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie,
 			Name: id, SortName: id, ProductionYear: 2026,
 		}); err != nil {
@@ -113,7 +114,7 @@ func TestIngestMoviesStaySeparate(t *testing.T) {
 		{ID: "s1", ItemID: "m1", StrmPath: "/strm/电影/欧美/m1.strm", FileName: "m1.2026.1080p.WEB-DL.mkv", IngestedAt: 1},
 		{ID: "s2", ItemID: "m2", StrmPath: "/strm/电影/欧美/m2.strm", FileName: "m2.2026.1080p.WEB-DL.mkv", IngestedAt: 1},
 	}
-	groups, _ := env.api.groupIngestSources(pending)
+	groups, _ := env.api.groupIngestSources(context.Background(), pending)
 	if len(groups) != 2 {
 		t.Fatalf("movie groups = %d, want 2", len(groups))
 	}

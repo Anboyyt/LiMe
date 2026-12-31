@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/csv"
 	"net/http"
 	"strconv"
@@ -30,11 +31,11 @@ func (h *Handler) cachedFailureSummary() (map[string]int, store.ScrapeHealth, er
 		return counts, health, nil
 	}
 
-	counts, err := h.db.ScrapeFailureCounts()
+	counts, err := h.db.ScrapeFailureCounts(context.Background())
 	if err != nil {
 		return nil, store.ScrapeHealth{}, err
 	}
-	health, err = h.db.ScrapeHealth()
+	health, err = h.db.ScrapeHealth(context.Background())
 	if err != nil {
 		return nil, store.ScrapeHealth{}, err
 	}
@@ -73,7 +74,7 @@ func (h *Handler) cachedDuplicateCount() (int, error) {
 		return n, nil
 	}
 
-	n, err := h.db.DuplicateTmdbCount()
+	n, err := h.db.DuplicateTmdbCount(context.Background())
 	if err != nil {
 		return 0, err
 	}
@@ -96,9 +97,9 @@ func (h *Handler) triggerAttentionRefresh() {
 	gen := h.failureGen
 	h.failureMu.Unlock()
 	go func() {
-		counts, err1 := h.db.ScrapeFailureCounts()
-		health, err2 := h.db.ScrapeHealth()
-		dup, err3 := h.db.DuplicateTmdbCount()
+		counts, err1 := h.db.ScrapeFailureCounts(context.Background())
+		health, err2 := h.db.ScrapeHealth(context.Background())
+		dup, err3 := h.db.DuplicateTmdbCount(context.Background())
 		now := time.Now()
 		h.failureMu.Lock()
 		h.failureRefreshing = false
@@ -116,9 +117,9 @@ func (h *Handler) refreshAttentionCache() {
 	h.failureMu.Lock()
 	gen := h.failureGen
 	h.failureMu.Unlock()
-	counts, err1 := h.db.ScrapeFailureCounts()
-	health, err2 := h.db.ScrapeHealth()
-	dup, err3 := h.db.DuplicateTmdbCount()
+	counts, err1 := h.db.ScrapeFailureCounts(context.Background())
+	health, err2 := h.db.ScrapeHealth(context.Background())
+	dup, err3 := h.db.DuplicateTmdbCount(context.Background())
 	now := time.Now()
 	h.failureMu.Lock()
 	h.failureRefreshing = false
@@ -141,7 +142,7 @@ func (h *Handler) webScrapeFailures(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Query().Get("format") == "csv" {
-		items, err := h.db.ScrapeFailures(20000)
+		items, err := h.db.ScrapeFailures(r.Context(), 20000)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -169,7 +170,7 @@ func (h *Handler) webScrapeFailures(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	items, err := h.db.ScrapeFailures(limit)
+	items, err := h.db.ScrapeFailures(r.Context(), limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

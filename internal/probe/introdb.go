@@ -126,7 +126,7 @@ func (p *Prober) externalEnabled() bool {
 	if p == nil || p.db == nil {
 		return false
 	}
-	if v, err := p.db.GetSetting("segment_external_enabled"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "segment_external_enabled"); err == nil && v != "" {
 		return v == "true" || v == "1"
 	}
 	return p.segExternalEnabled
@@ -136,7 +136,7 @@ func (p *Prober) externalKey() string {
 	if p == nil || p.db == nil {
 		return ""
 	}
-	if v, err := p.db.GetSetting("segment_external_key"); err == nil && strings.TrimSpace(v) != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "segment_external_key"); err == nil && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v)
 	}
 	return strings.TrimSpace(p.segExternalKey)
@@ -147,7 +147,7 @@ func (p *Prober) externalRefreshDays() int {
 		return 0
 	}
 	n := p.segExternalRefreshDays
-	if v, err := p.db.GetSetting("segment_external_refresh_days"); err == nil && v != "" {
+	if v, err := p.db.GetSetting(p.baseCtx(), "segment_external_refresh_days"); err == nil && v != "" {
 		if x, err := strconv.Atoi(v); err == nil {
 			n = x
 		}
@@ -308,14 +308,14 @@ func (p *Prober) needsExternalLookup(itemID string) bool {
 	if p == nil || p.db == nil || itemID == "" {
 		return false
 	}
-	it, err := p.db.GetItem(itemID)
+	it, err := p.db.GetItem(p.baseCtx(), itemID)
 	if err != nil || it == nil {
 		return false
 	}
 	if it.Type != store.TypeEpisode && it.Type != store.TypeMovie {
 		return false
 	}
-	segs, err := p.db.MediaSegmentsForItem(itemID, nil)
+	segs, err := p.db.MediaSegmentsForItem(p.baseCtx(), itemID, nil)
 	if err != nil {
 		return false
 	}
@@ -324,7 +324,7 @@ func (p *Prober) needsExternalLookup(itemID string) bool {
 			return false
 		}
 	}
-	check, err := p.db.GetExternalCheck(itemID, externalProvider)
+	check, err := p.db.GetExternalCheck(p.baseCtx(), itemID, externalProvider)
 	if err != nil {
 		return false
 	}
@@ -362,7 +362,7 @@ func (p *Prober) PrefetchExternalSeason(seriesID string, season, center, limit i
 	if limit > 60 {
 		limit = 60
 	}
-	ids, err := p.db.SeasonEpisodesNeedingExternal(seriesID, season, externalProvider,
+	ids, err := p.db.SeasonEpisodesNeedingExternal(p.baseCtx(), seriesID, season, externalProvider,
 		time.Now().Unix(), center, limit)
 	if err != nil || len(ids) == 0 {
 		return
@@ -377,7 +377,7 @@ func (p *Prober) prefetchExternalSeasonSync(parent context.Context, seriesID str
 	if p == nil || !p.externalActive() || seriesID == "" || season < 0 {
 		return
 	}
-	ids, err := p.db.SeasonEpisodesNeedingExternal(seriesID, season, externalProvider,
+	ids, err := p.db.SeasonEpisodesNeedingExternal(p.baseCtx(), seriesID, season, externalProvider,
 		time.Now().Unix(), 0, 60)
 	if err != nil || len(ids) == 0 {
 		return
@@ -539,7 +539,7 @@ func (p *Prober) ensureExternal(ctx context.Context, itemID string) error {
 	ext.mu.Unlock()
 
 	go func() {
-		fctx, cancel := context.WithTimeout(context.Background(), externalRequestTimeout+8*time.Second)
+		fctx, cancel := context.WithTimeout(p.baseCtx(), externalRequestTimeout+8*time.Second)
 		defer cancel()
 		err := ext.fetchAndStore(fctx, itemID)
 		call.err = err
@@ -563,7 +563,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 	if !p.externalActive() {
 		return errExternalDisabled
 	}
-	it, err := p.db.GetItem(itemID)
+	it, err := p.db.GetItem(ctx, itemID)
 	if err != nil || it == nil {
 		return nil
 	}
@@ -575,7 +575,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 		return nil
 	}
 	// 再次检查：并发期间可能已写入结果或被手动标记。
-	segs, err := p.db.MediaSegmentsForItem(itemID, nil)
+	segs, err := p.db.MediaSegmentsForItem(ctx, itemID, nil)
 	if err != nil {
 		return err
 	}
@@ -585,7 +585,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 		}
 	}
 	now := time.Now().Unix()
-	if check, err := p.db.GetExternalCheck(itemID, externalProvider); err == nil && check != nil &&
+	if check, err := p.db.GetExternalCheck(ctx, itemID, externalProvider); err == nil && check != nil &&
 		(check.ExpiresAt == 0 || check.ExpiresAt > now) {
 		return nil
 	}
@@ -596,7 +596,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 		if it.SeriesID == "" || it.ParentIndexNumber < 0 || it.IndexNumber <= 0 {
 			return nil
 		}
-		series, err := p.db.GetItem(it.SeriesID)
+		series, err := p.db.GetItem(ctx, it.SeriesID)
 		if err != nil || series == nil || strings.TrimSpace(series.TmdbID) == "" {
 			return nil
 		}
@@ -611,7 +611,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 	}
 	runtimeTicks := it.RunTimeTicks
 	if runtimeTicks <= 0 {
-		if srcs, err := p.db.MediaSourcesByItem(itemID); err == nil {
+		if srcs, err := p.db.MediaSourcesByItem(ctx, itemID); err == nil {
 			for _, src := range srcs {
 				if src != nil && src.DurationTicks > runtimeTicks {
 					runtimeTicks = src.DurationTicks
@@ -625,7 +625,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 	if err := s.rate.wait(ctx, keyed); err != nil {
 		if errors.Is(err, errExternalDailyCap) {
 			s.errors.Add(1)
-			_ = p.db.SetExternalCheck(store.ExternalCheck{
+			_ = p.db.SetExternalCheck(ctx, store.ExternalCheck{
 				ItemID: itemID, Provider: externalProvider,
 				Status:    store.ExternalStatusError,
 				ExpiresAt: time.Now().Unix() + 6*3600,
@@ -641,7 +641,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 		if errors.Is(err, errExternalDailyCap) {
 			expires = time.Now().Unix() + 6*3600
 		}
-		_ = p.db.SetExternalCheck(store.ExternalCheck{
+		_ = p.db.SetExternalCheck(ctx, store.ExternalCheck{
 			ItemID: itemID, Provider: externalProvider,
 			Status: store.ExternalStatusError, ExpiresAt: expires,
 		})
@@ -653,7 +653,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 	s.rate.noteSuccess()
 	if len(res) == 0 {
 		s.misses.Add(1)
-		_ = p.db.SetExternalCheck(store.ExternalCheck{
+		_ = p.db.SetExternalCheck(ctx, store.ExternalCheck{
 			ItemID: itemID, Provider: externalProvider,
 			Status:    store.ExternalStatusNone,
 			ExpiresAt: time.Now().Unix() + externalNoneTTL,
@@ -663,7 +663,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 	res = filterSegmentsForRule(res, rule)
 	if len(res) == 0 {
 		s.misses.Add(1)
-		_ = p.db.SetExternalCheck(store.ExternalCheck{
+		_ = p.db.SetExternalCheck(ctx, store.ExternalCheck{
 			ItemID: itemID, Provider: externalProvider,
 			Status:    store.ExternalStatusNone,
 			ExpiresAt: time.Now().Unix() + externalNoneTTL,
@@ -671,7 +671,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 		return nil
 	}
 	note := fmt.Sprintf("theintrodb:%d", len(res))
-	applied, err := p.db.ApplyExternalSegments(itemID, res, externalProvider, note)
+	applied, err := p.db.ApplyExternalSegments(ctx, itemID, res, externalProvider, note)
 	if err != nil {
 		s.errors.Add(1)
 		return err
@@ -683,7 +683,7 @@ func (s *externalService) fetchAndStore(ctx context.Context, itemID string) erro
 	if days := p.externalRefreshDays(); days > 0 {
 		expires = time.Now().Unix() + int64(days)*24*3600
 	}
-	_ = p.db.SetExternalCheck(store.ExternalCheck{
+	_ = p.db.SetExternalCheck(ctx, store.ExternalCheck{
 		ItemID: itemID, Provider: externalProvider,
 		Status: store.ExternalStatusFound, ExpiresAt: expires,
 	})

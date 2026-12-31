@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,7 @@ func seriesCountsEnv(t *testing.T) (*testEnv, *store.User, string) {
 	t.Helper()
 	env, user, tok := newAuthedEnv(t)
 
-	lib, err := env.db.UpsertLibrary("TV", "/strm/tv", "tvshows")
+	lib, err := env.db.UpsertLibrary(context.Background(), "TV", "/strm/tv", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,12 +29,12 @@ func seriesCountsEnv(t *testing.T) (*testEnv, *store.User, string) {
 		{ID: "e3", LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode, Name: "第 3 集",
 			SeriesID: "s1", SeasonID: "se1", ParentIndexNumber: 1, IndexNumber: 3},
 	} {
-		if err := env.db.UpsertItem(it); err != nil {
+		if err := env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, ep := range []string{"e1", "e2"} {
-		if err := env.db.SetPlayed(user.ID, ep, true); err != nil {
+		if err := env.db.SetPlayed(context.Background(), user.ID, ep, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -98,7 +99,7 @@ func TestSeasonCountsAndClientCompatFields(t *testing.T) {
 
 func TestSeriesCountsAfterAllWatched(t *testing.T) {
 	env, user, tok := seriesCountsEnv(t)
-	if err := env.db.SetPlayed(user.ID, "e3", true); err != nil {
+	if err := env.db.SetPlayed(context.Background(), user.ID, "e3", true); err != nil {
 		t.Fatal(err)
 	}
 	f := &userFixture{env: env, bob: user, bobTok: tok}
@@ -126,7 +127,7 @@ func TestUIConfigSeriesView(t *testing.T) {
 		t.Errorf("default SeriesView = %v, want seasons", got["SeriesView"])
 	}
 
-	if err := env.db.SetSetting("series_view", "episodes"); err != nil {
+	if err := env.db.SetSetting(context.Background(), "series_view", "episodes"); err != nil {
 		t.Fatal(err)
 	}
 	got = decodeItem(t, f.do(http.MethodGet, "/web/api/ui-config", nil, tok))

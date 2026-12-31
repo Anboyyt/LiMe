@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,16 +24,16 @@ func setupViewsFixture(t *testing.T) (*userFixture, *store.Library) {
 	t.Helper()
 	f := newUserFixture(t)
 
-	movieLib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	movieLib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.env.db.UpsertLibrary("剧集", "/strm/剧集", "tvshows"); err != nil {
+	if _, err := f.env.db.UpsertLibrary(context.Background(), "剧集", "/strm/剧集", "tvshows"); err != nil {
 		t.Fatal(err)
 	}
 
 	// 库里的媒体条目不应出现在无 ParentId 的首页查询里。
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID:        "m1",
 		LibraryID: movieLib.ID,
 		ParentID:  movieLib.ID,
@@ -92,20 +93,20 @@ func TestItemsLimitClamped(t *testing.T) {
 	env := newTestEnvWithConfig(t, func(c *config.Config) { c.MaxItems = 2 })
 
 	hash, _ := store.HashPassword("pw")
-	user, err := env.db.CreateUser("viewer", hash, false)
+	user, err := env.db.CreateUser(context.Background(), "viewer", hash, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := env.db.CreateToken(user.ID, "dev")
+	tok, err := env.db.CreateToken(context.Background(), user.ID, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lib, err := env.db.UpsertLibrary("movies", "/strm/movies", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "movies", "/strm/movies", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID:        fmt.Sprintf("m%d", i),
 			LibraryID: lib.ID,
 			ParentID:  lib.ID,

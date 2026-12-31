@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ func downloadFixture(t *testing.T, mutate func(*config.Config)) (*userFixture, *
 	t.Helper()
 	f := newUserFixtureWithConfig(t, mutate)
 	it := playbackItem(t, f, "dl1")
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "dlsrc", ItemID: it.ID, StrmPath: "/strm/dl1.strm",
 		URL: "http://pansave.local/strm/dl1", Cloud: "115",
 		Container: "mkv", FileName: "测试 第 1 集.mkv", Size: 1 << 30,
@@ -99,7 +100,7 @@ func TestDownloadCanProxyBytes(t *testing.T) {
 		c.DownloadMode = "proxy"
 		c.ResolveRedirect = false
 	})
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "dlproxy", ItemID: it.ID, StrmPath: "/strm/dlproxy.strm",
 		URL: upstream.URL + "/movie.mkv", Container: "mkv", FileName: "movie.mkv",
 	}); err != nil {

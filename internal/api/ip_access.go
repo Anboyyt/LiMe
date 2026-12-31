@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -422,7 +423,7 @@ func (h *Handler) requestIsAdmin(r *http.Request) bool {
 	}
 	h.adminMu.Unlock()
 
-	user, err := h.db.UserByToken(token)
+	user, err := h.db.UserByToken(r.Context(), token)
 	admin := err == nil && user != nil && user.IsAdmin
 
 	h.adminMu.Lock()
@@ -448,7 +449,7 @@ func (h *Handler) invalidateAdminCache() {
 func (h *Handler) loadAccessControl() {
 	cfg := defaultAccessControl()
 
-	raw, err := h.db.GetSetting(accessControlKey)
+	raw, err := h.db.GetSetting(context.Background(), accessControlKey)
 	if err == nil && strings.TrimSpace(raw) != "" {
 		// 解析失败时保留默认值（关闭），不能因为设置损坏把所有人挡外面。
 		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -581,7 +582,7 @@ func (h *Handler) saveAccessControl(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := h.db.SetSetting(accessControlKey, string(raw)); err != nil {
+	if err := h.db.SetSetting(r.Context(), accessControlKey, string(raw)); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存失败")
 		return
 	}

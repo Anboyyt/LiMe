@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -18,10 +19,10 @@ func newProgressScanner(t *testing.T, root string) *Scanner {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 	return New(db, slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))

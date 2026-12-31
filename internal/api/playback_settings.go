@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 )
 
@@ -14,13 +15,13 @@ const (
 
 // loadPlaybackSettings 启动时把面板值应用到运行时。
 func (h *Handler) loadPlaybackSettings() {
-	if v, _ := h.db.GetSetting(resolveModeKey); v != "" {
+	if v, _ := h.db.GetSetting(context.Background(), resolveModeKey); v != "" {
 		h.applyResolveMode(v)
 	}
-	if v, _ := h.db.GetSetting(directModeKey); v != "" {
+	if v, _ := h.db.GetSetting(context.Background(), directModeKey); v != "" {
 		h.applyDirectMode(v)
 	}
-	if v, _ := h.db.GetSetting(streamAuthKey); v != "" {
+	if v, _ := h.db.GetSetting(context.Background(), streamAuthKey); v != "" {
 		h.streamAuth.Store(v == "1" || strings.EqualFold(v, "true"))
 	}
 }
@@ -61,13 +62,13 @@ func (h *Handler) savePlaybackSettings(resolveMode, directMode, streamAuth strin
 	if streamAuth == "" {
 		streamAuth = "0"
 	}
-	if err := h.db.SetSetting(resolveModeKey, resolveMode); err != nil {
+	if err := h.db.SetSetting(context.Background(), resolveModeKey, resolveMode); err != nil {
 		return err
 	}
-	if err := h.db.SetSetting(directModeKey, directMode); err != nil {
+	if err := h.db.SetSetting(context.Background(), directModeKey, directMode); err != nil {
 		return err
 	}
-	if err := h.db.SetSetting(streamAuthKey, streamAuth); err != nil {
+	if err := h.db.SetSetting(context.Background(), streamAuthKey, streamAuth); err != nil {
 		return err
 	}
 	h.applyResolveMode(resolveMode)

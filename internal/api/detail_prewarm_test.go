@@ -49,17 +49,17 @@ func TestDetailPrewarmMovie(t *testing.T) {
 		c.PlaybackDirectURL = true
 		c.PlaybackDirectURLAuto = true
 	})
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", URL: srv.URL + "/strm/115/drive?pickcode=m1", Container: "mkv",
 	}); err != nil {
 		t.Fatal(err)
@@ -120,13 +120,13 @@ func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 		c.ResolveRedirect = true
 		c.ResolveRedirectAuto = true
 	})
-	lib, err := f.env.db.UpsertLibrary("剧集", "/strm/剧集", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "剧集", "/strm/剧集", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mustUpsert := func(it *store.Item) {
 		t.Helper()
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,7 +141,7 @@ func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 			Name: epID, SortName: epID, SeriesID: "s1", SeasonID: "se1",
 			IndexNumber: i, ParentIndexNumber: 1,
 		})
-		if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+		if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 			ID: "src-" + epID, ItemID: epID, URL: raw, Container: "mkv",
 		}); err != nil {
 			t.Fatal(err)
@@ -171,17 +171,17 @@ func TestDetailPrewarmEpisodeOnlyCurrentItem(t *testing.T) {
 // PlaybackInfo 缓存命中必须在查库之前返回：即使片源行暂时读不到，30 秒缓存仍可用。
 func TestPlaybackInfoCacheHitBeforeSourceQuery(t *testing.T) {
 	f := newUserFixtureWithConfig(t, nil)
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", URL: "http://pansave.local/strm/115/drive?pickcode=m1", Container: "mkv",
 	}); err != nil {
 		t.Fatal(err)
@@ -242,27 +242,27 @@ func TestListPrewarmCap(t *testing.T) {
 		c.PlaybackDirectURL = true
 		c.PlaybackDirectURLAuto = true
 	})
-	lib, err := f.env.db.UpsertLibrary("长剧", "/strm/长剧", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "长剧", "/strm/长剧", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries, Name: "长剧", SortName: "长剧"}); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries, Name: "长剧", SortName: "长剧"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason, Name: "第 1 季", SeriesID: "s1", IndexNumber: 1}); err != nil {
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason, Name: "第 1 季", SeriesID: "s1", IndexNumber: 1}); err != nil {
 		t.Fatal(err)
 	}
 	const total = 35
 	for i := 1; i <= total; i++ {
 		epID := "ep" + strconv.Itoa(i)
-		if err := f.env.db.UpsertItem(&store.Item{
+		if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 			ID: epID, LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
 			Name: epID, SortName: epID, SeriesID: "s1", SeasonID: "se1",
 			IndexNumber: i, ParentIndexNumber: 1,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+		if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 			ID: "src-" + epID, ItemID: epID,
 			URL: srv.URL + "/strm/115/drive?pickcode=" + epID, Container: "mkv",
 		}); err != nil {

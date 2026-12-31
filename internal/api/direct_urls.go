@@ -104,7 +104,7 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 			ids = append(ids, it.ID)
 		}
 		var err error
-		sourcesByItem, err = h.db.MediaSourcesByItems(ids)
+		sourcesByItem, err = h.db.MediaSourcesByItems(r.Context(), ids)
 		if err != nil {
 			return nil
 		}

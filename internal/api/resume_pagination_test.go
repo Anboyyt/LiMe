@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,18 +14,18 @@ import (
 // 否则客户端看到 total=limit 就停止翻页。
 func TestResumePaginationTotal(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
-	lib, err := env.db.UpsertLibrary("M", "/strm/m", "movies")
+	lib, err := env.db.UpsertLibrary(context.Background(), "M", "/strm/m", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"m1", "m2", "m3", "m4", "m5"} {
-		if err := env.db.UpsertItem(&store.Item{
+		if err := env.db.UpsertItem(context.Background(), &store.Item{
 			ID: id, LibraryID: lib.ID, ParentID: lib.ID,
 			Type: store.TypeMovie, Name: id, SortName: id,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.db.UpsertPlaystate(user.ID, id, 100, false); err != nil {
+		if err := env.db.UpsertPlaystate(context.Background(), user.ID, id, 100, false); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -850,6 +850,10 @@ table:has(td:last-child button) th:last-child { text-align: right; }
 .modal-card h3 { margin: 0 0 4px; font-size: 16px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
+/* 高危操作确认弹层（confirmDialog）：保留换行、长句自动折行 */
+.confirm-card { width: 420px; }
+.confirm-msg { margin: 0; line-height: 1.7; white-space: pre-line; word-break: break-word; }
+
 /* ---------- 媒体库多路径 ---------- */
 .path-chips {
   display: flex;

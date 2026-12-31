@@ -19,10 +19,10 @@ func newMonitorTestEnv(t *testing.T) (*Monitor, *store.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(); err != nil {
+	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpsertLibrary("test", root, "auto"); err != nil {
+	if _, err := db.UpsertLibrary(context.Background(), "test", root, "auto"); err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -64,7 +64,7 @@ func TestMonitorWaitInitialWatchWaitsForAddTree(t *testing.T) {
 // 实时监控关闭时，等待首次 watch 的启动任务不能一直卡住。
 func TestMonitorDisabledReleasesInitialWatch(t *testing.T) {
 	m, db := newMonitorTestEnv(t)
-	if err := db.SetSetting("realtime_monitor", "false"); err != nil {
+	if err := db.SetSetting(context.Background(), "realtime_monitor", "false"); err != nil {
 		t.Fatal(err)
 	}
 	cancel, done := startMonitor(t, m)

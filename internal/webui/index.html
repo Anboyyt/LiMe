@@ -6,18 +6,10 @@
   <meta name="theme-color" content="#0b0a08">
   <meta name="color-scheme" content="dark light">
   <title>LiMe · 运维面板</title>
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('lime.theme');
-        if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-        document.documentElement.dataset.theme = t;
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/app/theme.js?v=1"></script>
   <link rel="icon" href="/Branding/brand-icon.png">
   <link rel="stylesheet" href="/app/tokens.css?v=5">
-  <link rel="stylesheet" href="style.css?v=156">
+  <link rel="stylesheet" href="style.css?v=157">
 </head>
 <body>
   <div id="boot" class="boot"><div class="boot-spinner"></div><span>LiMe</span></div>
@@ -149,16 +141,7 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script>
-    // 旧浏览器内核不认新语法时 app.js 会整份不执行，启动图会一直转圈。
-    setTimeout(function () {
-      var boot = document.getElementById('boot');
-      if (!boot) return;
-      boot.innerHTML = '<div style="text-align:center;font:14px/1.9 system-ui,-apple-system,sans-serif;color:#8b867c;padding:0 24px">' +
-        '页面脚本没能加载<br><span style="font-size:12px;opacity:.75">请升级浏览器，或换 Chrome / Safari 打开</span>' +
-        '<br><a href="" style="color:#6f7c46">重试</a></div>';
-    }, 8000);
-  </script>
-  <script src="app.js?v=158"></script>
+  <script src="/app/boot-guard.js?v=1"></script>
+  <script type="module" src="app.js?v=159"></script>
 </body>
 </html>

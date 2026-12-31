@@ -242,7 +242,7 @@ func (h *Handler) requestDeviceIDUncached(r *http.Request) string {
 	if a.Token == "" {
 		return ""
 	}
-	return h.db.DeviceIDByToken(a.Token)
+	return h.db.DeviceIDByToken(r.Context(), a.Token)
 }
 
 // usesRelativeStreamURL 判断客户端是否要求 MediaSources 里的播放地址是相对路径。

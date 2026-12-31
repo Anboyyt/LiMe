@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 func TestShowEpisodesCarriesMediaStreams(t *testing.T) {
 	f := newUserFixture(t)
 
-	lib, err := f.env.db.UpsertLibrary("动漫", "/strm/动漫", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "动漫", "/strm/动漫", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,17 +30,17 @@ func TestShowEpisodesCarriesMediaStreams(t *testing.T) {
 			Type: store.TypeEpisode, Name: "第一集", SortName: "第一集"},
 	}
 	for _, it := range items {
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src-ep1", ItemID: "ep1", StrmPath: "/strm/动漫/剧集/ep1.strm", URL: "http://example",
 		Container: "mp4", FileName: "ep1.mp4", VersionName: "2160p",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.ReplaceMediaStreams("src-ep1", []store.MediaStream{
+	if err := f.env.db.ReplaceMediaStreams(context.Background(), "src-ep1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Width: 3840, Height: 2160, Profile: "High",
 			ColorSpace: "bt709", PixelFormat: "yuv420p", FrameRate: 23.998},
 		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "chi"},
@@ -126,7 +127,7 @@ func TestShowEpisodesCarriesExternalSubtitles(t *testing.T) {
 		}
 	}
 
-	lib, err := f.env.db.UpsertLibrary("动漫", "/strm/动漫", "tvshows")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "动漫", "/strm/动漫", "tvshows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,17 +137,17 @@ func TestShowEpisodesCarriesExternalSubtitles(t *testing.T) {
 		{ID: "ep1", LibraryID: lib.ID, ParentID: "season1", SeriesID: "series1", SeasonID: "season1",
 			Type: store.TypeEpisode, Name: "第一集", SortName: "第一集"},
 	} {
-		if err := f.env.db.UpsertItem(it); err != nil {
+		if err := f.env.db.UpsertItem(context.Background(), it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src-ep1", ItemID: "ep1", StrmPath: strmPath, URL: "http://example",
 		Container: "mp4", FileName: "ep1.mp4",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.ReplaceMediaStreams("src-ep1", []store.MediaStream{
+	if err := f.env.db.ReplaceMediaStreams(context.Background(), "src-ep1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Height: 1080},
 		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2, Language: "chi"},
 	}); err != nil {
@@ -253,17 +254,17 @@ func TestListAllowsExternalSubtitlesDirBudget(t *testing.T) {
 func TestYambyGetsRelativeStreamURL(t *testing.T) {
 	f := newUserFixture(t)
 
-	lib, err := f.env.db.UpsertLibrary("电影", "/strm/电影", "movies")
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "电影", "/strm/电影", "movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertItem(&store.Item{
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{
 		ID: "m1", LibraryID: lib.ID, ParentID: lib.ID,
 		Type: store.TypeMovie, Name: "电影", SortName: "电影",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
+	if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/电影/m1.strm", URL: "http://example",
 		Container: "mkv", FileName: "m1.mkv",
 	}); err != nil {

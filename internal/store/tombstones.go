@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -37,7 +38,7 @@ type DeletedSource struct {
 
 // RecordSourceTombstone 把条目的播放记录/本地元数据快照进 tombstone。
 // 必须在删除条目之前调用，否则播放记录会被外键级联删掉。
-func (d *DB) RecordSourceTombstone(ds *DeletedSource) error {
+func (d *DB) RecordSourceTombstone(ctx context.Context, ds *DeletedSource) error {
 	if ds == nil || ds.ItemID == "" {
 		return nil
 	}
@@ -45,13 +46,13 @@ func (d *DB) RecordSourceTombstone(ds *DeletedSource) error {
 	if code == "" {
 		code = strm.Code(ds.Name)
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`
+	res, err := tx.ExecContext(ctx, `
 INSERT INTO source_tombstones (
   library_id, item_id, item_type, strm_path, drive_id, cloud_file_id, sha1_etag,
   name, original_title, tmdb_id, code, series_id, season_id,
@@ -70,7 +71,7 @@ INSERT INTO source_tombstones (
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO tombstone_playstates (tombstone_id, user_id, position_ticks, played, is_favorite, updated_at)
 SELECT ?, user_id, position_ticks, played, is_favorite, updated_at
 FROM playstates WHERE item_id = ?`, id, ds.ItemID); err != nil {
@@ -87,8 +88,8 @@ type tombstoneRow struct {
 
 // ResolveTombstones 尝试把 tombstone 的播放记录/本地元数据迁到重新入库的条目。
 // 找到匹配目标就迁移并删掉 tombstone；找不到就保留，等以后再试。
-func (d *DB) ResolveTombstones() (int, error) {
-	rows, err := d.Query(`SELECT id, item_id, item_type, drive_id, cloud_file_id, sha1_etag,
+func (d *DB) ResolveTombstones(ctx context.Context) (int, error) {
+	rows, err := d.QueryContext(ctx, `SELECT id, item_id, item_type, drive_id, cloud_file_id, sha1_etag,
        tmdb_id, code, series_id, season_id, index_number, parent_index_number
 FROM source_tombstones ORDER BY id`)
 	if err != nil {
@@ -111,14 +112,14 @@ FROM source_tombstones ORDER BY id`)
 
 	resolved := 0
 	for _, t := range list {
-		target, err := d.tombstoneTarget(t)
+		target, err := d.tombstoneTarget(ctx, t)
 		if err != nil {
 			return resolved, err
 		}
 		if target == "" {
 			continue
 		}
-		if err := d.applyTombstone(t.id, target); err != nil {
+		if err := d.applyTombstone(ctx, t.id, target); err != nil {
 			return resolved, err
 		}
 		resolved++
@@ -126,13 +127,13 @@ FROM source_tombstones ORDER BY id`)
 	return resolved, nil
 }
 
-func (d *DB) tombstoneTarget(t tombstoneRow) (string, error) {
+func (d *DB) tombstoneTarget(ctx context.Context, t tombstoneRow) (string, error) {
 	var target string
 	// 重新入库的条目 ID 常常与原条目相同（番号/TMDB 决定）。旧条目如果
 	// 已经重新带上片源，直接迁回同一个 ID。
 	{
 		var one int
-		err := d.QueryRow(`
+		err := d.QueryRowContext(ctx, `
 SELECT 1 FROM items i
 WHERE i.id = ? AND EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = i.id)
 LIMIT 1`, t.oldItemID).Scan(&one)
@@ -144,7 +145,7 @@ LIMIT 1`, t.oldItemID).Scan(&one)
 		}
 	}
 	try := func(query string, args ...any) error {
-		err := d.QueryRow(query, args...).Scan(&target)
+		err := d.QueryRowContext(ctx, query, args...).Scan(&target)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -199,14 +200,14 @@ LIMIT 1`, t.oldItemID, t.code+"%", t.code+"%"); err != nil || target != "" {
 	return target, nil
 }
 
-func (d *DB) applyTombstone(tombID int64, target string) error {
-	tx, err := d.Begin()
+func (d *DB) applyTombstone(ctx context.Context, tombID int64, target string) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, updated_at)
 SELECT user_id, ?, position_ticks, played, is_favorite, updated_at
 FROM tombstone_playstates WHERE tombstone_id = ?
@@ -222,7 +223,7 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
 	}
 
 	// 新条目缺图/缺简介时，用旧条目的本地元数据补齐；已有的不覆盖。
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 UPDATE items SET
   image_path = CASE WHEN image_path = '' THEN (SELECT image_path FROM source_tombstones WHERE id = ?) ELSE image_path END,
   backdrop_path = CASE WHEN backdrop_path = '' THEN (SELECT backdrop_path FROM source_tombstones WHERE id = ?) ELSE backdrop_path END,
@@ -236,15 +237,15 @@ UPDATE items SET
 WHERE id = ?`, tombID, tombID, tombID, tombID, tombID, tombID, tombID, tombID, tombID, target); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM source_tombstones WHERE id = ?`, tombID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM source_tombstones WHERE id = ?`, tombID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 // PruneTombstones 删除超过保留期的 tombstone，避免无限增长。
-func (d *DB) PruneTombstones(before int64) (int, error) {
-	res, err := d.Exec(`DELETE FROM source_tombstones WHERE removed_at < ?`, before)
+func (d *DB) PruneTombstones(ctx context.Context, before int64) (int, error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM source_tombstones WHERE removed_at < ?`, before)
 	if err != nil {
 		return 0, err
 	}
@@ -253,8 +254,8 @@ func (d *DB) PruneTombstones(before int64) (int, error) {
 }
 
 // TombstoneCount 返回当前 tombstone 数量，供测试/日志使用。
-func (d *DB) TombstoneCount() (int, error) {
+func (d *DB) TombstoneCount(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRow(`SELECT COUNT(*) FROM source_tombstones`).Scan(&n)
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM source_tombstones`).Scan(&n)
 	return n, err
 }

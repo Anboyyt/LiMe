@@ -19,7 +19,7 @@ func (h *Handler) webItemDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "item id is required")
 		return
 	}
-	it, err := h.db.GetItem(id)
+	it, err := h.db.GetItem(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "item not found")
@@ -34,7 +34,7 @@ func (h *Handler) webItemDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n, err := h.db.DeleteEntry(id)
+	n, err := h.db.DeleteEntry(r.Context(), id)
 	if err != nil {
 		h.log.Error("delete item", "item", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
