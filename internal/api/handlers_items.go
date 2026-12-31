@@ -342,12 +342,19 @@ func (h *Handler) itemToDtoWithTag(it *store.Item, ps *store.Playstate, f itemFi
 
 // itemModifiedAt 给 Emby 的 DateModified/DateLastSaved 用。
 // updated_at 是扫描/刮削最后写入时间；单集元数据批量写回不更新 updated_at，
-// 取 scraped_at 的较大值，刮削补上海报/背景图后客户端缓存才会失效重取。
+// 取 scraped_at 的较大值，刮削补上海报/背景图后客户端缓存才会失效重取；
+// 探测成功只写 media_sources/media_streams，取 probed_at 才能让客户端
+// 从文件名解析的基础轨道刷新成探测出的完整轨道。
 func itemModifiedAt(it *store.Item) string {
 	t := it.UpdatedAt
 	if it.ScrapedAt > 0 {
 		if s := time.Unix(it.ScrapedAt, 0); s.After(t) {
 			t = s
+		}
+	}
+	if it.ProbedAt > 0 {
+		if p := time.Unix(it.ProbedAt, 0); p.After(t) {
+			t = p
 		}
 	}
 	if t.IsZero() {

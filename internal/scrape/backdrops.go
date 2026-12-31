@@ -211,7 +211,7 @@ func (s *Scraper) removeOldBackdrop(rel string) {
 	if !strings.HasPrefix(rel, "images/") || strings.Contains(rel, "..") {
 		return
 	}
-	n, err := s.db.CountBackdropRefs(rel)
+	n, err := s.db.CountArtworkRefs("backdrop", rel)
 	if err != nil || n > 0 {
 		return
 	}

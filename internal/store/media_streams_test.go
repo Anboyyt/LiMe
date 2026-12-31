@@ -119,4 +119,12 @@ func TestSaveProbeSuccessWritesInOneTransaction(t *testing.T) {
 	if got, err := db.MediaStreamsBySources([]string{"src"}); err != nil || len(got["src"]) != 2 {
 		t.Fatalf("streams = %v err=%v", got, err)
 	}
+	// 探测成功要刷新 items.probed_at，供客户端 DateModified 判断是否重新拉取详情。
+	it, err := db.GetItem("item")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.ProbedAt <= 0 {
+		t.Fatalf("probed_at not set: %+v", it)
+	}
 }

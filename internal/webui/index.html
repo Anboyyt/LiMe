@@ -17,7 +17,7 @@
   </script>
   <link rel="icon" href="/Branding/brand-icon.png">
   <link rel="stylesheet" href="/app/tokens.css?v=5">
-  <link rel="stylesheet" href="style.css?v=155">
+  <link rel="stylesheet" href="style.css?v=156">
 </head>
 <body>
   <div id="boot" class="boot"><div class="boot-spinner"></div><span>LiMe</span></div>
@@ -46,6 +46,7 @@
         <div class="nav-title">管理</div>
         <a href="#/libraries" id="navLibraries" data-nav="libraries">媒体库管理</a>
         <a href="#/collections" id="navCollections" data-nav="collections">合集管理</a>
+        <a href="#/covers" id="navCovers" data-nav="covers">封面管理</a>
         <a href="#/history" id="navHistory" data-nav="history">播放记录</a>
         <a href="#/logs" data-nav="logs">日志</a>
         <a href="#/notify" id="navNotify" data-nav="notify">通知</a>
@@ -136,6 +137,17 @@
     </form>
   </div>
 
+  <!-- 更换封面弹窗：电影/剧集自定义封面与背景图 -->
+  <div id="coverModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="更换封面">
+    <div class="modal-card cv-modal">
+      <div class="cv-modal-head">
+        <h3 id="coverModalTitle">更换封面</h3>
+        <button type="button" class="ghost cv-close" id="coverClose" aria-label="关闭">×</button>
+      </div>
+      <div id="coverBody" class="cv-body"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script>
     // 旧浏览器内核不认新语法时 app.js 会整份不执行，启动图会一直转圈。
@@ -147,6 +159,6 @@
         '<br><a href="" style="color:#6f7c46">重试</a></div>';
     }, 8000);
   </script>
-  <script src="app.js?v=156"></script>
+  <script src="app.js?v=158"></script>
 </body>
 </html>

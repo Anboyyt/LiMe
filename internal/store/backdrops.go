@@ -16,6 +16,7 @@ func (d *DB) BackdropBackfillItems() ([]BackdropItem, error) {
 		`SELECT id, type, tmdb_id, backdrop_path
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND backdrop_locked = 0
 		  ORDER BY CASE type WHEN ? THEN 0 ELSE 1 END, id`,
 		TypeMovie, TypeSeries, TypeSeries)
 	if err != nil {
@@ -38,10 +39,10 @@ func (d *DB) BackdropBackfillItems() ([]BackdropItem, error) {
 // 剧集、季、集通常共享同一个背景图文件，只改主演条目会让子条目继续指向旧文件。
 func (d *DB) ReplaceBackdrop(itemID, oldPath, newPath string) error {
 	if oldPath == "" {
-		_, err := d.Exec(`UPDATE items SET backdrop_path = ? WHERE id = ?`, newPath, itemID)
+		_, err := d.Exec(`UPDATE items SET backdrop_path = ? WHERE id = ? AND backdrop_locked = 0`, newPath, itemID)
 		return err
 	}
-	_, err := d.Exec(`UPDATE items SET backdrop_path = ? WHERE backdrop_path = ?`, newPath, oldPath)
+	_, err := d.Exec(`UPDATE items SET backdrop_path = ? WHERE backdrop_path = ? AND backdrop_locked = 0`, newPath, oldPath)
 	return err
 }
 
@@ -61,6 +62,7 @@ func (d *DB) BackdropBackfillItemsPage(afterID string, limit int) ([]BackdropIte
 		`SELECT id, type, tmdb_id, backdrop_path
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND backdrop_locked = 0
 		    AND id > ?
 		  ORDER BY id LIMIT ?`,
 		TypeMovie, TypeSeries, afterID, limit)
@@ -85,7 +87,8 @@ func (d *DB) CountBackdropBackfillItems() (int, error) {
 	var n int
 	err := d.QueryRow(
 		`SELECT COUNT(*) FROM items
-		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL`,
+		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND backdrop_locked = 0`,
 		TypeMovie, TypeSeries).Scan(&n)
 	return n, err
 }

@@ -201,7 +201,7 @@ func (s *Scraper) removeOldPoster(rel string) {
 	if !strings.HasPrefix(rel, "images/") || strings.Contains(rel, "..") {
 		return
 	}
-	n, err := s.db.CountPosterRefs(rel)
+	n, err := s.db.CountArtworkRefs("primary", rel)
 	if err != nil || n > 0 {
 		return
 	}

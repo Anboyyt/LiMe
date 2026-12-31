@@ -1674,12 +1674,16 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 	// 电影详情自带 belongs_to_collection：顺带维护合集映射，不额外请求 TMDB。
 	s.syncMovieCollection(it.ID, m.BelongsToCollection)
 
-	poster, err := s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download poster failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
-	} else {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+	// 管理员上传的自定义封面已锁定：跳过 TMDB 下载（SQL 层也会保留原图）。
+	var poster string
+	if !it.PosterLocked {
+		poster, err = s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
+		if err != nil {
+			s.log.Warn("download poster failed", "item", it.ID, "err", err)
+			_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+		} else {
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+		}
 	}
 
 	incomplete := m.Overview == "" && m.PosterPath == ""
@@ -1713,13 +1717,15 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		return nil
 	}
 
-	backdrop, err := s.tmdb().DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
-	} else {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+	if !it.BackdropLocked {
+		backdrop, err := s.tmdb().DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+		if err != nil {
+			s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
+			_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+		} else {
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+			_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+		}
 	}
 	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
 	if logoChecked {
@@ -1756,12 +1762,16 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	}
 	s.savePeople(tv.Credits.Cast)
 
-	poster, err := s.tmdb().DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download poster failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
-	} else {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+	// 同电影：自定义封面已锁定时跳过 TMDB 下载。
+	var poster string
+	if !it.PosterLocked {
+		poster, err = s.tmdb().DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
+		if err != nil {
+			s.log.Warn("download poster failed", "item", it.ID, "err", err)
+			_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+		} else {
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
+		}
 	}
 
 	incomplete := tv.Overview == "" && tv.PosterPath == ""
@@ -1793,13 +1803,15 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		return nil
 	}
 
-	backdrop, err := s.tmdb().DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
-	} else {
-		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+	if !it.BackdropLocked {
+		backdrop, err := s.tmdb().DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
+		if err != nil {
+			s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
+			_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+		} else {
+			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
+			_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
+		}
 	}
 	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
 	if logoChecked {

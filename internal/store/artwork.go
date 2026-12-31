@@ -56,6 +56,29 @@ func (d *DB) MarkArtworkChecked(id string, noSource bool) error {
 	return err
 }
 
+// CountArtworkRefs 统计仍引用某张图的条目与合集总数（用于删除旧文件前的安全检查）。
+// kind 口径与 ReplaceArtwork 一致：primary/poster/image 查海报列，backdrop 查背景图列。
+func (d *DB) CountArtworkRefs(kind, rel string) (int, error) {
+	if rel == "" {
+		return 0, nil
+	}
+	var itemCol, collectionCol string
+	switch kind {
+	case "primary", "poster", "image":
+		itemCol, collectionCol = "image_path", "poster_path"
+	case "backdrop":
+		itemCol, collectionCol = "backdrop_path", "backdrop_path"
+	default:
+		return 0, ErrNotFound
+	}
+	var n int
+	err := d.QueryRow(
+		`SELECT (SELECT COUNT(*) FROM items WHERE `+itemCol+` = ?) +
+		        (SELECT COUNT(*) FROM collections WHERE `+collectionCol+` = ?)`,
+		rel, rel).Scan(&n)
+	return n, err
+}
+
 // ClearImageRefs 把已经不存在的 images/ 引用从条目字段里清空，并重置对应
 // 的检查状态，让缺图回填 / 每日刮削重新补齐。只更新传入的缺失路径，
 // 其它条目和 local: 本地海报不受影响。
@@ -83,8 +106,9 @@ func (d *DB) ClearImageRefs(missing []string) (int64, error) {
 		}
 		ph := placeholders(len(part))
 		stmts := []string{
-			`UPDATE items SET image_path = '', art_checked_at = 0, art_missing = 0 WHERE image_path IN (` + ph + `)`,
-			`UPDATE items SET backdrop_path = '', art_checked_at = 0, art_missing = 0 WHERE backdrop_path IN (` + ph + `)`,
+			// 图片文件丢失时同步清锁：回退到自动回填 TMDB 图，避免「锁还在、图永远 404」。
+			`UPDATE items SET image_path = '', poster_locked = 0, art_checked_at = 0, art_missing = 0 WHERE image_path IN (` + ph + `)`,
+			`UPDATE items SET backdrop_path = '', backdrop_locked = 0, art_checked_at = 0, art_missing = 0 WHERE backdrop_path IN (` + ph + `)`,
 			`UPDATE items SET logo_path = '', logo_checked = 0 WHERE logo_path IN (` + ph + `)`,
 			// 合集海报/背景图同样参与引用核对：文件丢了就清引用并重置详情标记，
 			// 下一次「合集回填」会重新拉取。

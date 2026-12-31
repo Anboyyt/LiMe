@@ -76,11 +76,16 @@ type Item struct {
 	ImagePath       string
 	BackdropPath    string
 	LogoPath        string // TMDB ClearLogo（透明 PNG），对应 ImageType.Logo
-	Genres          string // JSON 数组，如 ["动画","奇幻"]
-	People          string // JSON 数组，如 [{"Name":"...","Role":"...","Type":"Actor"}]
-	ScrapedAt       int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// PosterLocked / BackdropLocked 表示封面/背景图是管理员手工上传的自定义图，
+	// 刮削、本地海报重扫、回填任务不再覆盖；恢复默认时解锁。
+	PosterLocked   bool
+	BackdropLocked bool
+	Genres         string // JSON 数组，如 ["动画","奇幻"]
+	People         string // JSON 数组，如 [{"Name":"...","Role":"...","Type":"Actor"}]
+	ScrapedAt      int64
+	ProbedAt       int64 // 最近一次片源探测成功写入的时间，参与 DateModified 计算
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 	// ScanDir 是本次解析所在的目录（剧集为剧集根目录），只在 UpsertItem 里用：
 	// 本地海报被删时据此清掉指向该目录的失效 local: 路径，不影响其它版本目录。
 	ScanDir string
@@ -152,12 +157,14 @@ ON CONFLICT(id) DO UPDATE SET
   -- 文件却已经不在了，必须清空，否则客户端会一直请求不存在的文件。
   -- 其它版本目录/剧集根目录的本地图不动，避免多版本互相覆盖。
   image_path = CASE
+                 WHEN items.poster_locked = 1 THEN items.image_path
                  WHEN excluded.image_path <> '' THEN excluded.image_path
                  WHEN items.image_path LIKE 'local:%'
                       AND ? <> '' AND instr(substr(items.image_path, 7), ? || '/') = 1
                    THEN ''
                  ELSE items.image_path END,
   backdrop_path = CASE
+                    WHEN items.backdrop_locked = 1 THEN items.backdrop_path
                     WHEN excluded.backdrop_path <> '' THEN excluded.backdrop_path
                     WHEN items.backdrop_path LIKE 'local:%'
                          AND ? <> '' AND instr(substr(items.backdrop_path, 7), ? || '/') = 1
@@ -185,21 +192,144 @@ func (d *DB) MarkTreeScraped(seasonID string) error {
 	return err
 }
 
-// SetItemImage 写入客户端上传的图片路径（Primary / Backdrop / Logo）。
+// SetItemImage 写入刮削下载的图片路径（Primary / Backdrop / Logo）。
+// 手工上传锁定（poster_locked / backdrop_locked）的图不会被覆盖。
 func (d *DB) SetItemImage(id, imageType, rel string) error {
-	var col string
 	switch strings.ToLower(imageType) {
 	case "primary":
-		col = "image_path"
+		_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, rel, id)
+		return err
 	case "backdrop":
-		col = "backdrop_path"
+		_, err := d.Exec(`UPDATE items SET backdrop_path = ? WHERE id = ? AND backdrop_locked = 0`, rel, id)
+		return err
 	case "logo":
-		col = "logo_path"
+		_, err := d.Exec(`UPDATE items SET logo_path = ? WHERE id = ?`, rel, id)
+		return err
 	default:
 		return ErrNotFound
 	}
-	_, err := d.Exec(`UPDATE items SET `+col+` = ? WHERE id = ?`, rel, id)
-	return err
+}
+
+// artworkColumns 把图片类型映射到 items 的路径列和锁列。
+func artworkColumns(kind string) (col, lockCol string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "primary", "poster", "image":
+		return "image_path", "poster_locked", true
+	case "backdrop":
+		return "backdrop_path", "backdrop_locked", true
+	}
+	return "", "", false
+}
+
+// ReplaceArtwork 写回条目图片路径并设置/清除自定义锁，返回旧路径。
+//   - newRel 非空、lock=true：手工上传的自定义图，加锁防刮削/回填覆盖；
+//   - newRel 非空、lock=false：恢复默认（TMDB 图），解锁；
+//   - newRel 为空：删除图片，解锁。
+//
+// 剧集（Series）换图时在同一事务里级联：季/单集里仍指向旧剧集图的继承图
+// 一起改到新路径（或清空），否则 DTO / 图片端点按「和剧集海报不同」误判成
+// 单集自有剧照，继续显示旧封面。子项自己的独立图不会被误伤。
+func (d *DB) ReplaceArtwork(id, kind, newRel string, lock bool) (string, error) {
+	col, lockCol, ok := artworkColumns(kind)
+	if !ok {
+		return "", ErrNotFound
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var typ, old string
+	err = tx.QueryRow(`SELECT type, COALESCE(`+col+`, '') FROM items WHERE id = ?`, id).Scan(&typ, &old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	lockVal := 0
+	if lock {
+		lockVal = 1
+	}
+	if _, err := tx.Exec(`UPDATE items SET `+col+` = ?, `+lockCol+` = ? WHERE id = ?`, newRel, lockVal, id); err != nil {
+		return "", err
+	}
+	if typ == TypeSeries && old != "" && old != newRel {
+		// 海报：只改仍指向旧剧集海报的季/单集（单集自己的剧照不能误伤）。
+		// 背景图：季/单集没有自己的背景图（本地 fanart 除外），父项被刮削/回填
+		// 改过多次后子项可能还拿着更早的 TMDB 图，一并同步到新值。
+		var err error
+		if col == "image_path" {
+			_, err = tx.Exec(`
+UPDATE items SET image_path = ?
+ WHERE ((type = ? AND parent_id = ?) OR (type = ? AND series_id = ?))
+   AND poster_locked = 0
+   AND image_path = ?`,
+				newRel, TypeSeason, id, TypeEpisode, id, old)
+		} else {
+			// 只同步仍指向旧剧集背景图、或仍是 TMDB 下载图的子项：
+			// 子项自己上传/本地 fanart 的背景图不能被误伤。
+			tmdbJPG := "images/" + strings.Repeat("[0-9a-f]", 24) + ".jpg"
+			tmdbPNG := "images/" + strings.Repeat("[0-9a-f]", 24) + ".png"
+			_, err = tx.Exec(`
+UPDATE items SET backdrop_path = ?
+ WHERE ((type = ? AND parent_id = ?) OR (type = ? AND series_id = ?))
+   AND backdrop_locked = 0
+   AND (backdrop_path = ?
+        OR backdrop_path GLOB ?
+        OR backdrop_path GLOB ?)`,
+				newRel, TypeSeason, id, TypeEpisode, id, old, tmdbJPG, tmdbPNG)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return old, nil
+}
+
+// CustomArtworkItem 是已自定义封面/背景图的电影或剧集（面板「封面管理」列表用）。
+type CustomArtworkItem struct {
+	ID             string
+	Type           string
+	Name           string
+	ProductionYear int
+	ImagePath      string
+	BackdropPath   string
+	PosterLocked   bool
+	BackdropLocked bool
+}
+
+// CustomArtworkItems 返回手工上传过封面或背景图的电影/剧集，最近更新的在前。
+func (d *DB) CustomArtworkItems(limit int) ([]CustomArtworkItem, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	rows, err := d.Query(`
+SELECT id, type, name, production_year, COALESCE(image_path, ''), COALESCE(backdrop_path, ''),
+       poster_locked, backdrop_locked
+  FROM items
+ WHERE type IN (?, ?) AND (poster_locked = 1 OR backdrop_locked = 1)
+ ORDER BY updated_at DESC, id LIMIT ?`, TypeMovie, TypeSeries, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]CustomArtworkItem, 0, 32)
+	for rows.Next() {
+		var it CustomArtworkItem
+		var pl, bl int
+		if err := rows.Scan(&it.ID, &it.Type, &it.Name, &it.ProductionYear, &it.ImagePath, &it.BackdropPath, &pl, &bl); err != nil {
+			return nil, err
+		}
+		it.PosterLocked = pl != 0
+		it.BackdropLocked = bl != 0
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }
 
 // MetadataUpdate 是刮削写回条目的字段。空值表示不覆盖已有内容。
@@ -256,8 +386,8 @@ UPDATE items SET
   production_year  = CASE WHEN ? > 0 THEN ? ELSE production_year END,
   community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
   run_time_ticks   = CASE WHEN ? > 0 THEN ? ELSE run_time_ticks END,
-  image_path       = CASE WHEN ? <> '' THEN ? ELSE image_path END,
-  backdrop_path    = CASE WHEN ? <> '' THEN ? ELSE backdrop_path END,
+  image_path       = CASE WHEN poster_locked = 1 THEN image_path WHEN ? <> '' THEN ? ELSE image_path END,
+  backdrop_path    = CASE WHEN backdrop_locked = 1 THEN backdrop_path WHEN ? <> '' THEN ? ELSE backdrop_path END,
   logo_path        = CASE WHEN ? <> '' THEN ? ELSE logo_path END,
   logo_checked     = CASE WHEN ? THEN 1 ELSE logo_checked END,
   genres_checked_at  = CASE WHEN ? THEN ? ELSE genres_checked_at END,
@@ -340,8 +470,8 @@ UPDATE items SET
   overview        = CASE WHEN ? <> '' THEN ? ELSE overview END,
   premiere_date   = CASE WHEN ? <> '' THEN ? ELSE premiere_date END,
   run_time_ticks  = CASE WHEN ? > 0 THEN ? ELSE run_time_ticks END,
-  image_path      = CASE WHEN ? <> '' THEN ? ELSE image_path END,
-  backdrop_path   = CASE WHEN ? <> '' THEN ? ELSE backdrop_path END,
+  image_path      = CASE WHEN poster_locked = 1 THEN image_path WHEN ? <> '' THEN ? ELSE image_path END,
+  backdrop_path   = CASE WHEN backdrop_locked = 1 THEN backdrop_path WHEN ? <> '' THEN ? ELSE backdrop_path END,
   official_rating = CASE WHEN ? <> '' THEN ? ELSE official_rating END,
   rating_score    = CASE WHEN ? > 0 THEN ? ELSE rating_score END,
   scraped_at      = ?,
@@ -863,7 +993,7 @@ func (d *DB) UpdateItemImage(id, imagePath string) error {
 	if imagePath == "" {
 		return nil
 	}
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ?`, imagePath, id)
+	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, imagePath, id)
 	return err
 }
 
@@ -876,6 +1006,7 @@ UPDATE items
    SET image_path = (SELECT s.image_path FROM items s WHERE s.id = items.series_id)
  WHERE type = 'Episode'
    AND series_id <> ''
+   AND poster_locked = 0
    AND image_path LIKE 'images/%'
    AND image_path NOT LIKE '%' || id || '-primary-%'
    AND EXISTS (
@@ -935,7 +1066,8 @@ const itemColumns = `id, library_id, parent_id, type, name, original_title, sort
   sort_key, pinyin, pinyin_abbr, overview,
   production_year, index_number, parent_index_number, COALESCE(series_id,''), COALESCE(season_id,''),
   COALESCE(tmdb_id,''), COALESCE(series_status,''), run_time_ticks, official_rating, rating_score, community_rating, premiere_date, image_path,
-  backdrop_path, logo_path, genres, people, scraped_at, created_at, updated_at`
+  backdrop_path, logo_path, genres, people, scraped_at, created_at, updated_at,
+  poster_locked, backdrop_locked, probed_at`
 
 // LatestSeries 返回某库中「最近有新单集」的剧集，按最新单集添加时间倒序。
 // 首页「最新」横排要的是剧集卡片，而不是同一部剧的每一集。
@@ -2361,9 +2493,11 @@ func scanItem(row interface {
 	Scan(dest ...any) error
 }) (*Item, error) {
 	var (
-		it        Item
-		createdAt int64
-		updatedAt int64
+		it             Item
+		createdAt      int64
+		updatedAt      int64
+		posterLocked   int
+		backdropLocked int
 	)
 	err := row.Scan(
 		&it.ID, &it.LibraryID, &it.ParentID, &it.Type, &it.Name, &it.OriginalTitle,
@@ -2372,11 +2506,13 @@ func scanItem(row interface {
 		&it.SeriesID, &it.SeasonID, &it.TmdbID, &it.SeriesStatus, &it.RunTimeTicks, &it.OfficialRating,
 		&it.RatingScore, &it.CommunityRating,
 		&it.PremiereDate, &it.ImagePath, &it.BackdropPath, &it.LogoPath, &it.Genres, &it.People,
-		&it.ScrapedAt, &createdAt, &updatedAt,
+		&it.ScrapedAt, &createdAt, &updatedAt, &posterLocked, &backdropLocked, &it.ProbedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	it.PosterLocked = posterLocked != 0
+	it.BackdropLocked = backdropLocked != 0
 	it.CreatedAt = time.Unix(createdAt, 0)
 	it.UpdatedAt = time.Unix(updatedAt, 0)
 	return &it, nil

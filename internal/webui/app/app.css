@@ -1851,6 +1851,36 @@ a.cast-name:hover { color: var(--accent); }
 .identify-ov { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 4px; color: var(--text-soft); font-size: 12px; }
 .identify-empty { padding: 14px 0; color: var(--muted); }
 
+/* ---------- 更换封面弹层 ---------- */
+.cover-card { width: min(640px, 100%); }
+.cover-body { margin-top: 14px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.cover-row { display: flex; gap: 16px; align-items: flex-start; }
+.cover-row + .cover-row { border-top: 1px solid var(--line); padding-top: 14px; }
+.cover-thumb {
+  width: 96px;
+  height: 144px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+.cover-thumb.wide { width: 192px; height: 108px; }
+.cover-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.cover-title { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.cover-hint { font-size: 12px; line-height: 1.5; }
+.cover-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+@media (max-width: 560px) {
+  .cover-row { flex-direction: column; }
+  .cover-thumb.wide { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  .cover-thumb { width: 112px; height: 168px; }
+}
+
 /* ---------- 启动占位 ---------- */
 .boot {
   position: fixed;

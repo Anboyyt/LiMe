@@ -176,6 +176,20 @@ func TestItemModifiedAtUsesScrapedAt(t *testing.T) {
 	}
 }
 
+// 探测成功只写 media_sources/media_streams，DateModified 要取 probed_at，
+// 否则客户端缓存一直显示扫描时按文件名解析的基础轨道。
+func TestItemModifiedAtUsesProbedAt(t *testing.T) {
+	it := &store.Item{UpdatedAt: time.Unix(300, 0), ScrapedAt: 200, ProbedAt: 400}
+	if got, want := itemModifiedAt(it), time.Unix(400, 0).UTC().Format(time.RFC3339Nano); got != want {
+		t.Fatalf("modified = %q, want %q", got, want)
+	}
+	// 探测时间早于其它修改时间时不能把 DateModified 往回拨。
+	it = &store.Item{UpdatedAt: time.Unix(500, 0), ScrapedAt: 200, ProbedAt: 400}
+	if got, want := itemModifiedAt(it), time.Unix(500, 0).UTC().Format(time.RFC3339Nano); got != want {
+		t.Fatalf("modified = %q, want %q", got, want)
+	}
+}
+
 // 单集有自己的 16:9 剧照（单集封面=剧照模式）时，Primary/Thumb 都用剧照，
 // 宽高比按 16:9 报，不能再写死 2:3。
 func TestEpisodeOwnStillUsesLandscapePrimary(t *testing.T) {

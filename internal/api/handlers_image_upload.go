@@ -178,22 +178,29 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported image type")
 		return
 	}
-	// 文件名带时间戳：换图后路径和 ImageTag 都会变，客户端不会继续用旧缓存。
-	base := fmt.Sprintf("%s-%s-%d", it.ID, imageType, time.Now().Unix())
+	// 文件名带纳秒时间戳：换图后路径和 ImageTag 都会变，客户端不会继续用旧缓存；
+	// 连续快速上传也不会同秒互相覆盖。
+	base := fmt.Sprintf("%s-%s-%d", it.ID, imageType, time.Now().UnixNano())
 	if apng {
 		rel, err := writeImageFile(absData, "images", base, ext, body)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
 		}
-		if err := h.db.SetItemImage(it.ID, imageType, rel); err != nil {
+		if err := h.setUploadedItemImage(it, imageType, rel); err != nil {
 			writeError(w, http.StatusInternalServerError, "save image failed")
 			return
 		}
 		gifRel := filepath.ToSlash(filepath.Join("images", base+".gif"))
 		if h.enqueueAPNGConvert(absData, "images", base, rel, func(apngLen, gifLen int) error {
 			h.log.Info("animated cover transcoded", "apng_bytes", apngLen, "gif_bytes", gifLen)
-			if err := h.db.SetItemImage(it.ID, imageType, gifRel); err != nil {
+			// 转换是后台串行跑的：期间可能又上传了新图，只有条目仍指向这张 APNG
+			// 才替换成转换后的 GIF，避免旧任务把新图覆盖回去。
+			cur, err := h.db.GetItem(it.ID)
+			if err != nil || itemArtworkPath(cur, imageType) != rel {
+				return nil
+			}
+			if err := h.setUploadedItemImage(cur, imageType, gifRel); err != nil {
 				h.log.Warn("update image path after apng convert failed", "item", it.ID, "err", err)
 				return err
 			}
@@ -213,12 +220,43 @@ func (h *Handler) uploadItemImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
-	if err := h.db.SetItemImage(it.ID, imageType, rel); err != nil {
+	if err := h.setUploadedItemImage(it, imageType, rel); err != nil {
 		writeError(w, http.StatusInternalServerError, "save image failed")
 		return
 	}
 	h.log.Info("item image uploaded", "item", it.Name, "type", imageType, "bytes", len(body))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// setUploadedItemImage 保存管理员手工上传的条目图片：
+// 电影/剧集的海报、背景图置锁（防刮削/回填覆盖）并级联剧集的季/单集继承图；
+// logo 以及季/单集维持原逻辑（不置锁），避免影响客户端写回单集剧照的旧行为。
+func (h *Handler) setUploadedItemImage(it *store.Item, imageType, rel string) error {
+	if imageType != "logo" && (it.Type == store.TypeMovie || it.Type == store.TypeSeries) {
+		oldRel, err := h.db.ReplaceArtwork(it.ID, imageType, rel, true)
+		if err != nil {
+			return err
+		}
+		// 换图/APNG 转 GIF 后旧文件没人引用就及时回收（被其它条目或合集共用则保留）。
+		if absData, aerr := filepath.Abs(h.cfg.DataDir); aerr == nil {
+			h.removeUnreferencedImage(absData, imageType, oldRel)
+		}
+		return nil
+	}
+	return h.db.SetItemImage(it.ID, imageType, rel)
+}
+
+// itemArtworkPath 返回条目当前某类图片的路径。
+func itemArtworkPath(it *store.Item, imageType string) string {
+	switch imageType {
+	case "primary":
+		return it.ImagePath
+	case "backdrop":
+		return it.BackdropPath
+	case "logo":
+		return it.LogoPath
+	}
+	return ""
 }
 
 // deleteItemImage 处理 DELETE /Items/{id}/Images/{type}[/{index}]。
@@ -316,27 +354,48 @@ func (h *Handler) deleteItemImage(w http.ResponseWriter, r *http.Request) {
 
 	var rel string
 	switch imageType {
-	case "primary":
-		rel = it.ImagePath
-	case "backdrop":
-		rel = it.BackdropPath
+	case "primary", "backdrop":
+		oldRel, err := h.db.ReplaceArtwork(it.ID, imageType, "", false)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		// 删除/换图后及时回收旧文件；仍被其它条目或合集引用时保留，
+		// 无人引用的 TMDB 图留给图片清理任务统一处理。
+		h.removeUnreferencedImage(absData, imageType, oldRel)
 	case "logo":
 		rel = it.LogoPath
+		if rel != "" {
+			full := filepath.Join(absData, filepath.FromSlash(rel))
+			if strings.HasPrefix(full, absData+string(os.PathSeparator)) {
+				_ = os.Remove(full)
+			}
+		}
+		if err := h.db.SetItemImage(it.ID, imageType, ""); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
 	default:
 		writeError(w, http.StatusBadRequest, "unsupported image type")
 		return
 	}
-	if rel != "" {
-		full := filepath.Join(absData, filepath.FromSlash(rel))
-		if strings.HasPrefix(full, absData+string(os.PathSeparator)) {
-			_ = os.Remove(full)
-		}
-	}
-	if err := h.db.SetItemImage(it.ID, imageType, ""); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeUnreferencedImage 删除 images/ 下已无任何条目/合集引用的旧图（手工上传的
+// 自定义图在替换/删除后由这里及时回收；TMDB 图若仍被其它条目引用则保留）。
+func (h *Handler) removeUnreferencedImage(absData, imageType, rel string) {
+	if rel == "" || !strings.HasPrefix(rel, "images/") {
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	n, err := h.db.CountArtworkRefs(imageType, rel)
+	if err != nil || n > 0 {
+		return
+	}
+	full := filepath.Join(absData, filepath.FromSlash(rel))
+	if strings.HasPrefix(full, absData+string(os.PathSeparator)) {
+		_ = os.Remove(full)
+	}
 }
 
 // collectionImageField 把合集图片类型归一为存储字段：primary 存海报，backdrop/thumb 存背景图。

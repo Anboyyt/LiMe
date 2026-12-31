@@ -117,6 +117,10 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /web/api/artwork/backfill", h.webArtworkBackfill)
 	mux.HandleFunc("GET /web/api/images/posters", h.webPosters)
 	mux.HandleFunc("POST /web/api/images/posters", h.webPosters)
+	// 电影/剧集自定义封面：状态、恢复默认、已自定义列表（上传走标准 Images 写回接口）。
+	mux.HandleFunc("GET /web/api/covers", h.webCoversList)
+	mux.HandleFunc("GET /web/api/covers/{itemId}", h.webCoverState)
+	mux.HandleFunc("POST /web/api/covers/{itemId}/reset", h.webCoverReset)
 	mux.HandleFunc("GET /web/api/images/stills", h.webStills)
 	mux.HandleFunc("POST /web/api/images/stills", h.webStills)
 	mux.HandleFunc("DELETE /web/api/images/stills", h.webStills)

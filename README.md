@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.24.6** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.24.7** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -85,6 +85,7 @@
 | 多盘 / 多路径 | 一个媒体库可包含多个文件夹；面板直接列出容器内已挂载的目录，下拉选中即可添加，不用手写路径 |
 | TMDB 刮削 | 按目录里的 TMDB 标记（`{tmdb-ID}`、`[tmdbid=ID]`、`【TMDB-ID】` 等）精确刮削，海报 / 背景 / Logo / 简介 / 演员 |
 | 手动识别 | 详情页按标题搜索 TMDB，选中结果即可改绑并重新刮削；目录名缺 `{tmdb-ID}` 也能救回来 |
+| 自定义封面 | 电影 / 剧集可上传竖版封面与背景图（存 `data/images` 并加锁，刮削 / 手动识别 / 本地海报重扫 / 清晰度回填都不覆盖）；剧集换图自动级联到季与单集（单集自有剧照保留）；可一键按 TMDB 恢复默认并解锁 |
 | 图片尺寸 | 海报可选 w342 / w500 / w780 / original，剧照可选 w92 / w185 / w300 / original；单集封面可继承剧集海报，也可单独下载剧照 |
 | 待处理 | 没 TMDB ID、刮削失败、缺图、重复条目集中展示；支持单条重试、一键重试全部失败条目、一键补齐缺图；重复条目只提示不自动合并 |
 | 运维维护 | 图片孤儿清理、扫描/刮削/备份任务历史、卡顿阈值面板可调、运行诊断；支持从库中移除单条（只删数据库，不动 STRM / 网盘） |
@@ -380,7 +381,10 @@ healthcheck:
 - **日志过滤**：按级别和关键词筛选，纯前端过滤 300 条缓存
 - **待处理**：没 TMDB ID / 刮削失败 / 缺图 / 重复条目，支持打开详情识别、单条或批量重试
 - 媒体库：浏览、按类型筛选、按刮削状态筛选、按标题搜索、分页加载
-- 条目详情：元数据、播放状态、片源列表、**复制直链**、标记已看/收藏
+- 条目详情：元数据、播放状态、片源列表、**复制直链**、标记已看/收藏；
+  电影 / 剧集有「更换封面」入口（同「封面管理」弹窗）
+- **封面管理**：列出已自定义封面的电影 / 剧集，也可搜索任意条目后上传竖版封面、
+  背景图，或按 TMDB 恢复默认（`GET /web/api/covers` 等接口）
 - 会话：当前播放设备与进度（30 分钟不上屏、24 小时清理）
 - 播放记录：最近 7 天的播放历史（`GET /web/api/playback-history`）
 - 用户：新建/删除、改名、重置密码、禁用、按库授权、并发上限、播放/下载开关、
@@ -813,6 +817,12 @@ TMDB 刮削会写回电影和单集的 `RunTimeTicks`；对升级前已刮削、
   → 电影名 / 2024 / 1080p / h264 / eac3 6ch / mkv
 ```
 
+**媒体信息探测**：每个片源在首次入库 / 打开详情 / 播放 / 夜间回填时用 ffprobe 探测一次，
+轨道与真实时长写入 `media_streams` / `media_sources`（`probe_status='done'`），后续一直复用。
+探测成功会更新 `items.probed_at` 并计入 `DateModified` / `DateLastSaved`，客户端
+（SenPlayer 等）据此刷新缓存、拉取完整轨道——否则会一直显示扫描时按文件名解析的
+基础轨道（只有视频、音频各一条）。
+
 ## 刮削
 
 服务端用目录名里的 TMDB 标记精确请求 TMDB，不做标题搜索，避免刮错片。
@@ -835,6 +845,11 @@ TMDB 刮削会写回电影和单集的 `RunTimeTicks`；对升级前已刮削、
   电影重刮单条，剧集连同所有季一起重刮
 - **尺寸可选**：海报和剧照的下载尺寸都能在运维面板切换；改尺寸后点「重新下载」
   按新尺寸回填，旧尺寸文件会自动清理
+- **自定义封面**：在媒体界面或运维面板给电影 / 剧集换封面、背景图后条目会加锁
+  （`poster_locked` / `backdrop_locked`），之后的刮削、手动识别、本地 `poster.jpg`
+  重扫、海报清晰度回填与背景图回填都会跳过；剧集换图会级联到季和单集，
+  单集已有自有剧照时不覆盖。面板里点「恢复默认」按 TMDB 当前尺寸重新下载并解锁，
+  TMDB 没图时清空并解锁
 - **单集封面策略**：默认继承剧集大海报（省空间、省请求）；也可切回 TMDB 16:9 剧照，
   支持按尺寸重下、清理旧剧照，每个单集只保留一个版本
 - 年份排序以 TMDB 首映/上映日期为准，不再被目录名里的年份带偏
@@ -859,6 +874,8 @@ TMDB 刮削会写回电影和单集的 `RunTimeTicks`；对升级前已刮削、
   mpaa / genre / actor / director / studio / uniqueid(tmdb)
 - 图片**不复制**，数据库存 `local:/绝对路径`，图片接口限制在媒体库根目录内（防穿越）
 - 扫描时应用 NFO 并写入 `scraped_at`，本地元数据是权威来源
+- 管理员自定义上传的封面 / 背景图会加锁，重新扫描本地 `poster.jpg` / `fanart.jpg`
+  不会覆盖；恢复默认或删除自定义后解锁，本地图片重新生效
 - 只改 NFO 不会触发实时监控，需要 `POST /Library/Refresh`
 
 > NFO 标题变化会改变条目 ID，可能撞 `media_sources(drive_id, cloud_file_id)`
@@ -994,10 +1011,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.24.6**。
+当前版本 **v1.24.7**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.24.7 | 自定义封面与媒体信息刷新：① 电影 / 剧集封面自定义——媒体界面详情页「更换封面」、运维面板「封面管理」页或任意条目详情均可上传竖版封面与背景图，上传即加锁（迁移 `0081_item_artwork_lock.sql` 新增 `items.poster_locked` / `backdrop_locked`），之后刮削、手动识别、本地 `poster.jpg` 重扫、海报清晰度回填、背景图回填、缺图清理都不会覆盖；剧集换图自动级联到下属季与单集（单集自有剧照、自有背景图保留）；可按 TMDB 一键「恢复默认」并解锁（仅电影 / 剧集，剧集同样级联，无图时清空并解锁）；删除自定义图会解锁并只回收已无条目/合集引用的旧图，APNG 后台转 GIF 回调校验当前路径防并发覆盖；新增管理员接口 `GET /web/api/covers`、`GET /web/api/covers/{itemId}`、`POST /web/api/covers/{itemId}/reset?kind=poster\|backdrop`，迁移 `0082_item_artwork_index.sql` 加已自定义封面局部索引；② 媒体信息刷新——探测成功写入 `items.probed_at`（迁移 `0083_item_probed_at.sql`，存量已探测条目按片源状态时间回填）并计入 `DateModified` / `DateLastSaved`，SenPlayer 等按条目修改时间缓存元数据的客户端在探测完成后能感知变化并重新拉取完整轨道，不再一直显示扫描时按文件名解析的「视频 + 音频」两条基础轨道；静态资源 `/app/app.css?v=45`、`/app/app.js?v=39`、`style.css?v=156`、`app.js?v=158` |
 | v1.24.6 | 定时任务与夜间链路整体优化：① 全局独占门 `nightly.Gate` 改为 FIFO 排队（等锁任务按先后交接锁、取消自动顺延，不再插队），任务面板显示「排队中」及位次（`GateQueued`/`QueuePosition`）；② 每日刮削结束后按固定顺序串行执行「缺图回填 → 封面预生成 → 合集回填」（各自设定时间只作为「不早于」，调度器不再与刮削抢锁），缺图回填同步执行、合集回填排队启动，两者与封面都在拿到锁后才计时并写入 `task_runs`，启动维护与启动补数据也改为串行；③ 修复两个刮削空转：TMDB 没有分级的电影/剧集写入 `rating_checked_at`（30 天错峰复查，TMDB 不存在同样盖章），TMDB 季详情里找不到的本地单集写入 `episode_checked_at`（迁移 `0080_episode_checked.sql`，新剧 7 天、老剧 30 天冷却，重新匹配后清零），不再每晚重复拉取数千条；④ 探测夜间任务 `MaxRun` 改为累计实际工作时间，等锁时间不计入，进程停机时等锁可被取消；⑤ 备份新增可选 gzip 压缩（设置页开关，默认关闭，`BackupToGzip` 流式压缩、`.gz` 纳入保留份数清理）；⑥ 设置页新增调度提示（夜间链顺序与同一时刻多任务错峰建议）、封面预生成时间行，扫描文案区分全量/增量；静态资源 `style.css?v=155`、`app.js?v=156` |
 | v1.24.5 | 修复电影媒体库里看不到合集：`/Items` 电影库列表支持 Emby/Jellyfin 的「电影库内分组显示合集」——Query 参数 `GroupItemsIntoCollections`（Emby，优先于旧参数）或 `CollapseBoxSetItems`（Emby 旧参数）/ `collapseBoxSetItems`（Jellyfin，参数名不区分大小写），未传参时跟随服务端开关 `collections_group_in_library`（默认开启，与 Jellyfin 12 的 `EnableGroupingMoviesIntoCollections` 默认值一致；运维面板设置页「合集」面板与合集管理「合集开关」可关闭）；开启时属于可见合集的影片在按原排序首次出现的位置折叠成 `BoxSet` 条目（同一合集只出现一次、其成员影片不再单独出现；单成员/隐藏/来源关闭/无权合集不参与；跨合集按合集排序名输出），独立影片照常显示，`TotalRecordCount` 与翻页按折叠后的列表计算，年份/演员等过滤条件命中任一成员即输出合集条目；显式 `collapseBoxSetItems=false` / `GroupItemsIntoCollections=false` / `ExcludeItemTypes=BoxSet` 时保持原始影片列表，搜索、按 ID 批取、`IncludeItemTypes=BoxSet` 合集列表与剧集库不受影响；运维面板合集开关新增「电影库内分组显示合集」，静态资源 `app.js?v=155`；新增 `TestCollectionGroupedLibraryListing` |
 | v1.24.4 | 修复新条目没封面/没 TMDB 资料、每日缺图回填静默跳过：① 刮削 TMDB 详情成功但海报和简介都为空（新条目资料还没补全）时不再盖章 `scraped_at`，写库推进 `metadata_pending_since`、留到次日每日刮削自动重试（电影/剧集/季同规则，宽限期 14 天，过期按现状收下；迁移 `0079_item_metadata_pending.sql`，手动重识别会清空待定状态）；② 每日刮削结束后的缺图回填改为排队等全局锁再启动（`StartArtworkBackfillQueued`），不再因每日封面任务先排队抢锁而 `TryLock` 失败静默跳过，抢不到或停止都会打日志，缺图回填开始/结束也记录处理数量；③ 手动/面板触发整库刮削后的缺图回填同样改为排队启动并记录结果；新增 `TestStartArtworkBackfillQueuedWaitsForGate`、`TestScrapeDefersIncompleteTmdbEntry` |

@@ -1650,6 +1650,7 @@
     const playable = it.Type === 'Movie' || it.Type === 'Episode';
     const isAdmin = !!(state.user && state.user.Policy && state.user.Policy.IsAdministrator);
     const canIdentify = isAdmin && (it.Type === 'Movie' || it.Type === 'Series');
+    const canCover = canIdentify;
 
     // 相似推荐和季/集查询互不依赖，先发出去并行跑，别串在详情页瀑布末尾。
     const similarPromise = ['Movie', 'Series', 'Episode', 'Season'].includes(it.Type)
@@ -1812,6 +1813,7 @@
               ${isBoxSet ? '' : `<button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
               <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>`}
               ${canIdentify ? '<button class="btn" id="identifyBtn">手动识别</button>' : ''}
+              ${canCover ? '<button class="btn" id="coverBtn">更换封面</button>' : ''}
               ${isAdmin && !isBoxSet ? '<button class="btn danger" id="deleteBtn">从库中移除</button>' : ''}
               ${parents.join('')}
             </div>
@@ -1854,6 +1856,7 @@
       $('#favBtn').onclick = () => toggleFavorite(it, ud);
     }
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);
+    if (canCover) $('#coverBtn').onclick = () => openCoverDialog(it);
     if (isAdmin && !isBoxSet) $('#deleteBtn').onclick = () => deleteEntry(it);
     $('#backBtn').onclick = () => history.back();
 
@@ -1973,6 +1976,117 @@
     };
     query.focus();
     query.select();
+  }
+
+  // 更换封面：管理员给电影/剧集上传自定义竖版封面/背景图，或恢复 TMDB 默认图。
+  // 上传走标准写回接口（服务端置锁并级联剧集的季/单集继承图），换图后 ImageTag 变客户端自动刷新。
+  function openCoverDialog(it) {
+    const overlay = document.createElement('div');
+    overlay.className = 'identify-overlay';
+    overlay.innerHTML = `
+      <div class="identify-card cover-card">
+        <div class="identify-head">
+          <h2>更换封面 · ${esc(it.Name)}</h2>
+          <button class="btn ghost" data-close>关闭</button>
+        </div>
+        <div class="cover-body" id="coverBody"><div class="identify-empty">加载中…</div></div>
+      </div>`;
+    document.body.appendChild(overlay);
+    let changed = false;
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+      if (changed) route();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    overlay.querySelector('[data-close]').onclick = close;
+    const body = overlay.querySelector('#coverBody');
+
+    const SOURCE_LABEL = { custom: '自定义', tmdb: 'TMDB 自动', local: '本地海报', none: '无图' };
+    const rowsOf = (st) => [
+      { kind: 'poster', label: '竖版封面', thumbClass: '',
+        hint: '2:3 竖图，用于海报卡片。支持 JPG / PNG / WebP / GIF，最大 64MB。',
+        url: st.PosterUrl, locked: st.PosterLocked, source: st.PosterSource },
+      { kind: 'backdrop', label: '背景图', thumbClass: ' wide',
+        hint: '16:9 横图，用于详情页大图。',
+        url: st.BackdropUrl, locked: st.BackdropLocked, source: st.BackdropSource },
+    ];
+
+    const render = (st) => {
+      body.innerHTML = rowsOf(st).map((r) => `
+        <div class="cover-row">
+          <div class="cover-thumb${r.thumbClass}">${r.url
+            ? `<img src="${esc(r.url)}" alt="" decoding="async">` : '<span>暂无</span>'}</div>
+          <div class="cover-meta">
+            <div class="cover-title">${r.label}
+              <span class="badge${r.locked ? ' ok' : ''}">${SOURCE_LABEL[r.source] || r.source || ''}</span>
+            </div>
+            <div class="muted cover-hint">${r.hint}</div>
+            <div class="cover-actions">
+              <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden data-file="${r.kind}">
+              <button class="btn primary" data-pick="${r.kind}">上传${r.kind === 'poster' ? '封面' : '背景图'}</button>
+              ${r.locked && st.CanReset ? `<button class="btn" data-reset="${r.kind}">恢复默认</button>` : ''}
+            </div>
+          </div>
+        </div>`).join('') + (st.CanReset ? '' :
+        `<div class="cover-hint muted">${st.TmdbId ? '未配置 TMDB Key' : '该条目没有 TMDB ID'}，恢复默认不可用；上传自定义封面不受影响。</div>`);
+
+      body.querySelectorAll('[data-pick]').forEach((btn) => {
+        btn.onclick = () => {
+          const input = body.querySelector(`[data-file="${btn.dataset.pick}"]`);
+          if (input) input.click();
+        };
+      });
+      body.querySelectorAll('[data-file]').forEach((input) => {
+        input.onchange = async () => {
+          const file = input.files && input.files[0];
+          if (!file) return;
+          if (file.size > 64 * 1024 * 1024) {
+            input.value = '';
+            return toast('图片太大（上限 64MB）', true);
+          }
+          const kind = input.dataset.file;
+          const imageType = kind === 'backdrop' ? 'Backdrop' : 'Primary';
+          try {
+            const fd = new FormData();
+            fd.append('file', file);
+            const res = await fetch(`/Items/${encodeURIComponent(it.Id)}/Images/${imageType}`, {
+              method: 'POST',
+              headers: { 'X-Emby-Token': state.token },
+              body: fd,
+            });
+            if (res.status === 401) { logout(); throw new Error('登录已失效'); }
+            if (!res.ok) throw new Error((await res.text().catch(() => '')) || `上传失败（${res.status}）`);
+            changed = true;
+            close();
+            toast(kind === 'poster' ? '封面已更新' : '背景图已更新');
+          } catch (e) {
+            input.value = '';
+            toast(e.message || '上传失败', true);
+          }
+        };
+      });
+      body.querySelectorAll('[data-reset]').forEach((btn) => {
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const next = await api(`/web/api/covers/${encodeURIComponent(it.Id)}/reset?kind=${btn.dataset.reset}`, { method: 'POST' });
+            changed = true;
+            render(next);
+            toast(btn.dataset.reset === 'poster' ? '已恢复默认封面' : '已恢复默认背景图');
+          } catch (e) {
+            btn.disabled = false;
+            toast(e.message || '恢复失败', true);
+          }
+        };
+      });
+    };
+
+    api(`/web/api/covers/${encodeURIComponent(it.Id)}`)
+      .then(render)
+      .catch((e) => { body.innerHTML = `<div class="identify-empty">${esc(e.message)}</div>`; });
   }
 
   async function applyIdentify(it, tmdbId, close) {

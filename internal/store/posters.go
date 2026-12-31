@@ -23,6 +23,7 @@ func (d *DB) PosterBackfillItems() ([]PosterItem, error) {
 		`SELECT id, type, tmdb_id, image_path
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND poster_locked = 0
 		  ORDER BY CASE WHEN image_path = '' THEN 0 ELSE 1 END,
 		           CASE type WHEN ? THEN 0 ELSE 1 END, id`,
 		TypeMovie, TypeSeries, TypeSeries)
@@ -49,7 +50,7 @@ func (d *DB) PosterBackfillItems() ([]PosterItem, error) {
 // SetPoster 给原本没有海报的条目单独写一张。
 // 不能复用 ReplacePoster：旧路径为空时它按 image_path 匹配，会一次改掉所有空海报条目。
 func (d *DB) SetPoster(id, rel string) error {
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ?`, rel, id)
+	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND poster_locked = 0`, rel, id)
 	return err
 }
 
@@ -79,7 +80,7 @@ func TMDBImagePath(rel string) bool {
 // ReplacePoster 把同组条目的海报一起换掉：季/集通常共享剧集海报，
 // 只改主条目会让子条目继续指向旧文件。
 func (d *DB) ReplacePoster(oldPath, newPath string) error {
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE image_path = ?`, newPath, oldPath)
+	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE image_path = ? AND poster_locked = 0`, newPath, oldPath)
 	return err
 }
 
@@ -129,6 +130,7 @@ func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, e
 		`SELECT id, type, tmdb_id, image_path
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND poster_locked = 0
 		    AND id > ?
 		    AND (image_path IS NULL OR image_path = '' OR image_path LIKE 'images/%')
 		  ORDER BY id LIMIT ?`,
@@ -158,6 +160,7 @@ func (d *DB) CountPosterBackfillItems() (int, error) {
 	err := d.QueryRow(
 		`SELECT COUNT(*) FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
+		    AND poster_locked = 0
 		    AND (image_path IS NULL OR image_path = ''
 		         OR (image_path LIKE 'images/%' AND image_path NOT LIKE '%-primary-%'))`,
 		TypeMovie, TypeSeries).Scan(&n)

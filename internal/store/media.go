@@ -274,11 +274,17 @@ func (d *DB) saveProbeSuccess(sourceID, itemID string, streams []MediaStream, du
 	if err := replaceMediaStreams(tx, sourceID, streams); err != nil {
 		return err
 	}
+	now := time.Now().Unix()
 	if _, err := tx.Exec(`
 UPDATE media_sources SET probe_status = 'done',
   duration_ticks = CASE WHEN ? > 0 THEN ? ELSE duration_ticks END,
   updated_at = ?
-WHERE id = ?`, durationTicks, durationTicks, time.Now().Unix(), sourceID); err != nil {
+WHERE id = ?`, durationTicks, durationTicks, now, sourceID); err != nil {
+		return err
+	}
+	// 轨道/时长有更新时刷新条目探测时间，让 DateModified 变化，
+	// 客户端（SenPlayer 等）缓存失效后重新拉取完整媒体信息。
+	if _, err := tx.Exec(`UPDATE items SET probed_at = ? WHERE id = ?`, now, itemID); err != nil {
 		return err
 	}
 	if durationTicks > 0 {
