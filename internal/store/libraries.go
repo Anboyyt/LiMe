@@ -176,6 +176,7 @@ func (d *DB) DeleteLibrary(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	d.invalidateLibraryAccessCache(ctx)
+	d.invalidateLibrarySettings()
 	return nil
 }
 

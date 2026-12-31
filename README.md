@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.25.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.26.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -91,6 +91,7 @@
 | 运维维护 | 图片孤儿清理、扫描/刮削/备份任务历史、卡顿阈值面板可调、运行诊断；支持从库中移除单条（只删数据库，不动 STRM / 网盘） |
 | 本地元数据 | 识别同目录 `.nfo` 与 `poster.jpg` / `fanart.jpg`，本地优先；实时监控补读后到的 NFO / 海报，剧集根目录 `tvshow.nfo` 与图片写入剧集 |
 | 实时监控 | 新 `.strm` 落盘即增量解析并精准刮削，删除/改名同步清理；最后一个片源删除后播放记录保留一年，同文件重新入库自动迁回 |
+| 语言与海报 | 元数据语言（标题 / 简介 / 演员名 / 类型名 / Logo，默认 `zh-CN`）与海报语言相互独立：海报可选原语言、无字优先或指定最多 3 个语言按顺序回退，背景图 / Logo / 剧照不受影响；全局默认可在「系统 → 语言与海报」修改，每个媒体库可在「编辑 → 高级设置」单独覆盖 |
 | 片头片尾 | 章节 + 音频指纹两种来源，返回 `MediaSegments`，支持手动标记 |
 | 入库通知 | 刮削完成后推送 Telegram，同剧同季多集合并，电影逐部通知；可选独立 Bot |
 | 多用户 | 独立进度、收藏、已看状态；按库授权、并发上限、播放/下载开关、设备管理与一键下线 |
@@ -303,12 +304,20 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 
 ## 媒体库管理
 
-`/web/` → **媒体库管理** 可以直接添加、改名、改路径、改类型、单独扫描和删除：
+`/web/` → **媒体库管理** 用类似 Emby 的弹窗添加、编辑、扫描和删除媒体库：
 
-- 目录选择器会直接列出容器内已挂载的文件夹（bind mount），选一个点「添加」即可；
-  也能从 `/` 一路浏览，或者直接输入路径（如 `/资料库`）
-- 新目录要先在 `docker-compose.yml` 的 `volumes` 里挂载，再回来添加
-- 新增库只扫描这个库，不会全量重扫
+- 点「+ 添加媒体库」弹出表单：先选内容类型（电影 / 剧集 / 混合 / 自动识别），
+  填名称后点「+ 添加文件夹」；目录浏览器会直接列出容器内已挂载的文件夹（bind mount），
+  支持面包屑逐级进入子目录，也可以手动输入路径（如 `/资料库`）；
+  重复添加或已属于其它媒体库的文件夹会提示并拒绝
+- 「高级设置」里每一项都可选择「跟随全局（当前：…）」或单独覆盖：海报语言
+  （原语言 / 无字优先 / 指定语言，最多 3 个按顺序回退）、元数据语言、
+  自动刮削、单集封面策略、封面样式、实时监控、合集折叠、默认剧集视图
+- 编辑弹窗会显示当前生效摘要，并可一键「重下本库海报」（只替换 TMDB 海报，
+  手动上传的封面不会动）或「重新刮削本库」（不受单库自动刮削开关限制）
+- 列表每行显示该库生效设置（单独覆盖的项高亮），路径过长自动截断并悬停显示完整路径
+- 新目录要先在 `docker-compose.yml` 的 `volumes` 里挂载，再回来添加；
+  新增库只扫描这个库，不会全量重扫
 - 删除库会级联删除库内条目和播放记录，面板会二次确认
 - 库封面自动生成，见下节；还没刮削时生成渐变 + LiMe logo 封面，刮出真实海报后自动替换
 - 首次启动时按 `/strm`、`/media` 一级子目录自动建库（也可用 `LIME_LIBRARIES`
@@ -402,7 +411,9 @@ healthcheck:
 - 刮削失败：按接口错误 / 404 / 海报 / 背景图分类，支持 CSV 导出
 - 通知：Telegram 播放通知配置 + 测试消息
 - 系统：按「常规 / 刮削与图片 / 播放 / 高级」分组，包含服务器信息、扫描与实时监控、
-  定时任务、最近任务历史、TMDB 与图片尺寸、单集封面、卡顿阈值、图片清理、运行诊断
+  定时任务、最近任务历史、TMDB 与图片尺寸、单集封面、卡顿阈值、图片清理、运行诊断；
+  「语言与海报」面板可设置全局元数据语言与默认海报语言（原语言 / 无字优先 /
+  指定语言 3 级回退），单库覆盖在媒体库编辑弹窗的「高级设置」里
 - **播放设置**：起播加速（跟跳 / DirectStreamUrl 三态）、播放端点鉴权、多人同播
   （模式 + 反代入口 + 反代域名），保存即时生效，不用改 compose 或重启
 - **运行日志**：同时写 stdout 和 `/data/logs/lime.log`（按大小轮转），进程重启后仍保留；
@@ -1021,10 +1032,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.25.1**。
+当前版本 **v1.26.0**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.26.0 | 媒体库设置与 Emby 式添加弹窗：① 元数据语言与海报语言解耦——全局「元数据语言」（默认 `zh-CN`，`LIME_TMDB_LANGUAGE` 兜底，21 种带地区代码）控制标题 / 简介 / 演员名 / 类型名 / Logo；「默认海报语言」只作用于电影 / 剧集海报，支持「原语言」「无字优先」「指定语言（最多 3 个按顺序回退）」；TMDB 详情按库传 `language`，图片按偏好传 `include_image_language`（原语言 / 无字请求全量图片后本地按 `original_language` 挑选），回退链：目标语言 → 无字 → 原语言 → 英文 → 任意，同级按评分与宽度；背景图 / Logo / 剧照不受影响；② 单库覆盖设置（迁移 `0085_library_settings.sql`，key/value 表 + 整表内存缓存 + 删库级联失效）——元数据语言、海报语言、自动刮削、单集封面策略（剧照 / 继承剧集海报）、封面样式（`collage`/`minimal`/`latest`）、实时监控、合集折叠、默认剧集视图，空值即跟随全局；`GET /web/api/libraries` 每库返回 `Settings` 与 `Effective` 生效摘要；`PUT /web/api/libraries/{id}/settings` 校验保存；`GET /web/api/ui-config?libraryId=` 返回按库剧集视图；③ 按库维护动作——`POST /web/api/libraries/{id}/posters/refresh` 只重下本库海报（跳过手动锁定封面、与其它图片任务互斥），`POST /web/api/libraries/{id}/scrape` 重新刮削本库（不受自动刮削开关限制，记录为刮削任务）；新入库自动刮削与全量 / 每日刮削跳过关闭自动刮削的库，手动识别与失败重试不受限制；实时监控按库重建监听，封面预生成按库样式判断；④ 运维面板「媒体库管理」改为 Emby 式：常驻表单改弹窗（内容类型卡片、文件夹区、高级设置折叠区，每项提示「跟随全局（当前：…）」，编辑时显示生效摘要与维护按钮），目录浏览器带面包屑、截断提示、已选标记、重复 / 归属其它库提示，列表显示每库生效摘要与路径截断 tooltip、空状态引导；系统页新增「语言与海报」面板；静态资源 `style.css?v=158`、`app.js?v=161`、`/app/app.js?v=43`；新增 `internal/tmdb/poster_lang.go`、`internal/store/library_settings.go`、`internal/scrape/{env_settings,library_actions}.go`、`internal/api/library_settings.go` 与对应单测 |
 | v1.25.1 | 修追剧日历点击进入详情页空白：前端读错日历条目字段名（`SeriesId` 写成 `SeriesID`），跳转变成 `#/item/undefined`；已修正卡片与「新到货」横幅两处跳转链接，静态资源 `/app/app.js?v=42` |
 | v1.25.0 | 六个玩法功能：① 抽片机 / 盲盒——`GET /web/api/random`（按媒体库、类型、分类、年份、评分过滤，`COUNT` + 随机 `OFFSET` 等概率抽样，避开最近 20 部，不做 `ORDER BY RANDOM()` 全表排序；分级过滤兜底），首页「玩法」卡片与随机弹层（老虎机 16 帧滚动、盲盒先揭晓后看详情、再来一部）；② 追剧日历与 `.ics` 订阅——迁移 `0084_fun_features.sql` 新增 `watch_daily` / `watch_hourly` / `watch_items` / `series_air` 四张表；TMDB 剧集刮削时顺手记录 `next_episode_to_air` / `last_episode_to_air`（`tmdb.TVEpisodeAir`、`scrape.RefreshSeriesAir`）；`GET /web/api/calendar` 返回在追剧集（收藏或看过任一集）的下一集 / 最近一集，本地已有对应单集则标「已入库 / 已可看」，近两周播出的标「新到货」，缺失或超 12 小时的在后台单飞节流刷新（每次最多 30 部、2 并发、60 秒超时，前端刷新中 3 秒轮询）；`GET /web/api/calendar.ics` 输出 RFC 5545 全天事件；③ 观影年报——`saveProgress` 写库前按会话位置差累计观看时长（心跳单步最多 90 秒、停止最多 10 分钟，防拖动误计；首次标记已播记一次「看完」），`GET /web/api/report?year=` 汇总年度总时长 / 天数 / 看完数 / 最长与当前连看 / 凌晨时段 / 热力图每日数据 / 24 小时分布 / 类型与年代口味 / 看得最多的 8 部 / 六枚徽章（启程、百部达成、连看一周、夜猫子、类型收集家、追剧狂魔），前端 Canvas 导出 1080×1920 海报 PNG；④ AI 找片——设置页新增「AI 找片」面板（`ai_search_enabled` / `ai_search_base_url` / `ai_search_api_key` / `ai_search_model`，Key 掩码展示、占位符不回写、可清空，地址校验 http/https），`POST /web/api/ai/search` 用 `response_format: json_object` 解析 `keywords / type / genres / year_from / year_to / min_rating / person`，校验归一后按关键词逐个查本地库合并去重，再按年份、评分、库权限与分级过滤，按评分与年份排序最多 36 条；未配置返回 400、上游失败 502，`/web/api/ui-config` 暴露 `AISearchEnabled`；⑤ 分享卡片——`POST /web/api/share/{itemId}` 用持久化的 `share_secret` 做 HMAC-SHA256 签名生成 `/share/<id>?k=...` 公开只读页，输出 `og:title/description/url/image` 与 `twitter:card`，转义全部字段、单集无图回退剧集海报、签名常量时间比较、无效 403；⑥ 一起看——内存房间 `togetherHub`（5 位房间号、最多 16 人、4 小时空房回收），`POST /web/api/together/rooms` 建房、`GET /web/api/together/rooms/{code}` 查房、`GET /web/api/together/ws?room=&token=` 自研 WebSocket；主持人播放/暂停/拖动同步（`sync` 消息）、`resync` 单发状态、`ping/pong` 保活（80 秒读超时）、聊天清洗控制字符限 300 字，主持人离开自动移交下一位、满员拒绝、成员不能改播放状态；前端按 `updatedAt` 推算应播位置偏差超 1.5 秒才跳转，自动播放被浏览器拦截时显示点按按钮；⑦ PWA——`GET /manifest.webmanifest`（standalone、品牌图标 any/maskable）、`GET /sw.js`（`Service-Worker-Allowed: /`，仅满足可安装条件、不做离线缓存），入口页加 manifest 与 apple-touch 元信息；⑧ 首页 Hero 背景 9 秒自动轮播（`prefers-reduced-motion` 或页面隐藏时暂停）；静态资源 `/app/app.css?v=46`、`/app/app.js?v=41`、`style.css?v=157`、`app.js?v=160`；新增 `internal/store/{watch_stats,random,series_air}.go`、`internal/api/handlers_{random,calendar,report,ai,share,together,pwa}.go` 与 `fun_features_test.go`、store 侧 `fun_features_test.go` |
 | v1.24.9 | 安全加固、性能优化与运维面板模块化：① 安全与稳定——统一安全响应头（CSP `script-src 'self'`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Referrer-Policy: same-origin`），运维面板内联脚本拆出 `/app/theme.js`、`/app/boot-guard.js`，内联 `onerror`/`onload` 改事件委托；`http.Server` 增加 `IdleTimeout` 90s 回收空闲连接；备份目录 0750、备份文件 0600；② 性能与并发——`/health/deep` 数据库探活改单飞（并发请求共用一次 `SELECT 1`，不再误报 503）；默认探测并发 `LIME_PROBE_WORKERS` 2→4；封面生成锁只包解码/渲染/写文件，查候选与已有文件在锁外并做双重检查；settings 表读内存缓存（写穿透、迁移结束清空）；③ context 全链路取消——store 全部查询/写入/事务/批量写入带 `ctx`（客户端断开、请求取消、停机时 SQLite 查询与写事务立即中止），API 传 `r.Context()`，扫描/探测/刮削/定时任务/备份传进程 ctx，`cmd/lime/main.go` 拆出启动辅助函数与可被 ctx 停止的周期协程；④ 运维面板工程化——6516 行单文件 `app.js` 拆为 `/web/ops/` 下 19 个 ES modules（共享可变状态收进 `core.js` 的 `rt`，入口 `app.js` 只 `import './ops/main.js'`；镜像构建给模块 URL 注入 `?v=` 保持 immutable 缓存），新增 `tools/ops-smoke/smoke.mjs` 无头浏览器冒烟（登录 + 11 个路由 + 系统标签 + 用户详情 + 日志筛选）；⑤ 媒体端与运维体验——搜索防抖 300ms、列表短期缓存、日志服务端筛选（`level`/`component`/`q`/`after`）与导出、任务面板增量更新、日志自动跟随、统一 `confirmDialog` 与设置未保存离开提示；静态资源 `style.css?v=157`、`app.js?v=159`、`/app/app.js?v=40` |

@@ -138,6 +138,18 @@ func (m *Monitor) start() {
 	}()
 }
 
+// Reload 按最新的按库监控开关重建监听；监控没在跑时什么都不做。
+func (m *Monitor) Reload() {
+	m.mu.Lock()
+	running := m.cancel != nil
+	m.mu.Unlock()
+	if !running {
+		return
+	}
+	m.stop()
+	m.start()
+}
+
 func (m *Monitor) stop() {
 	m.mu.Lock()
 	cancel, done := m.cancel, m.done

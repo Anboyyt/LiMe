@@ -12,6 +12,7 @@ type PosterItem struct {
 	Type      string
 	TmdbID    string
 	ImagePath string // 当前本地相对路径，批量替换时按它更新同组条目
+	LibraryID string // 所属媒体库，按库解析海报语言偏好
 }
 
 // PosterBackfillItems 返回带 TMDB ID 的电影和剧集，包括海报为空的条目。
@@ -21,7 +22,7 @@ type PosterItem struct {
 // poster.jpg（local: 前缀）要跳过，否则回填会把用户自己换的图覆盖掉。
 func (d *DB) PosterBackfillItems(ctx context.Context) ([]PosterItem, error) {
 	rows, err := d.QueryContext(ctx,
-		`SELECT id, type, tmdb_id, image_path
+		`SELECT id, type, tmdb_id, image_path, COALESCE(library_id, '')
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND poster_locked = 0
@@ -36,7 +37,7 @@ func (d *DB) PosterBackfillItems(ctx context.Context) ([]PosterItem, error) {
 	var out []PosterItem
 	for rows.Next() {
 		var it PosterItem
-		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath); err != nil {
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath, &it.LibraryID); err != nil {
 			return nil, err
 		}
 		// 空路径是要补的；非空时只接受 TMDB 下载的图，其余视为用户自己的封面。
@@ -124,18 +125,32 @@ func (d *DB) CountPosterRefs(ctx context.Context, rel string) (int, error) {
 // PosterBackfillItemsPage 按 id 游标分页返回海报回填条目。
 // SQL 先排除 local: 和明显不是 TMDB 缓存的路径，再在 Go 里用 TMDBImagePath 校验。
 func (d *DB) PosterBackfillItemsPage(ctx context.Context, afterID string, limit int) ([]PosterItem, error) {
+	return d.posterBackfillItemsPage(ctx, "", afterID, limit)
+}
+
+// PosterBackfillItemsPageInLibrary 只返回指定媒体库的海报回填条目。
+func (d *DB) PosterBackfillItemsPageInLibrary(ctx context.Context, libraryID, afterID string, limit int) ([]PosterItem, error) {
+	return d.posterBackfillItemsPage(ctx, libraryID, afterID, limit)
+}
+
+func (d *DB) posterBackfillItemsPage(ctx context.Context, libraryID, afterID string, limit int) ([]PosterItem, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := d.QueryContext(ctx,
-		`SELECT id, type, tmdb_id, image_path
+	query := `SELECT id, type, tmdb_id, image_path, COALESCE(library_id, '')
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND poster_locked = 0
 		    AND id > ?
-		    AND (image_path IS NULL OR image_path = '' OR image_path LIKE 'images/%')
-		  ORDER BY id LIMIT ?`,
-		TypeMovie, TypeSeries, afterID, limit)
+		    AND (image_path IS NULL OR image_path = '' OR image_path LIKE 'images/%')`
+	args := []any{TypeMovie, TypeSeries, afterID}
+	if libraryID != "" {
+		query += ` AND library_id = ?`
+		args = append(args, libraryID)
+	}
+	query += ` ORDER BY id LIMIT ?`
+	args = append(args, limit)
+	rows, err := d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +159,7 @@ func (d *DB) PosterBackfillItemsPage(ctx context.Context, afterID string, limit 
 	out := make([]PosterItem, 0, limit)
 	for rows.Next() {
 		var it PosterItem
-		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath); err != nil {
+		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath, &it.LibraryID); err != nil {
 			return nil, err
 		}
 		if it.ImagePath != "" && !TMDBImagePath(it.ImagePath) {
@@ -157,13 +172,26 @@ func (d *DB) PosterBackfillItemsPage(ctx context.Context, afterID string, limit 
 
 // CountPosterBackfillItems 返回海报回填候选总数（面板上传封面不计入）。
 func (d *DB) CountPosterBackfillItems(ctx context.Context) (int, error) {
-	var n int
-	err := d.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM items
+	return d.countPosterBackfillItems(ctx, "")
+}
+
+// CountPosterBackfillItemsInLibrary 返回指定媒体库的海报回填候选总数。
+func (d *DB) CountPosterBackfillItemsInLibrary(ctx context.Context, libraryID string) (int, error) {
+	return d.countPosterBackfillItems(ctx, libraryID)
+}
+
+func (d *DB) countPosterBackfillItems(ctx context.Context, libraryID string) (int, error) {
+	query := `SELECT COUNT(*) FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND poster_locked = 0
 		    AND (image_path IS NULL OR image_path = ''
-		         OR (image_path LIKE 'images/%' AND image_path NOT LIKE '%-primary-%'))`,
-		TypeMovie, TypeSeries).Scan(&n)
+		         OR (image_path LIKE 'images/%' AND image_path NOT LIKE '%-primary-%'))`
+	args := []any{TypeMovie, TypeSeries}
+	if libraryID != "" {
+		query += ` AND library_id = ?`
+		args = append(args, libraryID)
+	}
+	var n int
+	err := d.QueryRowContext(ctx, query, args...).Scan(&n)
 	return n, err
 }

@@ -2500,3 +2500,154 @@ button.primary:hover {
   .cv-thumb.cv-wide { width: 100%; height: auto; aspect-ratio: 16 / 9; }
   .cv-thumb { width: 96px; height: 144px; }
 }
+
+/* ---------- 媒体库：Emby 式弹窗 / 列表摘要 / 目录浏览器（v1.26.0） ---------- */
+.lib-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.lib-panel-head h3 { margin: 0; }
+.lib-path-cell { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-summary { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.lib-summary > span {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.lib-summary > span.is-custom {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.lib-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  text-align: center;
+}
+.lib-empty b { font-size: 15px; }
+.lib-modal-card {
+  width: min(680px, 100%);
+  max-height: 88vh;
+  max-height: 88dvh;
+  overflow: auto;
+  gap: 14px;
+}
+.lib-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lib-modal-head h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-modal-close { flex: none; width: 30px; height: 30px; padding: 0; font-size: 18px; line-height: 1; }
+.lib-modal-actions { margin-top: 2px; }
+.lib-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lib-label { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.lib-hint { display: block; font-size: 11.5px; line-height: 1.55; margin: 0; }
+.lib-kind-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.lib-kind-card {
+  height: auto;
+  padding: 10px 8px;
+  flex-direction: column;
+  gap: 2px;
+  white-space: normal;
+  border-radius: 10px;
+  background: var(--panel2);
+}
+.lib-kind-card b { font-size: 13px; font-weight: 600; }
+.lib-kind-card span { font-size: 11px; line-height: 1.4; color: var(--muted); text-align: center; }
+.lib-kind-card.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.lib-kind-card.is-active b { color: var(--accent); }
+.lib-adv {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel2) 45%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lib-adv-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.lib-adv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.lib-poster-langs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lib-poster-langs select { flex: 1 1 88px; min-width: 0; }
+.lib-poster-langs .muted { font-size: 11.5px; flex: none; }
+.lib-eff-line {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.lib-maintenance {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+.lib-maintenance .muted { font-size: 12px; }
+.lib-table-wrap { overflow-x: auto; }
+/* 目录浏览器 */
+.dir-modal-card { display: flex; flex-direction: column; gap: 8px; }
+.dir-current {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0;
+  font-size: 12px;
+}
+.dir-crumb {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 12px;
+  border-radius: 6px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+}
+.dir-crumb:hover { background: var(--panel2); border-color: var(--line); }
+.dir-crumb-sep { color: var(--muted); font-size: 11px; }
+.dir-note {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 11.5px;
+}
+.dir-row .dir-open { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-row .dir-choose { flex: none; font-size: 12px; }
+.dir-row .dir-choose:disabled,
+.dir-crumb:disabled { opacity: .55; cursor: default; }
+@media (max-width: 720px) {
+  .lib-kind-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lib-adv-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .lib-modal-card {
+    width: 100%;
+    max-height: 92vh;
+    max-height: 92dvh;
+    padding: 16px;
+  }
+  .lib-path-cell { max-width: 180px; }
+  .lib-maintenance { flex-direction: column; align-items: stretch; }
+  .lib-maintenance button { width: 100%; }
+}
+@media (max-width: 640px) {
+  .lib-modal {
+    padding: 10px;
+    align-items: flex-end;
+  }
+}

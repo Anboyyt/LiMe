@@ -11,6 +11,7 @@ type SeasonEpisodes struct {
 	SeriesID   string
 	TmdbID     string
 	Season     int
+	LibraryID  string
 	EpisodeIDs []string
 }
 
@@ -50,7 +51,7 @@ func (d *DB) SeasonsWithUnscrapedEpisodes(ctx context.Context) ([]SeasonEpisodes
 // SeasonsWithUnscrapedEpisodesAt 是 SeasonsWithUnscrapedEpisodes 的可注入时间版本，供测试使用。
 func (d *DB) SeasonsWithUnscrapedEpisodesAt(ctx context.Context, now time.Time) ([]SeasonEpisodes, error) {
 	rows, err := d.QueryContext(ctx, `
-SELECT s.id, s.parent_id, COALESCE(s.tmdb_id, ''), s.index_number, e.id, e.episode_checked_at, COALESCE(ser.created_at, 0)
+SELECT s.id, s.parent_id, COALESCE(s.tmdb_id, ''), s.index_number, e.id, e.episode_checked_at, COALESCE(ser.created_at, 0), COALESCE(s.library_id, '')
 FROM items e
 JOIN items s ON s.id = e.season_id
 LEFT JOIN items ser ON ser.id = s.parent_id
@@ -67,11 +68,11 @@ ORDER BY s.id, e.parent_index_number, e.index_number`)
 	index := make(map[string]int, 64)
 	for rows.Next() {
 		var (
-			seasonID, seriesID, tmdbID, episodeID string
-			season                                int
-			checkedAt, seriesCreatedAt            int64
+			seasonID, seriesID, tmdbID, episodeID, libraryID string
+			season                                           int
+			checkedAt, seriesCreatedAt                       int64
 		)
-		if err := rows.Scan(&seasonID, &seriesID, &tmdbID, &season, &episodeID, &checkedAt, &seriesCreatedAt); err != nil {
+		if err := rows.Scan(&seasonID, &seriesID, &tmdbID, &season, &episodeID, &checkedAt, &seriesCreatedAt, &libraryID); err != nil {
 			return nil, err
 		}
 		if !EpisodeRecheckDue(checkedAt, seriesCreatedAt, nowUnix) {
@@ -82,10 +83,11 @@ ORDER BY s.id, e.parent_index_number, e.index_number`)
 			i = len(out)
 			index[seasonID] = i
 			out = append(out, SeasonEpisodes{
-				SeasonID: seasonID,
-				SeriesID: seriesID,
-				TmdbID:   tmdbID,
-				Season:   season,
+				SeasonID:  seasonID,
+				SeriesID:  seriesID,
+				TmdbID:    tmdbID,
+				Season:    season,
+				LibraryID: libraryID,
 			})
 		}
 		out[i].EpisodeIDs = append(out[i].EpisodeIDs, episodeID)

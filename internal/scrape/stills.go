@@ -153,7 +153,11 @@ func (s *Scraper) finishStill(err error) {
 // refreshSeasonStills 按当前尺寸重下一季的剧照。替换成功后删掉旧尺寸文件，
 // 每个单集只保留一个版本。
 func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason) error {
-	sd, err := s.tmdb().SeasonDetail(ctx, ss.TmdbID, ss.Season)
+	if !s.episodeStillsFor(ss.LibraryID) {
+		s.advance()
+		return nil
+	}
+	sd, err := s.tmdb().SeasonDetailLang(ctx, ss.TmdbID, ss.Season, s.metadataLanguageFor(ss.LibraryID))
 	if err != nil {
 		return err
 	}

@@ -38,7 +38,7 @@ func (h *Handler) libraryArtwork(lib *store.Library) (primaryRel, primaryTag, ba
 	// 简约封面：最新一张海报模糊压暗后叠库名。设置 library_cover_style=latest 可回退。
 	// Backdrop 复用同一张图：Sen 等客户端库卡片优先读 Backdrop，若这里返回条目
 	// 自己的 fanart，看到的会是原始剧照拼贴而不是生成的库封面。
-	if h.libraryCoverStyle() != "latest" {
+	if h.coverStyleForLibrary(lib.ID) != "latest" {
 		if rel, tag, _, err := h.libraryCoverPoster(lib); err == nil && rel != "" {
 			return rel, tag, rel, tag
 		} else if err != nil {

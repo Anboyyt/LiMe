@@ -499,6 +499,47 @@ func (s *Scraper) RunAvatars() (int, error) {
 	return s.runGuarded("avatar backfill", s.runAvatars)
 }
 
+// ScrapeItemsAuto 自动入库路径：跳过关闭「自动刮削」的媒体库条目。
+// 手动识别、失败重试仍直接调 ScrapeItems，不受单库开关限制。
+func (s *Scraper) ScrapeItemsAuto(ids []string) (int, error) {
+	if !s.Enabled() {
+		return 0, errors.New("tmdb api key not configured")
+	}
+	keep := make([]string, 0, len(ids))
+	for _, id := range ids {
+		it, err := s.db.GetItem(s.baseCtx(), id)
+		if err != nil {
+			continue
+		}
+		if s.autoScrapeAllowed(s.effectiveLibraryID(it)) {
+			keep = append(keep, id)
+		}
+	}
+	return s.ScrapeItems(keep)
+}
+
+// effectiveLibraryID 返回条目的媒体库；单集/季缺 library_id 时沿父级向上找。
+func (s *Scraper) effectiveLibraryID(it *store.Item) string {
+	if it == nil {
+		return ""
+	}
+	cur := it
+	for depth := 0; depth < 3; depth++ {
+		if cur.LibraryID != "" {
+			return cur.LibraryID
+		}
+		if cur.ParentID == "" {
+			break
+		}
+		parent, err := s.db.GetItem(s.baseCtx(), cur.ParentID)
+		if err != nil {
+			break
+		}
+		cur = parent
+	}
+	return ""
+}
+
 // ScrapeItems 只刮削指定条目，用于新入库插队。
 // 不占用完整刮削的运行标记，可以和大批量刮削并行；TMDB 限速共用。
 func (s *Scraper) ScrapeItems(ids []string) (int, error) {
@@ -612,10 +653,11 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 	if seasonNo < 0 {
 		seasonNo = 0
 	}
-	sd, err := s.tmdb().SeasonDetail(ctx, it.TmdbID, seasonNo)
+	sd, err := s.tmdb().SeasonDetailLang(ctx, it.TmdbID, seasonNo, s.metadataLanguageFor(it.LibraryID))
 	if err != nil {
 		return err
 	}
+	stillsOn := s.episodeStillsFor(it.LibraryID)
 
 	var poster, backdrop, rating string
 	if parent, err := s.db.GetItem(ctx, it.ParentID); err == nil {
@@ -635,7 +677,7 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 			continue
 		}
 		image := poster
-		if s.EpisodeStills() && ep.StillPath != "" {
+		if stillsOn && ep.StillPath != "" {
 			if still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err == nil && still != "" {
 				image = still
 			} else if err != nil {
@@ -716,7 +758,7 @@ func (s *Scraper) runGuarded(label string, fn func(context.Context) (int, error)
 	s.saveStatus()
 
 	kind := "scrape"
-	if label != "scrape" {
+	if label == "avatar backfill" {
 		kind = "avatar"
 	}
 	status := "ok"
@@ -895,7 +937,7 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 	}
 	// 只有「单集封面=剧照」模式才补存量剧照；继承剧集海报时不需要这份查询。
 	var missingStills []store.SeriesSeason
-	if s.EpisodeStills() {
+	if s.AnyEpisodeStills() {
 		missingStills, err = s.db.SeriesSeasonsMissingEpisodeStill(ctx, checkedBefore)
 		if err != nil {
 			return 0, err
@@ -932,6 +974,28 @@ func (s *Scraper) run(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+
+	// 单库关闭「自动刮削」后，新入库/每日/全量自动刮削都跳过该库；
+	// 单集封面策略也按库解析：只给开启剧照的库补存量剧照。
+	movies = s.filterItemsAutoScrape(movies)
+	series = s.filterItemsAutoScrape(series)
+	seasons = s.filterItemsAutoScrape(seasons)
+	missingMovies = s.filterItemsAutoScrape(missingMovies)
+	missingGenresMovies = s.filterItemsAutoScrape(missingGenresMovies)
+	missingGenresSeries = s.filterItemsAutoScrape(missingGenresSeries)
+	missingRatingsMovies = s.filterItemsAutoScrape(missingRatingsMovies)
+	missingRatingsSeries = s.filterItemsAutoScrape(missingRatingsSeries)
+	missingAvatarsMovies = s.filterItemsAutoScrape(missingAvatarsMovies)
+	missingAvatarsSeries = s.filterItemsAutoScrape(missingAvatarsSeries)
+	missingLogosMovies = s.filterItemsAutoScrape(missingLogosMovies)
+	missingLogosSeries = s.filterItemsAutoScrape(missingLogosSeries)
+	unscrapedEpisodes = s.filterEpisodeGroupsAutoScrape(unscrapedEpisodes)
+	missingSeasons = s.filterSeasonsAutoScrape(missingSeasons, func(ss store.SeriesSeason) bool {
+		return s.autoScrapeAllowed(ss.LibraryID)
+	})
+	missingStills = s.filterSeasonsAutoScrape(missingStills, func(ss store.SeriesSeason) bool {
+		return s.autoScrapeAllowed(ss.LibraryID) && s.episodeStillsFor(ss.LibraryID)
+	})
 	// 整季本来就没刮过的，交给上面的主任务；这里只补「季已刮过」的组。
 	if len(seasons) > 0 {
 		inMain := make(map[string]struct{}, len(seasons))
@@ -1289,7 +1353,11 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 		if ctx.Err() != nil {
 			return count
 		}
-		sd, err := s.tmdb().SeasonDetail(ctx, ss.TmdbID, ss.Season)
+		if !s.episodeStillsFor(ss.LibraryID) {
+			s.advance()
+			continue
+		}
+		sd, err := s.tmdb().SeasonDetailLang(ctx, ss.TmdbID, ss.Season, s.metadataLanguageFor(ss.LibraryID))
 		if err != nil {
 			s.log.Warn("stills season failed", "series", ss.SeriesID, "season", ss.Season, "err", err)
 			s.advance()
@@ -1649,8 +1717,8 @@ func yearFromDate(date string) int {
 
 // downloadLogo 挑一张 ClearLogo 并下载。第二个返回值表示「已尝试」：
 // TMDB 没有 logo 也算尝试成功，下载失败则留待下次重试。
-func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID string) (string, bool) {
-	path := tmdb.PickLogo(logos, s.cfg.TMDBLanguage)
+func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID, language string) (string, bool) {
+	path := tmdb.PickLogo(logos, language)
 	if path == "" {
 		_ = s.db.ClearScrapeFailure(ctx, itemID, store.FailureLogo)
 		return "", true
@@ -1666,7 +1734,10 @@ func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID s
 }
 
 func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
-	m, err := s.tmdb().Movie(ctx, it.TmdbID)
+	lang := s.metadataLanguageFor(it.LibraryID)
+	pref := s.posterPrefFor(it.LibraryID)
+	opt := s.detailOptionsFor(it.LibraryID, pref)
+	m, err := s.tmdb().MovieWith(ctx, it.TmdbID, opt)
 	if err != nil {
 		return err
 	}
@@ -1677,7 +1748,10 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 	// 管理员上传的自定义封面已锁定：跳过 TMDB 下载（SQL 层也会保留原图）。
 	var poster string
 	if !it.PosterLocked {
-		poster, err = s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
+		posterPath := tmdb.PickPosterFromInfo(&tmdb.PosterInfo{
+			PosterPath: m.PosterPath, OriginalLanguage: m.OriginalLanguage, Images: m.Images,
+		}, pref)
+		poster, err = s.tmdb().DownloadImage(ctx, posterPath, s.PosterSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download poster failed", "item", it.ID, "err", err)
 			_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailurePoster, err.Error())
@@ -1727,7 +1801,7 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 			_ = s.db.SetItemImage(ctx, it.ID, "Backdrop", backdrop)
 		}
 	}
-	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
+	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID, lang)
 	if logoChecked {
 		_ = s.db.UpdateItemLogo(ctx, it.ID, logo)
 	}
@@ -1748,7 +1822,7 @@ func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
 	if err != nil {
 		return err
 	}
-	logo, ok := s.downloadLogo(ctx, logos, it.ID)
+	logo, ok := s.downloadLogo(ctx, logos, it.ID, s.metadataLanguageFor(it.LibraryID))
 	if !ok {
 		return errors.New("download logo failed")
 	}
@@ -1756,7 +1830,10 @@ func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
 }
 
 func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
-	tv, err := s.tmdb().TVShow(ctx, it.TmdbID)
+	lang := s.metadataLanguageFor(it.LibraryID)
+	pref := s.posterPrefFor(it.LibraryID)
+	opt := s.detailOptionsFor(it.LibraryID, pref)
+	tv, err := s.tmdb().TVWith(ctx, it.TmdbID, opt)
 	if err != nil {
 		return err
 	}
@@ -1765,7 +1842,10 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	// 同电影：自定义封面已锁定时跳过 TMDB 下载。
 	var poster string
 	if !it.PosterLocked {
-		poster, err = s.tmdb().DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
+		posterPath := tmdb.PickPosterFromInfo(&tmdb.PosterInfo{
+			PosterPath: tv.PosterPath, OriginalLanguage: tv.OriginalLanguage, Images: tv.Images,
+		}, pref)
+		poster, err = s.tmdb().DownloadImage(ctx, posterPath, s.PosterSize(), s.cfg.DataDir)
 		if err != nil {
 			s.log.Warn("download poster failed", "item", it.ID, "err", err)
 			_ = s.db.RecordScrapeFailure(ctx, it.ID, store.FailurePoster, err.Error())
@@ -1815,7 +1895,7 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 			_ = s.db.SetItemImage(ctx, it.ID, "Backdrop", backdrop)
 		}
 	}
-	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
+	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID, lang)
 	if logoChecked {
 		_ = s.db.UpdateItemLogo(ctx, it.ID, logo)
 	}
@@ -1831,10 +1911,11 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		seasonNo = 0
 	}
 
-	sd, err := s.tmdb().SeasonDetail(ctx, it.TmdbID, seasonNo)
+	sd, err := s.tmdb().SeasonDetailLang(ctx, it.TmdbID, seasonNo, s.metadataLanguageFor(it.LibraryID))
 	if err != nil {
 		return err
 	}
+	stillsOn := s.episodeStillsFor(it.LibraryID)
 
 	poster, err := s.tmdb().DownloadImage(ctx, sd.PosterPath, s.PosterSize(), s.cfg.DataDir)
 	if err != nil {
@@ -1890,7 +1971,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		if image == "" {
 			image = poster
 		}
-		if s.EpisodeStills() && ep.StillPath != "" {
+		if stillsOn && ep.StillPath != "" {
 			if still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err != nil {
 				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
 			} else if still != "" {

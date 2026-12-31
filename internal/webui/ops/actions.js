@@ -7,7 +7,7 @@ import { addCollectionMovie, closeCollectionEditor, openCollectionEditor, remove
 import { openCoverModal, renderCovers } from './covers.js';
 import { openPwModal, pollGeoDownload } from './dialogs.js';
 import { copyText, downloadPlaylist, downloadSource, playWithLocalPlayer, showPlayer } from './items.js';
-import { fetchPage, focusLibForm, openDirPicker, renderLibPathList, renderLibraries } from './libraries.js';
+import { closeLibModal, fetchPage, focusLibForm, KIND_DESC, KIND_LABEL, libSettingsPayloadFromForm, openDirPicker, openLibraryEditor, openNewLibrary, renderLibPathList, renderLibraries } from './libraries.js';
 import { reloadLogRows, renderLogs, setLogFollowBtn, startLogFollow, stopLogFollow } from './logs.js';
 import { refreshSegmentTargets, saveSourceNameFormat, saveSourcePreference } from './segments.js';
 import { route } from './shell.js';
@@ -187,6 +187,22 @@ export async function handleAction(action, el) {
         body.StallAlertSeconds = Math.max(1, parseInt(stallAfterEl.value || '2', 10)) * 60;
         const cooldownEl = $('#stallCooldownMin');
         body.StallCooldownSeconds = Math.max(1, parseInt((cooldownEl && cooldownEl.value) || '10', 10)) * 60;
+      }
+      if (want('lang')) {
+        const metaLang = val('#globalMetaLang');
+        if (metaLang !== undefined) body.MetadataLanguage = metaLang;
+        const posterMode = val('#globalPosterMode');
+        if (posterMode !== undefined) {
+          if (posterMode === 'original' || posterMode === 'textless') {
+            body.PosterLanguage = posterMode;
+          } else {
+            const codes = [1, 2, 3]
+              .map((i) => val('#globalPosterLang' + i))
+              .filter(Boolean)
+              .filter((c, i, arr) => arr.indexOf(c) === i);
+            body.PosterLanguage = codes.join(',');
+          }
+        }
       }
       const realtimeEl = $('#realtimeMonitor');
       if (realtimeEl) body.RealtimeMonitor = realtimeEl.checked;
@@ -752,12 +768,36 @@ export async function handleAction(action, el) {
       await renderLibraries();
       break;
     }
+    case 'new-lib':
+      await openNewLibrary();
+      break;
+    case 'lib-kind': {
+      const kind = el.dataset.kind || 'movies';
+      const hidden = $('#libKind');
+      if (hidden) hidden.value = kind;
+      document.querySelectorAll('#libKindGrid .lib-kind-card').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.kind === kind);
+      });
+      const desc = $('#libKindDesc');
+      if (desc) desc.textContent = KIND_DESC[kind] || '';
+      const nameEl = $('#libName');
+      if (nameEl && !state.libEdit) {
+        const cur = (nameEl.value || '').trim();
+        if (!cur || Object.values(KIND_LABEL).includes(cur)) nameEl.value = KIND_LABEL[kind] || '';
+      }
+      break;
+    }
+    case 'close-lib-modal':
+    case 'cancel-lib':
+      await closeLibModal();
+      break;
     case 'save-lib': {
       const name = ($('#libName').value || '').trim();
       const kind = $('#libKind').value;
       const paths = (state.libPaths || []).slice();
       if (!name) throw new Error('库名称不能为空');
       if (!paths.length) throw new Error('请先添加至少一个文件夹');
+      const settings = libSettingsPayloadFromForm();
       if (state.libEdit) {
         const oldPaths = (state.libEdit.Paths && state.libEdit.Paths.length
           ? state.libEdit.Paths : [state.libEdit.Path]).filter(Boolean);
@@ -768,6 +808,8 @@ export async function handleAction(action, el) {
         }
         const res = await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}`,
           { method: 'PUT', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
+        await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/settings`,
+          { method: 'PUT', body: JSON.stringify(settings) });
         if (res && res.ScanStarted) {
           toast(removed.length
             ? '已保存，正在扫描；移除目录的条目会在扫描完成后清理'
@@ -775,14 +817,17 @@ export async function handleAction(action, el) {
         } else if (removed.length) {
           toast('已保存；扫描进行中，移除目录的条目将在下次全量扫描后清理');
         } else {
-          toast('已保存');
+          toast('设置已保存');
         }
       } else {
         const lib = await api('/web/api/libraries',
           { method: 'POST', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
+        await api(`/web/api/libraries/${encodeURIComponent(lib.ID)}/settings`,
+          { method: 'PUT', body: JSON.stringify(settings) });
         await api(`/web/api/libraries/${encodeURIComponent(lib.ID)}/scan`, { method: 'POST' });
         toast('媒体库已创建，开始扫描');
       }
+      state.libModal = false;
       state.libEdit = null;
       state.libPaths = null;
       state.libDraft = null;
@@ -791,7 +836,7 @@ export async function handleAction(action, el) {
       break;
     }
     case 'open-dir-picker':
-      await openDirPicker();
+      await openDirPicker((state.libPaths && state.libPaths[0]) || '');
       break;
     case 'add-lib-root': {
       const p = $('#libRootPick') ? $('#libRootPick').value : '';
@@ -806,22 +851,23 @@ export async function handleAction(action, el) {
       state.libPaths = (state.libPaths || []).filter((_, i) => i !== Number(el.dataset.idx));
       renderLibPathList();
       break;
-    case 'edit-lib': {
-      const lib = (state.libCache || []).find((l) => l.ID === el.dataset.id);
-      if (!lib) break;
-      state.libEdit = lib;
-      state.libDraft = null;
-      state.libPaths = (lib.Paths && lib.Paths.length ? lib.Paths : [lib.Path]).filter(Boolean).slice();
-      await renderLibraries();
-      focusLibForm();
+    case 'edit-lib':
+      await openLibraryEditor(el.dataset.id);
+      break;
+    case 'refresh-lib-posters': {
+      if (!state.libEdit) break;
+      if (!confirm('按当前海报语言设置重新下载本库海报？\n\n只替换 TMDB 海报：手动上传的封面不会动，也不会改文字元数据。')) break;
+      await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/posters/refresh`, { method: 'POST' });
+      toast('已开始重下本库海报，进度见「概览 → 后台任务」');
       break;
     }
-    case 'cancel-lib':
-      state.libEdit = null;
-      state.libDraft = null;
-      state.libPaths = null;
-      await renderLibraries();
+    case 'rescrape-lib': {
+      if (!state.libEdit) break;
+      if (!confirm('重新刮削本库？\n\n会按本库当前的元数据语言与海报语言重新获取电影/剧集/季的文字和海报；手动上传的封面不会动。')) break;
+      await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/scrape`, { method: 'POST' });
+      toast('已开始重新刮削本库，进度见概览');
       break;
+    }
     case 'scan-lib':
       await api(`/web/api/libraries/${encodeURIComponent(el.dataset.id)}/scan`, { method: 'POST' });
       toast(`开始扫描：${el.dataset.name}`);

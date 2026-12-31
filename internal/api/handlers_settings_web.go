@@ -126,6 +126,8 @@ func (h *Handler) fillScrapeSettingsView(out map[string]any) {
 	out["BackdropSize"] = backdropSize
 	out["StillSize"] = stillSize
 	out["EpisodeStills"] = episodeStills
+	out["MetadataLanguage"] = h.globalMetadataLanguage()
+	out["PosterLanguage"] = h.globalPosterPref()
 }
 
 func (h *Handler) fillPlaybackSettingsView(out map[string]any) {
@@ -336,6 +338,9 @@ type webSettingsPayload struct {
 	StillSize *string `json:"StillSize"`
 	// 单集是否单独刮削 TMDB 剧照；false 时封面继承剧集海报。
 	EpisodeStills *bool `json:"EpisodeStills"`
+	// 全局元数据语言（标题/简介/演员名/类型名）与默认海报语言偏好。
+	MetadataLanguage *string `json:"MetadataLanguage"`
+	PosterLanguage   *string `json:"PosterLanguage"`
 	// 播放卡顿告警阈值 / 冷却时间（秒）。
 	StallAlertSeconds          *int    `json:"StallAlertSeconds"`
 	StallCooldownSeconds       *int    `json:"StallCooldownSeconds"`
@@ -486,6 +491,10 @@ func (h *Handler) updateWebSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.applyAISettings(&p); err != nil {
+		writeSettingsError(w, err)
+		return
+	}
+	if err := h.applyLanguageSettings(&p); err != nil {
 		writeSettingsError(w, err)
 		return
 	}

@@ -710,6 +710,24 @@ func (d *DB) MarkSeasonRuntimeChecked(ctx context.Context, seasonID string) erro
 }
 
 // ItemsForScrape 返回还没刮削过、且带 TMDB ID 的条目。
+// ScrapeItemsInLibrary 返回指定媒体库里带 TMDB ID 的电影、剧集和季，
+// 用于「重新刮削本库」。不按 scraped_at 过滤：已刮过的条目也会重新取一次元数据。
+// 用 id 游标分页由调用方循环取，避免一次读太多。
+func (d *DB) ScrapeItemsInLibrary(ctx context.Context, libraryID, afterID string, limit int) ([]*Item, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.QueryContext(ctx, `
+SELECT `+itemColumns+` FROM items
+WHERE library_id = ? AND type IN ('Movie', 'Series', 'Season')
+  AND tmdb_id <> '' AND tmdb_id IS NOT NULL AND id > ?
+ORDER BY id LIMIT ?`, libraryID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanItemsLimited(rows, limit)
+}
+
 func (d *DB) ItemsForScrape(ctx context.Context, typ string) ([]*Item, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items
@@ -839,17 +857,18 @@ func (d *DB) OfficialRatingsIn(ctx context.Context, libraryIDs []string) ([]stri
 
 // SeriesSeason 标记某一季里还有单集缺时长。
 type SeriesSeason struct {
-	SeasonID string
-	SeriesID string
-	TmdbID   string
-	Season   int
+	SeasonID  string
+	SeriesID  string
+	TmdbID    string
+	Season    int
+	LibraryID string // 所属媒体库，按库覆盖单集封面策略用
 }
 
 // SeriesSeasonsMissingEpisodeStill 找出封面仍是剧集海报的单集，
 // 按季聚合后统一去 TMDB 拉剧照。只在「单集封面=剧照」模式下使用。
 func (d *DB) SeriesSeasonsMissingEpisodeStill(ctx context.Context, checkedBefore int64) ([]SeriesSeason, error) {
 	rows, err := d.QueryContext(ctx, `
-SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
+SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number, s.library_id
 FROM items e
 JOIN items s ON s.id = e.series_id
 JOIN items se ON se.id = e.season_id
@@ -867,7 +886,7 @@ LIMIT ?`, checkedBefore, maxBackfillBatch)
 	out := make([]SeriesSeason, 0, 16)
 	for rows.Next() {
 		var ss SeriesSeason
-		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season); err != nil {
+		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season, &ss.LibraryID); err != nil {
 			return nil, err
 		}
 		out = append(out, ss)
@@ -879,7 +898,7 @@ LIMIT ?`, checkedBefore, maxBackfillBatch)
 // 用于按当前尺寸重新下载单集剧照。
 func (d *DB) SeriesSeasonsForStills(ctx context.Context) ([]SeriesSeason, error) {
 	rows, err := d.QueryContext(ctx, `
-SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
+SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number, s.library_id
 FROM items e
 JOIN items s ON s.id = e.series_id
 JOIN items se ON se.id = e.season_id
@@ -893,7 +912,7 @@ ORDER BY s.tmdb_id, e.parent_index_number`)
 	out := make([]SeriesSeason, 0, 16)
 	for rows.Next() {
 		var ss SeriesSeason
-		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season); err != nil {
+		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season, &ss.LibraryID); err != nil {
 			return nil, err
 		}
 		out = append(out, ss)
@@ -1025,7 +1044,7 @@ UPDATE items
 // SeriesSeasonsMissingEpisodeRuntime 按季聚合缺时长的单集，避免逐集请求 TMDB。
 func (d *DB) SeriesSeasonsMissingEpisodeRuntime(ctx context.Context, checkedBefore int64) ([]SeriesSeason, error) {
 	rows, err := d.QueryContext(ctx, `
-SELECT DISTINCT COALESCE(se.id, ''), e.series_id, s.tmdb_id, e.parent_index_number
+SELECT DISTINCT COALESCE(se.id, ''), e.series_id, s.tmdb_id, e.parent_index_number, s.library_id
 FROM items e
 JOIN items s ON s.id = e.series_id
 LEFT JOIN items se ON se.id = e.season_id
@@ -1042,7 +1061,7 @@ LIMIT ?`, checkedBefore, maxBackfillBatch)
 	out := make([]SeriesSeason, 0, 16)
 	for rows.Next() {
 		var ss SeriesSeason
-		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season); err != nil {
+		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season, &ss.LibraryID); err != nil {
 			return nil, err
 		}
 		out = append(out, ss)
@@ -2755,7 +2774,7 @@ func (d *DB) SeriesSeasonsForStillsPage(ctx context.Context, afterID string, lim
 		limit = 200
 	}
 	rows, err := d.QueryContext(ctx, `
-SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number
+SELECT DISTINCT se.id, e.series_id, s.tmdb_id, e.parent_index_number, s.library_id
 FROM items e
 JOIN items s ON s.id = e.series_id
 JOIN items se ON se.id = e.season_id
@@ -2770,7 +2789,7 @@ ORDER BY se.id LIMIT ?`, afterID, limit)
 	out := make([]SeriesSeason, 0, limit)
 	for rows.Next() {
 		var ss SeriesSeason
-		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season); err != nil {
+		if err := rows.Scan(&ss.SeasonID, &ss.SeriesID, &ss.TmdbID, &ss.Season, &ss.LibraryID); err != nil {
 			return nil, err
 		}
 		out = append(out, ss)

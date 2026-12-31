@@ -195,19 +195,21 @@ type ReleaseDateList struct {
 }
 
 type Movie struct {
-	ID            int             `json:"id"`
-	Title         string          `json:"title"`
-	OriginalTitle string          `json:"original_title"`
-	Overview      string          `json:"overview"`
-	ReleaseDate   string          `json:"release_date"`
-	VoteAverage   float64         `json:"vote_average"`
-	PosterPath    string          `json:"poster_path"`
-	BackdropPath  string          `json:"backdrop_path"`
-	Runtime       int             `json:"runtime"`
-	Genres        []Genre         `json:"genres"`
-	Credits       Credits         `json:"credits"`
-	ReleaseDates  ReleaseDateList `json:"release_dates"`
-	Images        ImageSet        `json:"images"`
+	ID            int     `json:"id"`
+	Title         string  `json:"title"`
+	OriginalTitle string  `json:"original_title"`
+	Overview      string  `json:"overview"`
+	ReleaseDate   string  `json:"release_date"`
+	VoteAverage   float64 `json:"vote_average"`
+	PosterPath    string  `json:"poster_path"`
+	BackdropPath  string  `json:"backdrop_path"`
+	// OriginalLanguage 是影片原语言（如 ja / ko / zh / en），原语言海报按它匹配。
+	OriginalLanguage string          `json:"original_language"`
+	Runtime          int             `json:"runtime"`
+	Genres           []Genre         `json:"genres"`
+	Credits          Credits         `json:"credits"`
+	ReleaseDates     ReleaseDateList `json:"release_dates"`
+	Images           ImageSet        `json:"images"`
 	// BelongsToCollection 是电影所属的 TMDB 系列合集；独立影片为 null。
 	// 电影详情接口默认就带这个字段，刮削时不需要额外请求。
 	BelongsToCollection *CollectionRef `json:"belongs_to_collection"`
@@ -240,20 +242,22 @@ type CollectionPart struct {
 }
 
 type TV struct {
-	ID             int        `json:"id"`
-	Name           string     `json:"name"`
-	OriginalName   string     `json:"original_name"`
-	Overview       string     `json:"overview"`
-	FirstAirDate   string     `json:"first_air_date"`
-	Status         string     `json:"status"`
-	VoteAverage    float64    `json:"vote_average"`
-	PosterPath     string     `json:"poster_path"`
-	BackdropPath   string     `json:"backdrop_path"`
-	EpisodeRunTime []int      `json:"episode_run_time"`
-	Genres         []Genre    `json:"genres"`
-	Credits        Credits    `json:"credits"`
-	ContentRatings RatingList `json:"content_ratings"`
-	Images         ImageSet   `json:"images"`
+	ID           int     `json:"id"`
+	Name         string  `json:"name"`
+	OriginalName string  `json:"original_name"`
+	Overview     string  `json:"overview"`
+	FirstAirDate string  `json:"first_air_date"`
+	Status       string  `json:"status"`
+	VoteAverage  float64 `json:"vote_average"`
+	PosterPath   string  `json:"poster_path"`
+	BackdropPath string  `json:"backdrop_path"`
+	// OriginalLanguage 是剧集原语言，原语言海报按它匹配。
+	OriginalLanguage string     `json:"original_language"`
+	EpisodeRunTime   []int      `json:"episode_run_time"`
+	Genres           []Genre    `json:"genres"`
+	Credits          Credits    `json:"credits"`
+	ContentRatings   RatingList `json:"content_ratings"`
+	Images           ImageSet   `json:"images"`
 	// NextEpisodeToAir / LastEpisodeToAir 是剧集详情自带的相邻两集，
 	// 追剧日历靠它们算「下次更新」和「已到货」。
 	NextEpisodeToAir *EpisodeAir `json:"next_episode_to_air"`
@@ -429,21 +433,44 @@ type Episode struct {
 }
 
 func (c *Client) Movie(ctx context.Context, id string) (*Movie, error) {
+	return c.MovieWith(ctx, id, DetailOptions{})
+}
+
+// MovieWith 按详情选项拉电影详情：可指定元数据语言与海报图片过滤。
+func (c *Client) MovieWith(ctx context.Context, id string, opt DetailOptions) (*Movie, error) {
 	var out Movie
-	if err := c.get(ctx, "/movie/"+url.PathEscape(id), movieParams, &out); err != nil {
+	lang := c.detailLanguage(opt.Language)
+	params := detailParams(movieBaseParams, opt)
+	if err := c.getLang(ctx, "/movie/"+url.PathEscape(id), params, &out, lang); err != nil {
 		return nil, err
 	}
-	c.fillMovie(ctx, id, &out)
+	c.fillMovieFor(ctx, id, &out, lang)
 	return &out, nil
 }
 
 func (c *Client) TVShow(ctx context.Context, id string) (*TV, error) {
+	return c.TVWith(ctx, id, DetailOptions{})
+}
+
+// TVWith 按详情选项拉剧集详情：可指定元数据语言与海报图片过滤。
+func (c *Client) TVWith(ctx context.Context, id string, opt DetailOptions) (*TV, error) {
 	var out TV
-	if err := c.get(ctx, "/tv/"+url.PathEscape(id), tvParams, &out); err != nil {
+	lang := c.detailLanguage(opt.Language)
+	params := detailParams(tvBaseParams, opt)
+	if err := c.getLang(ctx, "/tv/"+url.PathEscape(id), params, &out, lang); err != nil {
 		return nil, err
 	}
-	c.fillTV(ctx, id, &out)
+	c.fillTVFor(ctx, id, &out, lang)
 	return &out, nil
+}
+
+// detailLanguage 返回本次详情请求使用的元数据语言；空时用客户端默认语言。
+func (c *Client) detailLanguage(lang string) string {
+	lang = strings.TrimSpace(lang)
+	if lang == "" {
+		return c.language
+	}
+	return lang
 }
 
 // TVEpisodeAir 只拉剧集详情的播出状态与相邻两集，不追加 credits/images，
@@ -504,14 +531,14 @@ func (c *Client) ImageURL(path, size string) string {
 	return c.imageBase + "/" + size + path
 }
 
-// fillMovie 用备用语言补空标题和空简介。主语言字段齐全时直接返回，
+// fillMovieFor 用备用语言补空标题和空简介。主语言字段齐全时直接返回，
 // 不产生额外请求。备用请求不带 append_to_response，响应更小。
-func (c *Client) fillMovie(ctx context.Context, id string, m *Movie) {
+func (c *Client) fillMovieFor(ctx context.Context, id string, m *Movie, language string) {
 	if m.Title != "" && m.Overview != "" {
 		return
 	}
 	path := "/movie/" + url.PathEscape(id)
-	for _, lang := range c.fallback[1:] {
+	for _, lang := range fallbackLanguages(language)[1:] {
 		var alt Movie
 		if err := c.getLang(ctx, path, nil, &alt, lang); err != nil {
 			continue
@@ -528,13 +555,13 @@ func (c *Client) fillMovie(ctx context.Context, id string, m *Movie) {
 	}
 }
 
-// fillTV 同 fillMovie，字段名是 Name。
-func (c *Client) fillTV(ctx context.Context, id string, t *TV) {
+// fillTVFor 同 fillMovieFor，字段名是 Name。
+func (c *Client) fillTVFor(ctx context.Context, id string, t *TV, language string) {
 	if t.Name != "" && t.Overview != "" {
 		return
 	}
 	path := "/tv/" + url.PathEscape(id)
-	for _, lang := range c.fallback[1:] {
+	for _, lang := range fallbackLanguages(language)[1:] {
 		var alt TV
 		if err := c.getLang(ctx, path, nil, &alt, lang); err != nil {
 			continue
@@ -551,14 +578,14 @@ func (c *Client) fillTV(ctx context.Context, id string, t *TV) {
 	}
 }
 
-// fillSeason 补季名、季简介和缺失的单集名。单集名在 TMDB 上常常是
+// fillSeasonFor 补季名、季简介和缺失的单集名。单集名在 TMDB 上常常是
 // "第 N 集" 的空壳，备用语言里有时能拿到真正的小标题。
-func (c *Client) fillSeason(ctx context.Context, tvID string, season int, s *Season) {
+func (c *Client) fillSeasonFor(ctx context.Context, tvID string, season int, s *Season, language string) {
 	if s.Name != "" && s.Overview != "" {
 		return
 	}
 	path := fmt.Sprintf("/tv/%s/season/%d", url.PathEscape(tvID), season)
-	for _, lang := range c.fallback[1:] {
+	for _, lang := range fallbackLanguages(language)[1:] {
 		var alt Season
 		if err := c.getLang(ctx, path, nil, &alt, lang); err != nil {
 			continue
@@ -576,16 +603,34 @@ func (c *Client) fillSeason(ctx context.Context, tvID string, season int, s *Sea
 }
 
 var (
-	movieParams = url.Values{
-		"append_to_response":     {"credits,release_dates,images"},
-		"include_image_language": {"zh,en,null"},
+	movieBaseParams = url.Values{
+		"append_to_response": {"credits,release_dates,images"},
 	}
-	tvParams = url.Values{
-		"append_to_response":     {"credits,content_ratings,images"},
-		"include_image_language": {"zh,en,null"},
+	tvBaseParams = url.Values{
+		"append_to_response": {"credits,content_ratings,images"},
 	}
 	imageParams = url.Values{"include_image_language": {"zh,en,null"}}
 )
+
+// detailParams 在基础参数上按图片策略设置 include_image_language；
+// AllImages 时留空，让 TMDB 返回全部语言的图片。
+func detailParams(base url.Values, opt DetailOptions) url.Values {
+	out := url.Values{}
+	for k, vs := range base {
+		for _, v := range vs {
+			out.Add(k, v)
+		}
+	}
+	if opt.AllImages {
+		return out
+	}
+	langs := strings.TrimSpace(opt.ImageLanguages)
+	if langs == "" {
+		langs = "zh,en,null"
+	}
+	out.Set("include_image_language", langs)
+	return out
+}
 
 // MovieImages/TVImages 只拉图片列表，给老条目补 logo 时用，避免重复取 credits。
 func (c *Client) MovieImages(ctx context.Context, id string) ([]Image, error) {
@@ -696,12 +741,18 @@ func (c *Client) MovieCollection(ctx context.Context, id string) (*CollectionRef
 }
 
 func (c *Client) SeasonDetail(ctx context.Context, tvID string, season int) (*Season, error) {
+	return c.SeasonDetailLang(ctx, tvID, season, "")
+}
+
+// SeasonDetailLang 用指定元数据语言拉季详情（季名/单集名随语言）；lang 为空用默认语言。
+func (c *Client) SeasonDetailLang(ctx context.Context, tvID string, season int, lang string) (*Season, error) {
 	var out Season
 	path := fmt.Sprintf("/tv/%s/season/%d", url.PathEscape(tvID), season)
-	if err := c.get(ctx, path, nil, &out); err != nil {
+	use := c.detailLanguage(lang)
+	if err := c.getLang(ctx, path, nil, &out, use); err != nil {
 		return nil, err
 	}
-	c.fillSeason(ctx, tvID, season, &out)
+	c.fillSeasonFor(ctx, tvID, season, &out, use)
 	return &out, nil
 }
 

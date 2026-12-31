@@ -12,6 +12,7 @@ import (
 
 	"lime/internal/nightly"
 	"lime/internal/store"
+	"lime/internal/tmdb"
 )
 
 // PosterStatus 返回当前海报回填进度。
@@ -21,8 +22,15 @@ func (s *Scraper) PosterStatus() BackfillStatus {
 	return s.poster
 }
 
-// StartPosterBackfill 启动后台回填；已有任务（背景图或海报）在跑时返回 false。
+// StartPosterBackfill 启动全部媒体库的后台海报回填；
+// 已有任务（背景图或海报）在跑时返回 false。
 func (s *Scraper) StartPosterBackfill() bool {
+	return s.StartPosterBackfillLibrary("")
+}
+
+// StartPosterBackfillLibrary 只重下指定媒体库的海报；libraryID 为空表示全部。
+// 与其它图片任务互斥，后台执行不阻塞请求。
+func (s *Scraper) StartPosterBackfillLibrary(libraryID string) bool {
 	s.backdropMu.Lock()
 	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running || s.collection.Running {
 		s.backdropMu.Unlock()
@@ -38,7 +46,7 @@ func (s *Scraper) StartPosterBackfill() bool {
 	s.backdropMu.Unlock()
 	go func() {
 		defer cancel()
-		s.runPosterBackfill(ctx)
+		s.runPosterBackfill(ctx, libraryID)
 	}()
 	return true
 }
@@ -54,8 +62,14 @@ func (s *Scraper) StopPosterBackfill() bool {
 	return true
 }
 
-func (s *Scraper) runPosterBackfill(ctx context.Context) {
-	total, err := s.db.CountPosterBackfillItems(ctx)
+func (s *Scraper) runPosterBackfill(ctx context.Context, libraryID string) {
+	count := s.db.CountPosterBackfillItems
+	if libraryID != "" {
+		count = func(ctx context.Context) (int, error) {
+			return s.db.CountPosterBackfillItemsInLibrary(ctx, libraryID)
+		}
+	}
+	total, err := count(ctx)
 	if err != nil {
 		s.finishPoster(err)
 		return
@@ -101,7 +115,15 @@ func (s *Scraper) runPosterBackfill(ctx context.Context) {
 	var feedErr error
 feed:
 	for {
-		items, qerr := s.db.PosterBackfillItemsPage(ctx, afterID, backfillPageSize)
+		var (
+			items []store.PosterItem
+			qerr  error
+		)
+		if libraryID != "" {
+			items, qerr = s.db.PosterBackfillItemsPageInLibrary(ctx, libraryID, afterID, backfillPageSize)
+		} else {
+			items, qerr = s.db.PosterBackfillItemsPage(ctx, afterID, backfillPageSize)
+		}
 		if qerr != nil {
 			feedErr = qerr
 			break
@@ -150,21 +172,31 @@ func (s *Scraper) finishPoster(err error) {
 	nightly.Unlock("poster")
 }
 
-// refreshPoster 重新取该条目当前语言的海报路径，按面板选择的尺寸下载并替换旧图。
-// 用详情接口的 poster_path（而不是图片列表里评分最高的那张），保证换的只是
-// 分辨率，海报本身和当初刮削时是同一张。
+// refreshPoster 按条目所属库当前的海报语言偏好重新挑一张海报，用面板选择的
+// 尺寸下载并替换旧图。偏好没变时挑到的还是原来那张，只更新分辨率；
+// 改了海报语言（如改成原语言 / 日文）后执行一次即可换图。
 func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	pref := s.posterPrefFor(it.LibraryID)
+	opt := s.detailOptionsFor(it.LibraryID, pref)
 	var (
 		path string
 		err  error
 	)
 	if it.Type == store.TypeMovie {
-		path, err = s.tmdb().MoviePoster(ctx, it.TmdbID)
+		var info *tmdb.PosterInfo
+		info, err = s.tmdb().MoviePosterInfo(ctx, it.TmdbID, opt)
+		if err == nil {
+			path = tmdb.PickPosterFromInfo(info, pref)
+		}
 	} else {
-		path, err = s.tmdb().TVPoster(ctx, it.TmdbID)
+		var info *tmdb.PosterInfo
+		info, err = s.tmdb().TVPosterInfo(ctx, it.TmdbID, opt)
+		if err == nil {
+			path = tmdb.PickPosterFromInfo(info, pref)
+		}
 	}
 	if err != nil {
 		s.recordAPIError(it.ID, it.TmdbID, err)

@@ -1,64 +1,289 @@
 // 媒体库管理、拖动排序、文件夹选择、媒体库/搜索列表
 // 由 app.js 拆分而来；跨模块共享的可变运行时状态见 core.js 的 rt。
 
-import { $, TYPE_LABEL, api, esc, fmtTicks, rt, state, toast } from './core.js';
+import { $, api, esc, rt, state, toast } from './core.js';
 import { ensureStats, isAdmin } from './auth.js';
+import {
+  METADATA_LANGUAGES, POSTER_LANGUAGES, metadataLangLabel, posterCodesOf,
+  posterModeOf, posterPrefLabel,
+} from './langs.js';
 
 // ---------- 媒体库管理 ----------
 export const KIND_LABEL = { movies: '电影', tvshows: '剧集', mixed: '混合', auto: '自动识别' };
 export const COVER_STYLE_LABEL = { collage: '斜角海报墙', minimal: '简约模糊', latest: '库内最新背景图' };
+export const KIND_DESC = {
+  movies: '按电影刮削：一个文件夹一部影片，合集可自动折叠',
+  tvshows: '按剧集刮削：按季、单集入库，支持追剧日历',
+  mixed: '同时收电影和剧集，按内容自动判断类型',
+  auto: '按文件夹内容自动识别类型（旧版默认）',
+};
+const KIND_ORDER = ['movies', 'tvshows', 'mixed', 'auto'];
 
-// 点「编辑」后表单在页面顶部、按钮在底部表格，重新渲染后视线还留在原处。
-// 这里把表单滚进视野并闪一下边框，再聚焦名称输入框。
-export function focusLibForm() {
-  const panel = $('#libEditForm');
-  if (!panel) return;
-  const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  panel.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-  panel.classList.remove('flash');
-  void panel.offsetWidth; // 重启动画
-  panel.classList.add('flash');
-  const name = $('#libName');
-  if (name) name.focus({ preventScroll: true });
+function optionsHTML(items, value) {
+  return items.map(([v, label]) =>
+    `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
 
-// 浏览目录会重渲染表单，先把名称/类型收回 state，避免输入丢失。
-export function collectLibDraft() {
+function libSettingsOf(lib) {
+  return (lib && lib.Settings) || {};
+}
+
+// 点「编辑」后弹窗打开并聚焦名称输入框；旧的表单滚动逻辑保留给外部调用。
+export function focusLibForm() {
+  const modal = $('#libModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
   const name = $('#libName');
-  const kind = $('#libKind');
-  if (name && kind) {
-    state.libDraft = { name: name.value, kind: kind.value };
+  if (name) {
+    name.focus({ preventScroll: true });
+    name.select && name.select();
   }
+}
+
+// 弹窗里改动不需要重渲染整页；保留空实现兼容旧调用方。
+export function collectLibDraft() {}
+
+function libKindCards(kind) {
+  return KIND_ORDER.map((k) => `
+    <button type="button" class="lib-kind-card${kind === k ? ' is-active' : ''}" data-action="lib-kind" data-kind="${k}">
+      <b>${esc(KIND_LABEL[k])}</b>
+    </button>`).join('');
+}
+
+function posterLangSelectsHtml(pref) {
+  const codes = posterCodesOf(pref);
+  const seed = [codes[0] || 'zh', codes[1] || 'en', codes[2] || ''];
+  const build = (idx) => {
+    const items = [['', '不选']].concat(POSTER_LANGUAGES);
+    return `<select id="libPosterLang${idx + 1}" title="第 ${idx + 1} 优先级">${optionsHTML(items, seed[idx])}</select>`;
+  };
+  return `<div class="lib-poster-langs" id="libPosterLangRow">
+    <span class="muted">首选</span>${build(0)}
+    <span class="muted">次选</span>${build(1)}
+    <span class="muted">备选</span>${build(2)}
+  </div>`;
+}
+
+function libModalHTML(edit, g) {
+  const st = libSettingsOf(edit);
+  const eff = (edit && edit.Effective) || {};
+  const kindVal = edit ? edit.Kind : 'movies';
+  const nameVal = edit ? edit.Name : ((state.libDraft && state.libDraft.name) || KIND_LABEL[kindVal] || '');
+  const rawMeta = st.MetadataLanguage || '';
+  const rawPoster = st.PosterLanguage || '';
+  const rawStill = st.EpisodeStills || '';
+  const rawCover = st.CoverStyle || '';
+  const rawRealtime = st.RealtimeMonitor || '';
+  const rawAuto = st.AutoScrape || '';
+  const rawGroup = st.CollectionsGroup || '';
+  const rawSeriesView = st.SeriesView || '';
+  const posterMode = rawPoster ? posterModeOf(rawPoster) : '';
+
+  const metaOpts = [['', `跟随全局（${metadataLangLabel(g.meta)}）`]]
+    .concat(METADATA_LANGUAGES.map(([v, label]) => [v, `${label}（${v}）`]));
+  const posterModeOpts = [
+    ['', `跟随全局（${posterPrefLabel(g.poster)}）`],
+    ['original', '原语言（跟随影片原始语言）'],
+    ['textless', '无字优先（极简海报）'],
+    ['codes', '指定语言（按顺序回退）'],
+  ];
+  const stillOpts = [
+    ['', `跟随全局（${g.episodeStills ? '剧照' : '继承剧集海报'}）`],
+    ['on', '使用单集剧照'],
+    ['off', '继承剧集海报'],
+  ];
+  const coverOpts = [['', `跟随全局（${COVER_STYLE_LABEL[g.cover] || '斜角海报墙'}）`]]
+    .concat(['collage', 'minimal', 'latest'].map((k) => [k, COVER_STYLE_LABEL[k]]));
+  const realtimeOpts = [
+    ['', `跟随全局（${g.realtime ? '开启' : '关闭'}）`],
+    ['on', '开启'],
+    ['off', '关闭'],
+  ];
+  const groupOpts = [
+    ['', `跟随全局（${g.collectionsGroup ? '折叠显示合集' : '不折叠'}）`],
+    ['on', '折叠显示合集'],
+    ['off', '不折叠（显示全部影片）'],
+  ];
+  const seriesViewOpts = [
+    ['', `跟随全局（${g.seriesView === 'episodes' ? '全部集数' : '按季'}）`],
+    ['seasons', '按季'],
+    ['episodes', '全部集数'],
+  ];
+
+  const effectiveLine = edit
+    ? `<p class="muted lib-eff-line">当前生效：海报 ${esc(posterPrefLabel(eff.PosterLanguage))} · 元数据 ${esc(metadataLangLabel(eff.MetadataLanguage))} · 自动刮削 ${eff.AutoScrape === false ? '关闭' : '开启'} · 单集封面 ${eff.EpisodeStills ? '剧照' : '继承剧集海报'} · 封面 ${esc(COVER_STYLE_LABEL[eff.CoverStyle] || eff.CoverStyle || '')} · 实时监控 ${eff.RealtimeMonitor ? '开启' : '关闭'} · 合集折叠 ${eff.CollectionsGroup === false ? '关' : '开'} · 剧集视图 ${eff.SeriesView === 'episodes' ? '全部集数' : '按季'}</p>`
+    : '';
+
+  return `
+  <div id="libModal" class="modal lib-modal${state.libModal ? '' : ' hidden'}" role="dialog" aria-modal="true" aria-label="${edit ? '编辑媒体库' : '添加媒体库'}">
+    <div class="modal-card lib-modal-card">
+      <div class="lib-modal-head">
+        <h3>${edit ? '编辑媒体库：' + esc(edit.Name) : '添加媒体库'}</h3>
+        <button type="button" class="lib-modal-close" data-action="close-lib-modal" aria-label="关闭">×</button>
+      </div>
+
+      <div class="lib-field">
+        <span class="lib-label">内容类型</span>
+        <input type="hidden" id="libKind" value="${esc(kindVal)}">
+        <div class="lib-kind-grid" id="libKindGrid">${libKindCards(kindVal)}</div>
+        <p class="muted lib-hint" id="libKindDesc">${esc(KIND_DESC[kindVal] || '')}</p>
+      </div>
+
+      <label class="lib-field">
+        <span class="lib-label">显示名称</span>
+        <input id="libName" placeholder="媒体库名称，如 电影" value="${esc(nameVal)}">
+      </label>
+
+      <div class="lib-field">
+        <div class="folders-head">
+          <span class="lib-label">文件夹</span>
+          <button type="button" data-action="open-dir-picker">+ 添加文件夹</button>
+        </div>
+        <div class="path-list" id="libPathList"></div>
+        <p class="muted lib-hint">下拉里是容器内已挂载的根目录，也可以进入子目录或手动输入路径。新目录要先在 docker-compose 的 volumes 里挂载。</p>
+      </div>
+
+      <div class="lib-adv">
+        <div class="lib-adv-head">
+          <span class="lib-label">高级设置</span>
+          <span class="muted lib-hint">可选 · 每项都能跟随全局或单独覆盖</span>
+        </div>
+        <div class="lib-adv-grid">
+          <label class="lib-field">
+            <span class="lib-label">海报语言</span>
+            <select id="libPosterMode">${optionsHTML(posterModeOpts, posterMode)}</select>
+            ${posterLangSelectsHtml(rawPoster)}
+            <span class="muted lib-hint">只影响电影 / 剧集海报；回退：目标语言 → 无字 → 原语言 → 英文 → 任意</span>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">元数据语言</span>
+            <select id="libMetaLang">${optionsHTML(metaOpts, rawMeta)}</select>
+            <span class="muted lib-hint">标题、简介、演员名、类型名；海报语言不受影响</span>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">自动刮削</span>
+            <select id="libAutoScrape">${optionsHTML([['', '默认（开启）'], ['off', '关闭（新入库不自动刮 TMDB）']], rawAuto)}</select>
+            <span class="muted lib-hint">关闭后手动识别、手动重新刮削仍可用</span>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">单集封面</span>
+            <select id="libEpisodeStills">${optionsHTML(stillOpts, rawStill)}</select>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">封面样式</span>
+            <select id="libCoverStyle">${optionsHTML(coverOpts, rawCover)}</select>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">实时监控</span>
+            <select id="libRealtime">${optionsHTML(realtimeOpts, rawRealtime)}</select>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">合集折叠</span>
+            <select id="libCollectionsGroup">${optionsHTML(groupOpts, rawGroup)}</select>
+            <span class="muted lib-hint">电影库内把同系列影片折叠成合集条目</span>
+          </label>
+          <label class="lib-field">
+            <span class="lib-label">默认剧集视图</span>
+            <select id="libSeriesView">${optionsHTML(seriesViewOpts, rawSeriesView)}</select>
+            <span class="muted lib-hint">打开剧集详情时默认按季还是全部集数</span>
+          </label>
+        </div>
+        ${effectiveLine}
+      </div>
+
+      ${edit ? `
+      <div class="lib-maintenance">
+        <span class="muted">按当前设置维护本库：</span>
+        <button type="button" data-action="refresh-lib-posters">重下本库海报</button>
+        <button type="button" data-action="rescrape-lib">重新刮削本库</button>
+      </div>` : ''}
+
+      <div class="modal-actions lib-modal-actions">
+        <button type="button" data-action="close-lib-modal">取消</button>
+        <button type="button" class="primary" data-action="save-lib">${edit ? '保存' : '创建并扫描'}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// libSettingsPayloadFromForm 从弹窗读取单库覆盖设置；空串表示跟随全局。
+// 注意：海报语言模式为「指定语言」时把 3 个下拉按顺序拼成 zh,ja,ko。
+export function libSettingsPayloadFromForm() {
+  const val = (id) => {
+    const el = $('#' + id);
+    return el ? (el.value || '').trim() : '';
+  };
+  const mode = val('libPosterMode');
+  let poster = '';
+  if (mode === 'original' || mode === 'textless') {
+    poster = mode;
+  } else if (mode === 'codes') {
+    const codes = [1, 2, 3].map((i) => val('libPosterLang' + i)).filter(Boolean);
+    poster = codes.filter((c, i) => codes.indexOf(c) === i).slice(0, 3).join(',');
+  }
+  return {
+    MetadataLanguage: val('libMetaLang'),
+    PosterLanguage: poster,
+    AutoScrape: val('libAutoScrape'),
+    EpisodeStills: val('libEpisodeStills'),
+    CoverStyle: val('libCoverStyle'),
+    RealtimeMonitor: val('libRealtime'),
+    CollectionsGroup: val('libCollectionsGroup'),
+    SeriesView: val('libSeriesView'),
+  };
+}
+
+function syncPosterLangRow() {
+  const modeEl = $('#libPosterMode');
+  const row = $('#libPosterLangRow');
+  if (!modeEl || !row) return;
+  row.classList.toggle('hidden', modeEl.value !== 'codes');
+}
+
+function libSummary(lib) {
+  const eff = lib.Effective || {};
+  const bits = [];
+  const posterOverridden = lib.Settings && lib.Settings.PosterLanguage;
+  const metaOverridden = lib.Settings && lib.Settings.MetadataLanguage;
+  bits.push(`<span${posterOverridden ? ' class="is-custom"' : ''}>海报：${esc(posterPrefLabel(eff.PosterLanguage))}</span>`);
+  bits.push(`<span${metaOverridden ? ' class="is-custom"' : ''}>元数据：${esc(metadataLangLabel(eff.MetadataLanguage))}</span>`);
+  if (eff.AutoScrape === false) bits.push('<span class="is-custom">不自动刮削</span>');
+  if (eff.EpisodeStills !== undefined) bits.push(`<span>单集：${eff.EpisodeStills ? '剧照' : '海报'}</span>`);
+  if (eff.CoverStyle && eff.CoverStyle !== 'collage') {
+    bits.push(`<span${lib.Settings && lib.Settings.CoverStyle ? ' class="is-custom"' : ''}>封面：${esc(COVER_STYLE_LABEL[eff.CoverStyle] || eff.CoverStyle)}</span>`);
+  }
+  if (eff.RealtimeMonitor === false) bits.push('<span class="is-custom">监控关</span>');
+  if (eff.CollectionsGroup === false) bits.push('<span class="is-custom">不折叠合集</span>');
+  if (eff.SeriesView === 'episodes') bits.push('<span class="is-custom">剧集：全部集数</span>');
+  return bits.join('');
 }
 
 export async function renderLibraries() {
   $('#crumb').textContent = '媒体库管理';
   const admin = isAdmin();
-  // 三个接口互不依赖，并行拉取；公网访问时少两次串行往返。
-  const [libs, covers, roots] = await Promise.all([
+  // 接口互不依赖，并行拉取；公网访问时少几次串行往返。
+  const [libs, covers, roots, settings] = await Promise.all([
     api('/web/api/libraries'),
     admin ? api('/web/api/library-covers').catch(() => null) : Promise.resolve(null),
     admin ? api('/web/api/library-roots').catch(() => []) : Promise.resolve([]),
+    admin ? api('/web/api/settings').catch(() => null) : Promise.resolve(null),
   ]);
   state.libCache = libs || [];
   state.libRoots = (roots || []).filter((r) => r && r.Path);
+  state.libGlobal = {
+    meta: (settings && settings.MetadataLanguage) || 'zh-CN',
+    poster: (settings && settings.PosterLanguage) || 'zh,en',
+    episodeStills: !!(settings && settings.EpisodeStills),
+    realtime: !!(settings && settings.RealtimeMonitor),
+    cover: (covers && covers.Style) || 'collage',
+    collectionsGroup: !(settings && settings.CollectionsGroupInLibrary === false),
+    seriesView: (settings && settings.SeriesView === 'episodes') ? 'episodes' : 'seasons',
+  };
   const edit = state.libEdit
     ? ((libs || []).find((l) => l.ID === state.libEdit.ID) || state.libEdit)
     : null;
-  const draft = state.libDraft || {};
-  const nameVal = draft.name !== undefined ? draft.name : (edit ? edit.Name : '');
-  const kindVal = draft.kind || (edit ? edit.Kind : 'auto');
-  const editPaths = edit
-    ? ((edit.Paths && edit.Paths.length ? edit.Paths : [edit.Path]).filter(Boolean))
-    : [];
-  const kindOptions = ['movies', 'tvshows', 'mixed', 'auto']
-    .map((k) => `<option value="${k}" ${kindVal === k ? 'selected' : ''}>${KIND_LABEL[k]}</option>`)
-    .join('');
-  const rootOptions = state.libRoots
-    .map((r) => `<option value="${esc(r.Path)}">${esc(r.Path)}</option>`)
-    .join('');
+  if (edit) state.libEdit = edit;
 
-  // 目录浏览器：当前目录就是选中的路径，下拉框进入下一级。
   if (!state.libPaths) {
     state.libPaths = edit
       ? ((edit.Paths && edit.Paths.length ? edit.Paths : [edit.Path]).filter(Boolean).slice())
@@ -69,48 +294,45 @@ export async function renderLibraries() {
     <tr data-id="${esc(l.ID)}" data-sort-row>
       <td>${esc(l.Name)}</td>
       <td>${esc(KIND_LABEL[l.Kind] || l.Kind)}</td>
-      <td class="muted" style="word-break:break-all">${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}</td>
+      <td class="muted lib-path-cell" title="${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}">${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}</td>
       <td>${l.Items || 0}</td>
-      ${admin ? `<td style="white-space:nowrap">
+      ${admin ? `<td><div class="lib-summary">${libSummary(l)}</div></td>
+      <td style="white-space:nowrap">
         <button data-action="scan-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">扫描</button>
-        <button data-action="edit-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}" data-path="${esc(l.Path)}" data-kind="${esc(l.Kind)}">编辑</button>
+        <button data-action="edit-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">编辑</button>
         <button class="danger" data-action="delete-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">删除</button>
       </td>` : ''}
-    </tr>`).join('') || `<tr><td colspan="${admin ? 5 : 4}" class="muted">还没有媒体库</td></tr>`;
+    </tr>`).join('');
 
-  const form = admin ? `
-    <div class="panel" id="libEditForm">
-      <h3>${edit ? '编辑媒体库：' + esc(edit.Name) : '添加媒体库'}</h3>
-      <div class="row">
-        <input id="libName" placeholder="媒体库名称，如 电影" style="max-width:180px" value="${esc(nameVal)}">
-        <select id="libKind" style="max-width:160px">${kindOptions}</select>
-        <button class="primary" data-action="save-lib">${edit ? '保存' : '创建媒体库'}</button>
-        ${edit ? '<button data-action="cancel-lib">关闭</button>' : ''}
+  const table = (libs || []).length
+    ? `<div class="lib-table-wrap"><table>
+        <thead><tr><th>名称</th><th>类型</th><th>路径</th><th>条目</th>${admin ? '<th>生效设置</th><th></th>' : ''}</tr></thead>
+        <tbody id="libTableBody">${rows}</tbody>
+      </table></div>
+      <p class="muted" style="margin:8px 0 0">按住任意一行拖动可调整顺序（手机长按），松手自动保存。</p>`
+    : admin
+      ? `<div class="lib-empty">
+          <b>还没有媒体库</b>
+          <span class="muted">添加一个文件夹，选择内容类型后会自动扫描入库。</span>
+          <button class="primary" data-action="new-lib">创建第一个媒体库</button>
+        </div>`
+      : '<p class="muted">还没有媒体库</p>';
+
+  const listPanel = `
+    <div class="panel">
+      <div class="lib-panel-head">
+        <h3>媒体库</h3>
+        ${admin ? '<button class="primary" data-action="new-lib">+ 添加媒体库</button>' : ''}
       </div>
-      ${state.libRoots.length ? `
-      <div class="row" style="margin-top:10px">
-        <span class="muted">已挂载的文件夹</span>
-        <select id="libRootPick" style="max-width:360px">${rootOptions}</select>
-        <button data-action="add-lib-root">添加</button>
-      </div>` : ''}
-      <div class="lib-folders">
-        <div class="folders-head">
-          <span class="muted">媒体文件夹</span>
-          <button data-action="open-dir-picker">+ 添加文件夹</button>
-        </div>
-        <div class="path-list" id="libPathList"></div>
-      </div>
-      <p class="muted" style="margin-bottom:0">
-        下拉里是容器内已挂载的目录，选一个点「添加」即可；也能进入子目录或手动输入路径。
-        新目录要先在 docker-compose 的 volumes 里挂载。
-      </p>
-    </div>` : '';
+      ${table}
+    </div>`;
 
   const coverPanel = admin && covers ? `
     <div class="panel">
       <h3>库封面</h3>
       <div class="kv">
-        <div><b>当前样式</b><span>${COVER_STYLE_LABEL[covers.Style] || esc(covers.Style)}</span></div>
+        <div><b>默认样式</b><span>${COVER_STYLE_LABEL[covers.Style] || esc(covers.Style)}</span></div>
+        <div><b>单库覆盖</b><span>可在各媒体库「编辑 → 封面样式」单独设置</span></div>
         <div><b>自定义封面</b><span>${covers.CustomCount ? `${covers.CustomCount} 个库（优先于自动封面）` : '无'}</span></div>
       </div>
       <div class="row" style="margin-top:12px">
@@ -118,7 +340,7 @@ export async function renderLibraries() {
           ${['collage', 'minimal', 'latest'].map((k) =>
             `<option value="${k}" ${covers.Style === k ? 'selected' : ''}>${COVER_STYLE_LABEL[k]}</option>`).join('')}
         </select>
-        <button class="primary" data-action="save-cover-style">保存样式</button>
+        <button class="primary" data-action="save-cover-style">保存默认样式</button>
         ${covers.CustomCount ? '<button data-action="use-auto-covers" title="把自定义封面备份为 .bak，改为使用自动封面">停用自定义封面</button>' : ''}
       </div>
       <div class="row cover-text-row">
@@ -133,7 +355,7 @@ export async function renderLibraries() {
         <div class="cover-grid">
           ${(covers.Libraries || []).map((l) => `
             <figure class="cover-tile">
-              <img loading="lazy" alt="${esc(l.Name)}" src="/Items/${encodeURIComponent(l.ID)}/Images/Primary?tag=${encodeURIComponent(l.Tag || covers.Style)}&v=${encodeURIComponent(covers.Style)}&still=1&maxWidth=480"
+              <img loading="lazy" alt="${esc(l.Name)}" src="/Items/${encodeURIComponent(l.ID)}/Images/Primary?tag=${encodeURIComponent(l.Tag || covers.Style)}&v=${encodeURIComponent(l.Tag || covers.Style)}&still=1&maxWidth=480"
                 decoding="async">
               <figcaption><span>${esc(l.Name)}</span><em>${l.Custom ? '自定义' : (COVER_STYLE_LABEL[covers.Style] || '')}</em></figcaption>
             </figure>`).join('') || '<p class="muted">还没有媒体库</p>'}
@@ -141,22 +363,23 @@ export async function renderLibraries() {
       </details>
       <p class="muted" style="margin:8px 0 0">
         默认生成纯图封面，不再把库名烧进图片；库名由客户端和网页自行显示。
-        勾选「封面上烧录库名文字」可恢复旧效果（标题 + 英文副标题 + 背景色）。
+        勾选「封面上烧录库名文字」可恢复旧效果。单库可在「编辑 → 封面样式」覆盖默认样式。
         「停用自定义封面」会把自定义封面改名成 *.bak 备份，不会删除，可随时改回。
       </p>
     </div>` : '';
 
-  $('#view').innerHTML = `${form}
-    <div class="panel">
-      <h3>媒体库</h3>
-      <table>
-        <thead><tr><th>名称</th><th>类型</th><th>路径</th><th>条目</th>${admin ? '<th></th>' : ''}</tr></thead>
-        <tbody id="libTableBody">${rows}</tbody>
-      </table>
-      <p class="muted" style="margin:8px 0 0">按住任意一行拖动可调整顺序（手机长按），松手自动保存。</p>
-    </div>${coverPanel}`;
+  $('#view').innerHTML = `${listPanel}${coverPanel}${admin ? libModalHTML(edit, state.libGlobal) : ''}`;
 
   renderLibPathList();
+  const modeSel = $('#libPosterMode');
+  if (modeSel) modeSel.onchange = syncPosterLangRow;
+  syncPosterLangRow();
+  const libModal = $('#libModal');
+  if (libModal) {
+    libModal.addEventListener('click', (e) => {
+      if (e.target.id === 'libModal') closeLibModal();
+    });
+  }
   // 保存样式/文字会整块重渲染，折叠状态放 state 里，重渲染后还能保持。
   const coverPreview = $('.cover-preview');
   if (coverPreview) {
@@ -164,6 +387,35 @@ export async function renderLibraries() {
       state.coverPreviewOpen = coverPreview.open;
     });
   }
+}
+
+export async function openNewLibrary() {
+  state.libModal = true;
+  state.libEdit = null;
+  state.libDraft = { kind: 'movies', name: KIND_LABEL.movies, nameTouched: false };
+  state.libPaths = [];
+  await renderLibraries();
+  focusLibForm();
+}
+
+export async function openLibraryEditor(id) {
+  const lib = (state.libCache || []).find((l) => l.ID === id);
+  if (!lib) return;
+  state.libModal = true;
+  state.libEdit = lib;
+  state.libDraft = { kind: lib.Kind, name: lib.Name, nameTouched: true };
+  state.libPaths = (lib.Paths && lib.Paths.length ? lib.Paths : [lib.Path]).filter(Boolean).slice();
+  await renderLibraries();
+  focusLibForm();
+}
+
+export async function closeLibModal() {
+  if (!state.libModal && !state.libEdit) return;
+  state.libModal = false;
+  state.libEdit = null;
+  state.libDraft = null;
+  state.libPaths = null;
+  await renderLibraries();
 }
 // ---------- 通用拖动排序（整行按住拖：鼠标 / 触摸长按 / 触控笔） ----------
 // 不再需要单独的拖动把手：鼠标按住行拖动，手机长按 450ms 后拖动。
@@ -255,9 +507,16 @@ export async function saveLibraryOrder(container) {
 }
 // ---------- 文件夹选择弹窗（Emby 式） ----------
 
+function parentDir(p) {
+  const clean = String(p || '').replace(/\/+$/, '');
+  if (!clean || clean === '/') return '/';
+  const idx = clean.lastIndexOf('/');
+  return idx <= 0 ? '/' : clean.slice(0, idx);
+}
+
 export async function openDirPicker(start) {
-  // 不传起始路径时由后端选第一个已挂载目录；也可以直接从根目录开始浏览。
-  rt.dirState = { path: start || '', dirs: [] };
+  // 编辑媒体库时从它的第一个文件夹打开；不传则让后端选第一个已挂载目录。
+  rt.dirState = { path: start || '', dirs: [], truncated: false };
   $('#dirModal').classList.remove('hidden');
   await loadDirPicker();
   const focusEl = $('#dirPick') || $('#dirManual');
@@ -273,6 +532,7 @@ export async function loadDirPicker() {
     const b = await api(url);
     rt.dirState.path = b.Path || rt.dirState.path || '/';
     rt.dirState.dirs = b.Dirs || [];
+    rt.dirState.truncated = !!b.Truncated;
   } catch (e) {
     toast(e.message || '读取目录失败', true);
     return;
@@ -280,24 +540,66 @@ export async function loadDirPicker() {
   renderDirPicker();
 }
 
+function dirBreadcrumbHTML(path) {
+  const parts = String(path || '/').split('/').filter(Boolean);
+  let acc = '';
+  const items = [`<button type="button" class="dir-crumb" data-path="/">根目录</button>`];
+  for (const part of parts) {
+    acc += '/' + part;
+    items.push(`<button type="button" class="dir-crumb" data-path="${esc(acc)}">${esc(part)}</button>`);
+  }
+  return items.join('<span class="dir-crumb-sep">/</span>');
+}
+
 export function renderDirPicker() {
-  $('#dirCurrent').textContent = rt.dirState.path;
+  const cur = rt.dirState.path;
+  const crumb = $('#dirCurrent');
+  if (crumb) {
+    crumb.innerHTML = dirBreadcrumbHTML(cur);
+    crumb.querySelectorAll('.dir-crumb').forEach((b) => {
+      b.onclick = async () => {
+        rt.dirState.path = b.dataset.path;
+        await loadDirPicker();
+      };
+    });
+  }
   const manual = $('#dirManual');
-  if (manual && document.activeElement !== manual) manual.value = rt.dirState.path;
+  if (manual && document.activeElement !== manual) manual.value = cur;
   const rootsSel = $('#dirRoots');
   if (rootsSel) {
-    rootsSel.innerHTML = '<option value="">选择已挂载的文件夹…</option>' +
-      (state.libRoots || []).map((r) =>
-        `<option value="${esc(r.Path)}" ${r.Path === rt.dirState.path ? 'selected' : ''}>${esc(r.Path)}</option>`
+    const roots = state.libRoots || [];
+    rootsSel.innerHTML = `<option value="">已挂载的文件夹…</option>` +
+      roots.map((r) =>
+        `<option value="${esc(r.Path)}" ${r.Path === cur ? 'selected' : ''}>${esc(r.Path)}</option>`
       ).join('');
   }
+  const pickBtn = $('#dirPick');
+  const already = (state.libPaths || []).includes(cur);
+  if (pickBtn) {
+    pickBtn.disabled = already;
+    pickBtn.textContent = already ? '当前文件夹已添加' : '选择当前文件夹';
+  }
+  const upBtn = $('#dirUp');
+  if (upBtn) upBtn.onclick = async () => {
+    if (!rt.dirState) return;
+    rt.dirState.path = parentDir(rt.dirState.path);
+    await loadDirPicker();
+  };
+
   const list = $('#dirList');
-  list.innerHTML = rt.dirState.dirs.length
-    ? rt.dirState.dirs.map((d) => `<div class="dir-row">
-        <button class="dir-open" data-path="${esc(d.Path)}">📁 ${esc(d.Name)}</button>
-        <button class="dir-choose" data-path="${esc(d.Path)}">选择</button>
-      </div>`).join('')
+  const truncatedNote = rt.dirState.truncated
+    ? '<div class="muted dir-note">子目录超过 500 个，只显示前 500 个；可以手动输入路径跳转。</div>'
+    : '';
+  const rows = rt.dirState.dirs.length
+    ? rt.dirState.dirs.map((d) => {
+      const selected = (state.libPaths || []).includes(d.Path);
+      return `<div class="dir-row">
+        <button type="button" class="dir-open" data-path="${esc(d.Path)}">${selected ? '✓ ' : ''}${esc(d.Name)}</button>
+        <button type="button" class="dir-choose" data-path="${esc(d.Path)}" ${selected ? 'disabled' : ''}>${selected ? '已选' : '选择'}</button>
+      </div>`;
+    }).join('')
     : '<div class="muted">没有子目录，可直接选择当前文件夹</div>';
+  list.innerHTML = truncatedNote + rows;
   list.querySelectorAll('.dir-open').forEach((b) => {
     b.onclick = async () => {
       rt.dirState.path = b.dataset.path;
@@ -310,8 +612,22 @@ export function renderDirPicker() {
 }
 
 export function addLibPath(p) {
+  p = String(p || '').replace(/\/+$/, '') || '/';
   if (!state.libPaths) state.libPaths = [];
-  if (!state.libPaths.includes(p)) state.libPaths.push(p);
+  if (state.libPaths.includes(p)) {
+    toast('这个文件夹已经添加过了');
+    return;
+  }
+  const other = (state.libCache || []).find((l) => {
+    if (state.libEdit && l.ID === state.libEdit.ID) return false;
+    const paths = (l.Paths && l.Paths.length ? l.Paths : [l.Path]).filter(Boolean);
+    return paths.includes(p);
+  });
+  if (other) {
+    toast(`该文件夹已属于媒体库「${other.Name}」`, true);
+    return;
+  }
+  state.libPaths.push(p);
   $('#dirModal').classList.add('hidden');
   renderLibPathList();
   toast('已添加：' + p);
@@ -323,10 +639,10 @@ export function renderLibPathList() {
   const paths = state.libPaths || [];
   list.innerHTML = paths.length
     ? paths.map((p, i) => `<div class="path-item">
-        <code>${esc(p)}</code>
-        <button data-action="remove-lib-path" data-idx="${i}">移除</button>
+        <code title="${esc(p)}">${esc(p)}</code>
+        <button type="button" data-action="remove-lib-path" data-idx="${i}">移除</button>
       </div>`).join('')
-    : '<span class="muted">还没有文件夹，点「+ 添加文件夹」</span>';
+    : '<span class="muted">还没有文件夹，点「+ 添加文件夹」选择（至少需要一个）</span>';
 }
 
 // ---------- 媒体库 / 搜索 ----------

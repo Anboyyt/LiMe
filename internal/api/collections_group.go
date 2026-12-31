@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -55,9 +56,23 @@ func queryBoolFold(v map[string][]string, key string) (bool, bool) {
 	return val, found
 }
 
-// collectionsGroupInLibrary 读取「电影库内分组显示合集」服务端开关，默认开启。
+// collectionsGroupInLibrary 读取「电影库内分组显示合集」全局开关，默认开启。
 func (h *Handler) collectionsGroupInLibrary() bool {
 	return h.boolSettingDefault(settingCollectionsGroup, true)
+}
+
+// collectionsGroupForLibrary 返回某个媒体库生效的合集折叠开关（单库覆盖优先）。
+func (h *Handler) collectionsGroupForLibrary(libraryID string) bool {
+	if libraryID != "" {
+		switch strings.ToLower(strings.TrimSpace(
+			h.db.LibrarySetting(context.Background(), libraryID, store.LibSettingCollectionsGroup))) {
+		case "on":
+			return true
+		case "off":
+			return false
+		}
+	}
+	return h.collectionsGroupInLibrary()
 }
 
 // groupLibraryCollections 判断本次 /Items 查询是否要把合集折叠进列表。
@@ -83,15 +98,14 @@ func (h *Handler) groupLibraryCollections(r *http.Request, q store.ItemQuery) bo
 	if containsFold(q.ExcludeTypes, store.TypeMovie) || containsFold(q.ExcludeTypes, boxSetType) {
 		return false
 	}
-	if v, explicit := collectionGroupingParam(r); explicit {
-		if !v {
-			return false
-		}
-	} else if !h.collectionsGroupInLibrary() {
+	lib, err := h.db.GetLibrary(r.Context(), q.ParentID)
+	if err != nil || lib == nil || lib.Kind != "movies" {
 		return false
 	}
-	lib, err := h.db.GetLibrary(r.Context(), q.ParentID)
-	return err == nil && lib != nil && lib.Kind == "movies"
+	if v, explicit := collectionGroupingParam(r); explicit {
+		return v
+	}
+	return h.collectionsGroupForLibrary(lib.ID)
 }
 
 // writeGroupedLibraryCollections 处理折叠后的电影库列表；返回 false 表示本次

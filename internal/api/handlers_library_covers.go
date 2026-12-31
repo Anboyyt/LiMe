@@ -115,7 +115,7 @@ func (h *Handler) coverPreviewTag(libID string) string {
 	if _, tag := h.customLibraryImage(libID, ""); tag != "" {
 		return tag
 	}
-	style := h.libraryCoverStyle()
+	style := h.coverStyleForLibrary(libID)
 	if style == "latest" {
 		// 缓存文件名里的 tag 就是所选图片自身的 imageTag。
 		if rel, ok := h.latestArtworkSource(libID); ok {

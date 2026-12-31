@@ -51,6 +51,11 @@ type DB struct {
 	// 小查询；只经 GetSetting/SetSetting 访问，写入时同步更新。
 	settingsMu    sync.RWMutex
 	settingsCache map[string]string
+
+	// libSettingsCache 缓存 library_settings 全表（库数量少，整表缓存最简单）。
+	// nil 表示还没加载；写入或删除媒体库时置空，下次读取重新查库。
+	libSettingsMu    sync.RWMutex
+	libSettingsCache map[string]map[string]string
 }
 
 // OpenOptions 控制 SQLite 的连接数与页缓存。CacheMB 是每个连接的页缓存，

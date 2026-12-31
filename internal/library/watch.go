@@ -318,6 +318,11 @@ func (w *Watcher) libraryRoots() []string {
 	seen := make(map[string]struct{}, len(libs))
 	roots := make([]string, 0, len(libs))
 	for _, lib := range libs {
+		// 单库关闭实时监控时跳过它的全部目录；其它库照常监听。
+		if strings.EqualFold(strings.TrimSpace(
+			w.db.LibrarySetting(context.Background(), lib.ID, store.LibSettingRealtimeMonitor)), "off") {
+			continue
+		}
 		paths := lib.Paths
 		if len(paths) == 0 && lib.Path != "" {
 			paths = []string{lib.Path}

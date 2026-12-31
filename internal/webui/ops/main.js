@@ -8,7 +8,7 @@ import { reloadCollections } from './collections.js';
 import { closeCoverModal } from './covers.js';
 import { closePwModal, submitPwModal } from './dialogs.js';
 import { renderKeyPrivilege } from './keys.js';
-import { SORT_SKIP, addLibPath, beginSortDrag, clearSortPending, finishSortDrag, loadDirPicker, saveLibraryOrder } from './libraries.js';
+import { SORT_SKIP, addLibPath, beginSortDrag, clearSortPending, closeLibModal, finishSortDrag, loadDirPicker, saveLibraryOrder } from './libraries.js';
 import { reloadLogRows } from './logs.js';
 import { applySourceNamePreset, applySourcePreset, paintSourceNamePreview, saveSourceNameFormat, saveSourcePreference } from './segments.js';
 import { formDirty, route, toggleAlerts } from './shell.js';
@@ -356,6 +356,11 @@ document.addEventListener('keydown', (e) => {
   const dir = $('#dirModal');
   if (dir && !dir.classList.contains('hidden')) {
     dir.classList.add('hidden');
+    return;
+  }
+  const libModal = $('#libModal');
+  if (libModal && !libModal.classList.contains('hidden')) {
+    closeLibModal();
     return;
   }
   if (rt.pwTarget) {

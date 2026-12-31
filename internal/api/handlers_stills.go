@@ -24,7 +24,7 @@ func (h *Handler) webStills(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "未配置 TMDB Key，无法下载剧照")
 			return
 		}
-		if !h.scraper.EpisodeStills() {
+		if !h.scraper.AnyEpisodeStills() {
 			writeError(w, http.StatusBadRequest, "当前是「继承剧集海报」模式，请先切换为剧照模式")
 			return
 		}

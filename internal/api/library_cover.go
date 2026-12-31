@@ -194,19 +194,23 @@ func (h *Handler) libraryCoverStyle() string {
 	if err != nil {
 		return "collage"
 	}
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "latest":
-		return "latest"
-	case "minimal":
-		return "minimal"
-	default:
-		return "collage"
+	return normalizeCoverStyle(v)
+}
+
+// coverStyleForLibrary 返回媒体库生效的封面样式：单库覆盖优先，否则跟随全局。
+// 合集视图（collectionsViewID）不是媒体库，只跟全局走。
+func (h *Handler) coverStyleForLibrary(libID string) string {
+	if libID != "" && libID != collectionsViewID {
+		if v := h.db.LibrarySetting(context.Background(), libID, store.LibSettingCoverStyle); v != "" {
+			return normalizeCoverStyle(v)
+		}
 	}
+	return h.libraryCoverStyle()
 }
 
 // libraryCoverPoster 按当前样式生成/复用封面；latest 样式返回空，由旧逻辑处理。
 func (h *Handler) libraryCoverPoster(lib *store.Library) (rel, tag string, item *store.Item, err error) {
-	switch h.libraryCoverStyle() {
+	switch h.coverStyleForLibrary(lib.ID) {
 	case "latest":
 		return "", "", nil, nil
 	case "minimal":
@@ -239,9 +243,9 @@ func (h *Handler) RunPreGenerateCovers(source string) {
 }
 
 func (h *Handler) preGenerateCovers(record bool, source string) {
-	// latest 样式直接取最新入库条目的图，没有可预生成的封面：在等锁之前就返回，
-	// 不排队、不记假时长（否则会排在刮削后面白等几十分钟）。
-	if h.libraryCoverStyle() == "latest" {
+	// 所有库都是 latest 样式时直接取最新入库条目的图，没有可预生成的封面：
+	// 在等锁之前就返回，不排队、不记假时长（否则会排在刮削后面白等几十分钟）。
+	if !h.anyLibraryNeedsGeneratedCover() {
 		if record {
 			now := time.Now()
 			_ = h.db.RecordTaskRun(context.Background(), "covers", now.Unix(), now.Unix(), "ok", "当前封面样式无需预生成")
@@ -292,6 +296,20 @@ func (h *Handler) preGenerateCovers(record bool, source string) {
 	}
 	h.log.Info("pre-generate covers done", "source", source, "libraries", len(libs),
 		"done", done, "failed", failed, "dur", time.Since(start).Round(time.Millisecond).String())
+}
+
+// anyLibraryNeedsGeneratedCover 判断是否还有库需要生成缓存封面（非 latest 样式）。
+func (h *Handler) anyLibraryNeedsGeneratedCover() bool {
+	libs, err := h.db.ListLibraries(context.Background())
+	if err != nil {
+		return h.libraryCoverStyle() != "latest"
+	}
+	for _, lib := range libs {
+		if h.coverStyleForLibrary(lib.ID) != "latest" {
+			return true
+		}
+	}
+	return false
 }
 
 // minimalLibraryPoster 生成/复用简约库封面，返回相对 data 的路径和 tag。

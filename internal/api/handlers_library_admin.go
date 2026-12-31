@@ -64,7 +64,7 @@ func (h *Handler) webLibraries(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "load libraries failed")
 			return
 		}
-		writeJSON(w, http.StatusOK, stats.Libraries)
+		writeJSON(w, http.StatusOK, h.libraryWebViews(r, stats.Libraries))
 		return
 	}
 

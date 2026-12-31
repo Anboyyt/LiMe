@@ -337,7 +337,7 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger, scanner *library.Sca
 		if h.scraper == nil || !h.scraper.Enabled() {
 			return
 		}
-		n, err := h.scraper.ScrapeItems(ids)
+		n, err := h.scraper.ScrapeItemsAuto(ids)
 		if err != nil {
 			h.log.Debug("ingest scrape skipped", "items", len(ids), "err", err)
 			return

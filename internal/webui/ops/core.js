@@ -34,6 +34,8 @@ export const state = {
   attentionTab: 'notmdb',
   list: null,
   libEdit: null,
+  libModal: false,
+  libGlobal: null,
   libBrowsePath: '',
   libPaths: null,
   libDraft: null,

@@ -6,6 +6,7 @@ import { ensureStats } from './auth.js';
 import { renderSegmentLibraryRules } from './keys.js';
 import { scrapeTimeoutLabel } from './notify.js';
 import { paintSourceNamePreview, scheduleSegTargetPoll, segTargetRowsHTML, segTargetSummaryText, segmentExternalText, sourceNameEditorHTML, sourcePrefEditorHTML } from './segments.js';
+import { METADATA_LANGUAGES, POSTER_LANGUAGES, metadataLangLabel, posterCodesOf, posterModeOf, posterPrefLabel } from './langs.js';
 
 export async function renderSystem() {
   $('#crumb').textContent = '系统';
@@ -26,6 +27,14 @@ export async function renderSystem() {
     api('/web/api/source-name-format').catch(() => null),
   ]);
   const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
+  queueMicrotask(() => {
+    const modeEl = $('#globalPosterMode');
+    const row = $('#globalPosterLangsRow');
+    if (!modeEl || !row) return;
+    const sync = () => row.classList.toggle('hidden', modeEl.value !== 'codes');
+    modeEl.onchange = sync;
+    sync();
+  });
   // 版本检查要请求 GitHub，首次打开会额外等一会；先渲染「检查中…」，
   // 结果回来再补那一行，别把整个系统页卡住。
   const infoRows = [
@@ -73,6 +82,20 @@ export async function renderSystem() {
     timeoutOptions.unshift(`<option value="${curTimeout}" selected>${scrapeTimeoutLabel(curTimeout)}（当前）</option>`);
   }
 
+  const curMetaLang = settings.MetadataLanguage || 'zh-CN';
+  const curPosterPref = settings.PosterLanguage || 'zh,en';
+  const curPosterMode = posterModeOf(curPosterPref);
+  const curPosterCodes = posterCodesOf(curPosterPref);
+  const metaLangOpts = METADATA_LANGUAGES.map(([v, label]) =>
+    `<option value="${v}" ${v === curMetaLang ? 'selected' : ''}>${esc(label)}（${v}）</option>`).join('');
+  const posterModeOpts = [['original', '原语言'], ['textless', '无字优先'], ['codes', '指定语言（按顺序回退）']]
+    .map(([v, label]) => `<option value="${v}" ${v === curPosterMode ? 'selected' : ''}>${label}</option>`).join('');
+  const posterLangOpts = (idx) => {
+    const cur = curPosterCodes[idx] || '';
+    return [['', '不选']].concat(POSTER_LANGUAGES).map(([v, label]) =>
+      `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`).join('');
+  };
+
   $('#view').innerHTML = `
     <div class="sys-tabs">
       <button data-action="sys-tab" data-tab="basic" class="active">常规</button>
@@ -105,6 +128,30 @@ export async function renderSystem() {
         <span class="muted">单次刮削上限，到点自动暂停，剩余条目下次继续；选「不限」则一次跑完</span>
       </div>
       <p class="muted" style="margin:8px 0 0">支持多个 Key，刮削时自动轮询；遇到 429 会换下一个。</p>
+    </div>
+    <div class="panel" data-sys="scrape"><h3>语言与海报</h3>
+      <div class="kv">
+        <div><b>当前元数据语言</b><span>${esc(metadataLangLabel(curMetaLang))}（${esc(curMetaLang)}）</span></div>
+        <div><b>当前默认海报语言</b><span>${esc(posterPrefLabel(curPosterPref))}</span></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <span class="muted">元数据语言</span>
+        <select id="globalMetaLang" style="max-width:220px">${metaLangOpts}</select>
+        <span class="muted">默认海报语言</span>
+        <select id="globalPosterMode" style="max-width:220px">${posterModeOpts}</select>
+      </div>
+      <div class="row" style="margin-top:10px" id="globalPosterLangsRow">
+        <span class="muted">首选</span>
+        <select id="globalPosterLang1" style="max-width:150px">${posterLangOpts(0)}</select>
+        <span class="muted">次选</span>
+        <select id="globalPosterLang2" style="max-width:150px">${posterLangOpts(1)}</select>
+        <span class="muted">备选</span>
+        <select id="globalPosterLang3" style="max-width:150px">${posterLangOpts(2)}</select>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" data-action="save-settings" data-save-group="lang">保存语言设置</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">元数据语言影响标题、简介、演员名和类型名；默认海报语言只影响电影 / 剧集海报，两者互相独立，可以在每个媒体库的「编辑 → 高级设置」里单独覆盖（例如日漫库选原语言海报、元数据仍用中文）。回退顺序：目标语言 → 无字 → 原语言 → 英文 → 任意。改完只影响之后的刮削；已有条目在对应媒体库点「重新刮削本库」或「重下本库海报」。</p>
     </div>
     <div class="panel" data-sys="basic"><h3>实时监控</h3>
       <div class="row">

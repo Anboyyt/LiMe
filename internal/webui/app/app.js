@@ -1774,7 +1774,7 @@
       const [seasons, nextUp, mode] = await Promise.all([
         api(`/Shows/${encodeURIComponent(id)}/Seasons`),
         api(`/Shows/NextUp?SeriesId=${encodeURIComponent(id)}&Limit=1&EnableResumable=true`),
-        seriesViewMode(),
+        seriesViewMode(it.ParentId || ''),
       ]);
       const seasonItems = seasons.Items || [];
       childrenHTML = mode === 'episodes'
@@ -2203,17 +2203,19 @@
     }
   }
 
-  // 运维面板里配置的剧集默认视图；成功后缓存，改设置需要刷新页面。
-  let cachedSeriesView = '';
-  async function seriesViewMode() {
-    if (cachedSeriesView) return cachedSeriesView;
+  // 运维面板里配置的剧集默认视图（可按媒体库覆盖）；按库缓存，改设置需要刷新页面。
+  const seriesViewCache = { __proto__: null };
+  async function seriesViewMode(libraryId) {
+    const key = libraryId || '';
+    if (Object.prototype.hasOwnProperty.call(seriesViewCache, key)) return seriesViewCache[key];
     try {
-      const cfg = await api('/web/api/ui-config', { cache: 'no-store' });
-      cachedSeriesView = cfg && cfg.SeriesView === 'episodes' ? 'episodes' : 'seasons';
+      const qs = key ? '?libraryId=' + encodeURIComponent(key) : '';
+      const cfg = await api('/web/api/ui-config' + qs, { cache: 'no-store' });
+      seriesViewCache[key] = cfg && cfg.SeriesView === 'episodes' ? 'episodes' : 'seasons';
     } catch (e) {
       return 'seasons';
     }
-    return cachedSeriesView;
+    return seriesViewCache[key];
   }
 
   // 「24 集 · 还剩 5 集未看」，Series / Season 的聚合角标共用。

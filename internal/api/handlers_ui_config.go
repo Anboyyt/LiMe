@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"strings"
+
+	"lime/internal/store"
 )
 
 // seriesViewValue 返回剧集详情默认视图：seasons（按季）/ episodes（全部集数）。
@@ -14,6 +16,17 @@ func (h *Handler) seriesViewValue() string {
 		return "seasons"
 	}
 	return normalizeSeriesView(v)
+}
+
+// seriesViewForLibrary 返回媒体库生效的默认剧集视图（单库覆盖优先）。
+func (h *Handler) seriesViewForLibrary(libraryID string) string {
+	if libraryID != "" {
+		if v := strings.TrimSpace(
+			h.db.LibrarySetting(context.Background(), libraryID, store.LibSettingSeriesView)); v != "" {
+			return normalizeSeriesView(v)
+		}
+	}
+	return h.seriesViewValue()
 }
 
 func normalizeSeriesView(v string) string {
@@ -33,7 +46,7 @@ func (h *Handler) webUIConfig(w http.ResponseWriter, r *http.Request) {
 	// 设置页保存后刷新就要立即生效，不能吃 60 秒浏览器缓存。
 	w.Header().Set("Cache-Control", "private, no-cache")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"SeriesView":             h.seriesViewValue(),
+		"SeriesView":             h.seriesViewForLibrary(r.URL.Query().Get("libraryId")),
 		"CollectionsEnabled":     h.collectionsEnabled(),
 		"CollectionsAutoEnabled": h.collectionsAutoEnabled(),
 		// AI 找片是否可用（管理员已启用且接口配置完整）：决定搜索页是否显示入口。
