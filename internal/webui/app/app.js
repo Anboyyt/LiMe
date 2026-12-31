@@ -2966,7 +2966,7 @@
       if (e.Arrived) badges.push('<span class="badge ok">已入库</span>');
       else badges.push('<span class="badge warn">未入库</span>');
     }
-    return `<a class="cal-card${e.Fresh ? ' is-fresh' : ''}" href="#/item/${esc(e.SeriesID)}">
+    return `<a class="cal-card${e.Fresh ? ' is-fresh' : ''}" href="#/item/${encodeURIComponent(e.SeriesId)}">
       <div class="cal-poster">${calPoster(e)}</div>
       <div class="cal-body">
         <div class="cal-date"><b>${esc(dateText)}</b>${when ? `<em>${esc(when)}</em>` : ''}</div>
@@ -3000,7 +3000,7 @@
         <button class="btn" id="calIcs" type="button">订阅到手机日历 (.ics)</button>
       </div>
       ${fresh.length ? `<div class="cal-banner"><b>新到货</b>${fresh.slice(0, 4).map((e) =>
-        `<a href="#/item/${esc(e.SeriesID)}">《${esc(e.Name)}》S${String(e.LastSeason || 0).padStart(2, '0')}E${String(e.LastEpisode || 0).padStart(2, '0')} 已入库</a>`).join('<span class="dot"></span>')}</div>` : ''}
+        `<a href="#/item/${encodeURIComponent(e.SeriesId)}">《${esc(e.Name)}》S${String(e.LastSeason || 0).padStart(2, '0')}E${String(e.LastEpisode || 0).padStart(2, '0')} 已入库</a>`).join('<span class="dot"></span>')}</div>` : ''}
       ${entries.length === 0 ? '<div class="empty">还没有在追的剧集。<br>收藏一部剧，或者随便看一集，这里就会自动列出它的更新日历。</div>' : `
         ${upcoming.length ? `<section class="detail-section"><h2>即将播出 · ${upcoming.length}</h2><div class="cal-list">${upcoming.map((e) => calCard(e, today, 'upcoming')).join('')}</div></section>` : ''}
         ${recent.length ? `<section class="detail-section"><h2>最近播出 · ${recent.length}</h2><div class="cal-list">${recent.map((e) => calCard(e, today, 'recent')).join('')}</div></section>` : ''}

@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.25.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.25.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -1021,10 +1021,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.25.0**。
+当前版本 **v1.25.1**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.25.1 | 修追剧日历点击进入详情页空白：前端读错日历条目字段名（`SeriesId` 写成 `SeriesID`），跳转变成 `#/item/undefined`；已修正卡片与「新到货」横幅两处跳转链接，静态资源 `/app/app.js?v=42` |
 | v1.25.0 | 六个玩法功能：① 抽片机 / 盲盒——`GET /web/api/random`（按媒体库、类型、分类、年份、评分过滤，`COUNT` + 随机 `OFFSET` 等概率抽样，避开最近 20 部，不做 `ORDER BY RANDOM()` 全表排序；分级过滤兜底），首页「玩法」卡片与随机弹层（老虎机 16 帧滚动、盲盒先揭晓后看详情、再来一部）；② 追剧日历与 `.ics` 订阅——迁移 `0084_fun_features.sql` 新增 `watch_daily` / `watch_hourly` / `watch_items` / `series_air` 四张表；TMDB 剧集刮削时顺手记录 `next_episode_to_air` / `last_episode_to_air`（`tmdb.TVEpisodeAir`、`scrape.RefreshSeriesAir`）；`GET /web/api/calendar` 返回在追剧集（收藏或看过任一集）的下一集 / 最近一集，本地已有对应单集则标「已入库 / 已可看」，近两周播出的标「新到货」，缺失或超 12 小时的在后台单飞节流刷新（每次最多 30 部、2 并发、60 秒超时，前端刷新中 3 秒轮询）；`GET /web/api/calendar.ics` 输出 RFC 5545 全天事件；③ 观影年报——`saveProgress` 写库前按会话位置差累计观看时长（心跳单步最多 90 秒、停止最多 10 分钟，防拖动误计；首次标记已播记一次「看完」），`GET /web/api/report?year=` 汇总年度总时长 / 天数 / 看完数 / 最长与当前连看 / 凌晨时段 / 热力图每日数据 / 24 小时分布 / 类型与年代口味 / 看得最多的 8 部 / 六枚徽章（启程、百部达成、连看一周、夜猫子、类型收集家、追剧狂魔），前端 Canvas 导出 1080×1920 海报 PNG；④ AI 找片——设置页新增「AI 找片」面板（`ai_search_enabled` / `ai_search_base_url` / `ai_search_api_key` / `ai_search_model`，Key 掩码展示、占位符不回写、可清空，地址校验 http/https），`POST /web/api/ai/search` 用 `response_format: json_object` 解析 `keywords / type / genres / year_from / year_to / min_rating / person`，校验归一后按关键词逐个查本地库合并去重，再按年份、评分、库权限与分级过滤，按评分与年份排序最多 36 条；未配置返回 400、上游失败 502，`/web/api/ui-config` 暴露 `AISearchEnabled`；⑤ 分享卡片——`POST /web/api/share/{itemId}` 用持久化的 `share_secret` 做 HMAC-SHA256 签名生成 `/share/<id>?k=...` 公开只读页，输出 `og:title/description/url/image` 与 `twitter:card`，转义全部字段、单集无图回退剧集海报、签名常量时间比较、无效 403；⑥ 一起看——内存房间 `togetherHub`（5 位房间号、最多 16 人、4 小时空房回收），`POST /web/api/together/rooms` 建房、`GET /web/api/together/rooms/{code}` 查房、`GET /web/api/together/ws?room=&token=` 自研 WebSocket；主持人播放/暂停/拖动同步（`sync` 消息）、`resync` 单发状态、`ping/pong` 保活（80 秒读超时）、聊天清洗控制字符限 300 字，主持人离开自动移交下一位、满员拒绝、成员不能改播放状态；前端按 `updatedAt` 推算应播位置偏差超 1.5 秒才跳转，自动播放被浏览器拦截时显示点按按钮；⑦ PWA——`GET /manifest.webmanifest`（standalone、品牌图标 any/maskable）、`GET /sw.js`（`Service-Worker-Allowed: /`，仅满足可安装条件、不做离线缓存），入口页加 manifest 与 apple-touch 元信息；⑧ 首页 Hero 背景 9 秒自动轮播（`prefers-reduced-motion` 或页面隐藏时暂停）；静态资源 `/app/app.css?v=46`、`/app/app.js?v=41`、`style.css?v=157`、`app.js?v=160`；新增 `internal/store/{watch_stats,random,series_air}.go`、`internal/api/handlers_{random,calendar,report,ai,share,together,pwa}.go` 与 `fun_features_test.go`、store 侧 `fun_features_test.go` |
 | v1.24.9 | 安全加固、性能优化与运维面板模块化：① 安全与稳定——统一安全响应头（CSP `script-src 'self'`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Referrer-Policy: same-origin`），运维面板内联脚本拆出 `/app/theme.js`、`/app/boot-guard.js`，内联 `onerror`/`onload` 改事件委托；`http.Server` 增加 `IdleTimeout` 90s 回收空闲连接；备份目录 0750、备份文件 0600；② 性能与并发——`/health/deep` 数据库探活改单飞（并发请求共用一次 `SELECT 1`，不再误报 503）；默认探测并发 `LIME_PROBE_WORKERS` 2→4；封面生成锁只包解码/渲染/写文件，查候选与已有文件在锁外并做双重检查；settings 表读内存缓存（写穿透、迁移结束清空）；③ context 全链路取消——store 全部查询/写入/事务/批量写入带 `ctx`（客户端断开、请求取消、停机时 SQLite 查询与写事务立即中止），API 传 `r.Context()`，扫描/探测/刮削/定时任务/备份传进程 ctx，`cmd/lime/main.go` 拆出启动辅助函数与可被 ctx 停止的周期协程；④ 运维面板工程化——6516 行单文件 `app.js` 拆为 `/web/ops/` 下 19 个 ES modules（共享可变状态收进 `core.js` 的 `rt`，入口 `app.js` 只 `import './ops/main.js'`；镜像构建给模块 URL 注入 `?v=` 保持 immutable 缓存），新增 `tools/ops-smoke/smoke.mjs` 无头浏览器冒烟（登录 + 11 个路由 + 系统标签 + 用户详情 + 日志筛选）；⑤ 媒体端与运维体验——搜索防抖 300ms、列表短期缓存、日志服务端筛选（`level`/`component`/`q`/`after`）与导出、任务面板增量更新、日志自动跟随、统一 `confirmDialog` 与设置未保存离开提示；静态资源 `style.css?v=157`、`app.js?v=159`、`/app/app.js?v=40` |
 | v1.24.8 | 首次打开即完整媒体信息：`PlaybackInfo` 等待首选片源首次 ffprobe 的上限由 800ms 放宽到 3s（与默认 `LIME_PROBE_SYNC_WAIT` 一致），详情接口 `GET /Items/{id}` 对未探测片源最多同步等待 2s，探测完成后重新读取条目 / 片源 / 轨道并刷新 `DateModified` / `DateLastSaved`；两者只在片源首次探测时等待一次，已探测过的片源直接返回，不影响后续起播与翻页；修复 115 等云盘片源 ffprobe 约 1~2s 时首次详情与播放响应只有文件名解析的基础轨道、SenPlayer 等客户端缓存后不再重取的问题；新增 `item detail probe wait` 慢等待日志 |
