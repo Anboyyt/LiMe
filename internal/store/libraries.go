@@ -20,6 +20,31 @@ type Library struct {
 
 var ErrLibraryPathExists = errors.New("library path already exists")
 
+// LibraryPathOverlapError 表示路径与已有库路径存在父子包含关系（同一库内互相包含时 Library 为空）。
+type LibraryPathOverlapError struct {
+	Library string
+	Path    string
+	NewPath string
+}
+
+func (e *LibraryPathOverlapError) Error() string {
+	if e.Library == "" {
+		return "同一媒体库里的文件夹不能互相包含：" + e.Path + " 与 " + e.NewPath
+	}
+	return "路径与媒体库「" + e.Library + "」的文件夹重叠：" + e.Path + " 与 " + e.NewPath
+}
+
+// pathContains 判断 parent 是否等于或包含 child（按路径分隔符边界比较）。
+func pathContains(parent, child string) bool {
+	if parent == child {
+		return true
+	}
+	if parent == string(filepath.Separator) {
+		return strings.HasPrefix(child, parent)
+	}
+	return strings.HasPrefix(child, parent+string(filepath.Separator))
+}
+
 func normalizePaths(paths []string) []string {
 	seen := make(map[string]bool, len(paths))
 	out := make([]string, 0, len(paths))
@@ -38,26 +63,65 @@ func normalizePaths(paths []string) []string {
 	return out
 }
 
-// checkPathConflicts 检查路径是否已被其他库占用。
+// CountLibraryItems 返回媒体库里现有的条目数。
+func (d *DB) CountLibraryItems(ctx context.Context, libraryID string) (int, error) {
+	var n int
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE library_id = ?`, libraryID).Scan(&n)
+	return n, err
+}
+
+type existingLibraryPath struct{ path, name string }
+
+func (d *DB) existingLibraryPaths(ctx context.Context, excludeID string) ([]existingLibraryPath, error) {
+	rows, err := d.QueryContext(ctx,
+		`SELECT lp.path, COALESCE(l.name, '')
+		   FROM library_paths lp LEFT JOIN libraries l ON l.id = lp.library_id
+		  WHERE lp.library_id <> ?`, excludeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []existingLibraryPath
+	for rows.Next() {
+		var e existingLibraryPath
+		if err := rows.Scan(&e.path, &e.name); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// checkPathConflicts 检查路径是否已被其他库占用或与其它文件夹互相包含。
 func (d *DB) checkPathConflicts(ctx context.Context, paths []string, excludeID string) error {
-	if len(paths) == 0 {
+	norm := normalizePaths(paths)
+	if len(norm) == 0 {
 		return nil
 	}
-	q := `SELECT COUNT(*) FROM library_paths WHERE path IN (` + placeholders(len(paths)) + `)`
-	args := make([]any, 0, len(paths)+1)
-	for _, p := range paths {
-		args = append(args, p)
+	for i := 0; i < len(norm); i++ {
+		for j := i + 1; j < len(norm); j++ {
+			if pathContains(norm[i], norm[j]) || pathContains(norm[j], norm[i]) {
+				return &LibraryPathOverlapError{Path: norm[i], NewPath: norm[j]}
+			}
+		}
 	}
-	if excludeID != "" {
-		q += ` AND library_id <> ?`
-		args = append(args, excludeID)
-	}
-	var n int
-	if err := d.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+	existing, err := d.existingLibraryPaths(ctx, excludeID)
+	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return ErrLibraryPathExists
+	for _, np := range norm {
+		for _, e := range existing {
+			if e.path == np {
+				return ErrLibraryPathExists
+			}
+		}
+	}
+	for _, np := range norm {
+		for _, e := range existing {
+			if pathContains(e.path, np) || pathContains(np, e.path) {
+				return &LibraryPathOverlapError{Library: e.name, Path: e.path, NewPath: np}
+			}
+		}
 	}
 	return nil
 }

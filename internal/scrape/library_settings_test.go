@@ -255,3 +255,47 @@ func TestScrapeItemsAutoSkipsDisabledLibrary(t *testing.T) {
 		t.Fatalf("manual scrape overview = %q", off.Overview)
 	}
 }
+
+// 「补全本库缺失信息」只处理缺字段/缺图的条目，完整条目不重新请求 TMDB。
+func TestScrapeLibraryMissingOnlyTouchesGaps(t *testing.T) {
+	st := newScrapeStub(t, map[string]string{
+		"/movie/1": `{"id":1,"title":"补全影片","overview":"新简介","poster_path":"","backdrop_path":""}`,
+		"/movie/2": `{"id":2,"title":"完整影片","overview":"不该被请求","poster_path":"","backdrop_path":""}`,
+	})
+	s, db, _ := newLibraryScrapeEnv(t, st)
+	ctx := context.Background()
+	for _, it := range []*store.Item{
+		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "缺简介", TmdbID: "1"},
+		{ID: "m2", LibraryID: "lib", ParentID: "lib", Type: store.TypeMovie, Name: "完整", TmdbID: "2"},
+	} {
+		if err := db.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE items SET overview='已有简介', image_path='images/m2-primary.jpg',
+	   backdrop_path='images/m2b.jpg', genres='["剧情"]', community_rating=8, production_year=2020
+	 WHERE id='m2'`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.ScrapeLibraryMissing("lib")
+	if err != nil {
+		t.Fatalf("ScrapeLibraryMissing: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("scraped = %d, want 1", n)
+	}
+	if _, ok := st.detailRequest("/movie/2"); ok {
+		t.Fatal("complete item should not be requested")
+	}
+	if _, ok := st.detailRequest("/movie/1"); !ok {
+		t.Fatal("gap item should be requested")
+	}
+	got, _ := db.GetItem(ctx, "m1")
+	if got.Overview != "新简介" {
+		t.Fatalf("m1 overview = %q", got.Overview)
+	}
+	kept, _ := db.GetItem(ctx, "m2")
+	if kept.Overview != "已有简介" {
+		t.Fatalf("complete item changed: %q", kept.Overview)
+	}
+}

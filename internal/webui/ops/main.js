@@ -375,6 +375,12 @@ $('#pwCancel').addEventListener('click', closePwModal);
 $('#dirPick').addEventListener('click', () => {
   if (rt.dirState && rt.dirState.path) addLibPath(rt.dirState.path);
 });
+const dirPickContinue = $('#dirPickContinue');
+if (dirPickContinue) {
+  dirPickContinue.addEventListener('click', () => {
+    if (rt.dirState && rt.dirState.path) addLibPath(rt.dirState.path, { keepOpen: true });
+  });
+}
 $('#dirUp').addEventListener('click', async () => {
   if (!rt.dirState) return;
   // 一直可以退到根目录，方便选择 /资料库 这类自定义挂载点。

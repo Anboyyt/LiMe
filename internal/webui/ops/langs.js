@@ -37,6 +37,13 @@ export const POSTER_LANGUAGES = [
   ['pt', '葡萄牙文'],
   ['th', '泰文'],
   ['hi', '印地语'],
+  ['ar', '阿拉伯文'],
+  ['id', '印尼文'],
+  ['tr', '土耳其文'],
+  ['pl', '波兰文'],
+  ['nl', '荷兰文'],
+  ['sv', '瑞典文'],
+  ['vi', '越南文'],
 ];
 
 export function metadataLangLabel(code) {

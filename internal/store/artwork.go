@@ -148,6 +148,7 @@ WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
        OR (art_missing = 1 AND art_checked_at < ?)
        OR (art_missing = 0 AND art_checked_at < ?))
   AND id > ?
+  `+sqlNotAutoScrapeOff+`
 ORDER BY id LIMIT ?`,
 		TypeMovie, TypeSeries, noSourceBefore, retryBefore, afterID, limit)
 	if err != nil {
@@ -175,7 +176,8 @@ WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
   AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')
   AND (art_checked_at = 0
        OR (art_missing = 1 AND art_checked_at < ?)
-       OR (art_missing = 0 AND art_checked_at < ?))`,
+       OR (art_missing = 0 AND art_checked_at < ?))
+  `+sqlNotAutoScrapeOff+``,
 		TypeMovie, TypeSeries, noSourceBefore, retryBefore).Scan(&n)
 	return n, err
 }

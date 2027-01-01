@@ -19,6 +19,7 @@ func (d *DB) BackdropBackfillItems(ctx context.Context) ([]BackdropItem, error) 
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND backdrop_locked = 0
+		    `+sqlNotAutoScrapeOff+`
 		  ORDER BY CASE type WHEN ? THEN 0 ELSE 1 END, id`,
 		TypeMovie, TypeSeries, TypeSeries)
 	if err != nil {
@@ -65,6 +66,7 @@ func (d *DB) BackdropBackfillItemsPage(ctx context.Context, afterID string, limi
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND backdrop_locked = 0
+		    `+sqlNotAutoScrapeOff+`
 		    AND id > ?
 		  ORDER BY id LIMIT ?`,
 		TypeMovie, TypeSeries, afterID, limit)
@@ -90,7 +92,8 @@ func (d *DB) CountBackdropBackfillItems(ctx context.Context) (int, error) {
 	err := d.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
-		    AND backdrop_locked = 0`,
+		    AND backdrop_locked = 0
+		    `+sqlNotAutoScrapeOff+``,
 		TypeMovie, TypeSeries).Scan(&n)
 	return n, err
 }

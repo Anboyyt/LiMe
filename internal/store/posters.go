@@ -147,6 +147,8 @@ func (d *DB) posterBackfillItemsPage(ctx context.Context, libraryID, afterID str
 	if libraryID != "" {
 		query += ` AND library_id = ?`
 		args = append(args, libraryID)
+	} else {
+		query += sqlNotAutoScrapeOff
 	}
 	query += ` ORDER BY id LIMIT ?`
 	args = append(args, limit)
@@ -190,6 +192,8 @@ func (d *DB) countPosterBackfillItems(ctx context.Context, libraryID string) (in
 	if libraryID != "" {
 		query += ` AND library_id = ?`
 		args = append(args, libraryID)
+	} else {
+		query += sqlNotAutoScrapeOff
 	}
 	var n int
 	err := d.QueryRowContext(ctx, query, args...).Scan(&n)

@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.26.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.27.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -309,13 +309,17 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 - 点「+ 添加媒体库」弹出表单：先选内容类型（电影 / 剧集 / 混合 / 自动识别），
   填名称后点「+ 添加文件夹」；目录浏览器会直接列出容器内已挂载的文件夹（bind mount），
   支持面包屑逐级进入子目录，也可以手动输入路径（如 `/资料库`）；
-  重复添加或已属于其它媒体库的文件夹会提示并拒绝
-- 「高级设置」里每一项都可选择「跟随全局（当前：…）」或单独覆盖：海报语言
-  （原语言 / 无字优先 / 指定语言，最多 3 个按顺序回退）、元数据语言、
-  自动刮削、单集封面策略、封面样式、实时监控、合集折叠、默认剧集视图
-- 编辑弹窗会显示当前生效摘要，并可一键「重下本库海报」（只替换 TMDB 海报，
-  手动上传的封面不会动）或「重新刮削本库」（不受单库自动刮削开关限制）
-- 列表每行显示该库生效设置（单独覆盖的项高亮），路径过长自动截断并悬停显示完整路径
+  重复添加或与已有文件夹重叠（包含父子目录）的文件夹会提示并拒绝；支持「选择并继续」
+  连续添加多个文件夹，当前目录没有视频文件时会给出提示，编辑时首个路径失效会自动回到默认目录
+- 「高级设置」折叠区里每一项都可选择「跟随全局（当前：…）」或单独覆盖：海报语言
+  （原语言 / 无字优先 / 指定语言，最多 3 个按顺序回退，19 种语言）、元数据语言、
+  自动刮削、单集封面策略、封面样式、实时监控、合集折叠、默认剧集视图；标题旁显示
+  「已单独覆盖 N 项」，可一键「全部恢复跟随全局」
+- 编辑弹窗会显示当前生效摘要，并可一键「补全缺失」（只补缺简介 / 海报 / 背景图 /
+  类型 / 评分的条目）、「重下本库海报」（只替换 TMDB 海报，手动上传的封面不会动）
+  或「重新刮削本库」（不受单库自动刮削开关限制）；改语言保存后会提示并可立即重刮
+- 列表每行显示该库生效设置（单独覆盖的项高亮）、最近一次扫描时间 / 条数 / 错误，
+  扫描中显示「扫描中…」并禁用扫描按钮；路径过长自动截断并悬停显示完整路径
 - 新目录要先在 `docker-compose.yml` 的 `volumes` 里挂载，再回来添加；
   新增库只扫描这个库，不会全量重扫
 - 删除库会级联删除库内条目和播放记录，面板会二次确认
@@ -1032,10 +1036,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.26.0**。
+当前版本 **v1.27.0**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.27.0 | 媒体库管理打磨（v1.26.0 后续优化）：① 修复面板「媒体库 → 条目列表」因缺少 `TYPE_LABEL` / `fmtTicks` 导入导致的 JS 报错；② 保存单库设置时只在实时监控 / 封面样式真正变化时才重建监听或预生成封面，新建库全部跟随全局时不再发空设置请求；③ 全局实时监控改为总开关，全局关闭时单库「开启」不生效（面板只提供跟随 / 关闭并提示）；④ 已有「指定语言」海报偏好按原样回显、空位保持不选，仅切到指定语言且原来为空时补默认；⑤ 全局海报 / 背景图 / 缺图回填候选查询排除关闭「自动刮削」的库（按库手动维护不受限）；⑥ 改内容类型且库内有条目时二次确认并触发一次重扫；⑦ 路径冲突新增父子目录重叠检测（同库内也检测），API 返回 409 并带具体库名，前端同步拦截；⑧ `GET /web/api/libraries` 增加 `Scanning` / `ScanBusy` / `LastScan` / `ScrapeRunning` / `PosterRunning`，扫描器按库持久化最近一次扫描结果，列表显示「扫描中…」与上次扫描摘要并定时刷新；⑨ 新增「补全缺失」维护动作（`POST /web/api/libraries/{id}/scrape?missing=1`，只处理缺简介 / 海报 / 背景图 / 类型 / 评分的条目）与按钮运行态，改语言保存后提示并可一键重刮本库；⑩ 高级设置改为折叠区并显示已单独覆盖 N 项、一键恢复跟随全局，自动刮削文案统一，海报语言补齐 ar / id / tr / pl / nl / sv / vi 共 19 种，建库 / 改路径 / 删库同步清筛选缓存并重载实时监控，目录选择器新增「选择并继续」、无视频文件提示、失效首路径自动回退，保存防双击、关闭有改动二次确认；静态资源 `style.css?v=159`、`app.js?v=162` |
 | v1.26.0 | 媒体库设置与 Emby 式添加弹窗：① 元数据语言与海报语言解耦——全局「元数据语言」（默认 `zh-CN`，`LIME_TMDB_LANGUAGE` 兜底，21 种带地区代码）控制标题 / 简介 / 演员名 / 类型名 / Logo；「默认海报语言」只作用于电影 / 剧集海报，支持「原语言」「无字优先」「指定语言（最多 3 个按顺序回退）」；TMDB 详情按库传 `language`，图片按偏好传 `include_image_language`（原语言 / 无字请求全量图片后本地按 `original_language` 挑选），回退链：目标语言 → 无字 → 原语言 → 英文 → 任意，同级按评分与宽度；背景图 / Logo / 剧照不受影响；② 单库覆盖设置（迁移 `0085_library_settings.sql`，key/value 表 + 整表内存缓存 + 删库级联失效）——元数据语言、海报语言、自动刮削、单集封面策略（剧照 / 继承剧集海报）、封面样式（`collage`/`minimal`/`latest`）、实时监控、合集折叠、默认剧集视图，空值即跟随全局；`GET /web/api/libraries` 每库返回 `Settings` 与 `Effective` 生效摘要；`PUT /web/api/libraries/{id}/settings` 校验保存；`GET /web/api/ui-config?libraryId=` 返回按库剧集视图；③ 按库维护动作——`POST /web/api/libraries/{id}/posters/refresh` 只重下本库海报（跳过手动锁定封面、与其它图片任务互斥），`POST /web/api/libraries/{id}/scrape` 重新刮削本库（不受自动刮削开关限制，记录为刮削任务）；新入库自动刮削与全量 / 每日刮削跳过关闭自动刮削的库，手动识别与失败重试不受限制；实时监控按库重建监听，封面预生成按库样式判断；④ 运维面板「媒体库管理」改为 Emby 式：常驻表单改弹窗（内容类型卡片、文件夹区、高级设置折叠区，每项提示「跟随全局（当前：…）」，编辑时显示生效摘要与维护按钮），目录浏览器带面包屑、截断提示、已选标记、重复 / 归属其它库提示，列表显示每库生效摘要与路径截断 tooltip、空状态引导；系统页新增「语言与海报」面板；静态资源 `style.css?v=158`、`app.js?v=161`、`/app/app.js?v=43`；新增 `internal/tmdb/poster_lang.go`、`internal/store/library_settings.go`、`internal/scrape/{env_settings,library_actions}.go`、`internal/api/library_settings.go` 与对应单测 |
 | v1.25.1 | 修追剧日历点击进入详情页空白：前端读错日历条目字段名（`SeriesId` 写成 `SeriesID`），跳转变成 `#/item/undefined`；已修正卡片与「新到货」横幅两处跳转链接，静态资源 `/app/app.js?v=42` |
 | v1.25.0 | 六个玩法功能：① 抽片机 / 盲盒——`GET /web/api/random`（按媒体库、类型、分类、年份、评分过滤，`COUNT` + 随机 `OFFSET` 等概率抽样，避开最近 20 部，不做 `ORDER BY RANDOM()` 全表排序；分级过滤兜底），首页「玩法」卡片与随机弹层（老虎机 16 帧滚动、盲盒先揭晓后看详情、再来一部）；② 追剧日历与 `.ics` 订阅——迁移 `0084_fun_features.sql` 新增 `watch_daily` / `watch_hourly` / `watch_items` / `series_air` 四张表；TMDB 剧集刮削时顺手记录 `next_episode_to_air` / `last_episode_to_air`（`tmdb.TVEpisodeAir`、`scrape.RefreshSeriesAir`）；`GET /web/api/calendar` 返回在追剧集（收藏或看过任一集）的下一集 / 最近一集，本地已有对应单集则标「已入库 / 已可看」，近两周播出的标「新到货」，缺失或超 12 小时的在后台单飞节流刷新（每次最多 30 部、2 并发、60 秒超时，前端刷新中 3 秒轮询）；`GET /web/api/calendar.ics` 输出 RFC 5545 全天事件；③ 观影年报——`saveProgress` 写库前按会话位置差累计观看时长（心跳单步最多 90 秒、停止最多 10 分钟，防拖动误计；首次标记已播记一次「看完」），`GET /web/api/report?year=` 汇总年度总时长 / 天数 / 看完数 / 最长与当前连看 / 凌晨时段 / 热力图每日数据 / 24 小时分布 / 类型与年代口味 / 看得最多的 8 部 / 六枚徽章（启程、百部达成、连看一周、夜猫子、类型收集家、追剧狂魔），前端 Canvas 导出 1080×1920 海报 PNG；④ AI 找片——设置页新增「AI 找片」面板（`ai_search_enabled` / `ai_search_base_url` / `ai_search_api_key` / `ai_search_model`，Key 掩码展示、占位符不回写、可清空，地址校验 http/https），`POST /web/api/ai/search` 用 `response_format: json_object` 解析 `keywords / type / genres / year_from / year_to / min_rating / person`，校验归一后按关键词逐个查本地库合并去重，再按年份、评分、库权限与分级过滤，按评分与年份排序最多 36 条；未配置返回 400、上游失败 502，`/web/api/ui-config` 暴露 `AISearchEnabled`；⑤ 分享卡片——`POST /web/api/share/{itemId}` 用持久化的 `share_secret` 做 HMAC-SHA256 签名生成 `/share/<id>?k=...` 公开只读页，输出 `og:title/description/url/image` 与 `twitter:card`，转义全部字段、单集无图回退剧集海报、签名常量时间比较、无效 403；⑥ 一起看——内存房间 `togetherHub`（5 位房间号、最多 16 人、4 小时空房回收），`POST /web/api/together/rooms` 建房、`GET /web/api/together/rooms/{code}` 查房、`GET /web/api/together/ws?room=&token=` 自研 WebSocket；主持人播放/暂停/拖动同步（`sync` 消息）、`resync` 单发状态、`ping/pong` 保活（80 秒读超时）、聊天清洗控制字符限 300 字，主持人离开自动移交下一位、满员拒绝、成员不能改播放状态；前端按 `updatedAt` 推算应播位置偏差超 1.5 秒才跳转，自动播放被浏览器拦截时显示点按按钮；⑦ PWA——`GET /manifest.webmanifest`（standalone、品牌图标 any/maskable）、`GET /sw.js`（`Service-Worker-Allowed: /`，仅满足可安装条件、不做离线缓存），入口页加 manifest 与 apple-touch 元信息；⑧ 首页 Hero 背景 9 秒自动轮播（`prefers-reduced-motion` 或页面隐藏时暂停）；静态资源 `/app/app.css?v=46`、`/app/app.js?v=41`、`style.css?v=157`、`app.js?v=160`；新增 `internal/store/{watch_stats,random,series_air}.go`、`internal/api/handlers_{random,calendar,report,ai,share,together,pwa}.go` 与 `fun_features_test.go`、store 侧 `fun_features_test.go` |

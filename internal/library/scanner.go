@@ -84,6 +84,8 @@ type Scanner struct {
 	lastError    string
 
 	curLibrary   string
+	curLibraryID string
+	libScans     map[string]LibScanStatus
 	scanCurrent  int // 已处理的结果数（成功写入；失败另计）
 	scanTotal    int // 本轮候选文件数，遍历完成后才有值
 	scanPhase    string
@@ -154,6 +156,7 @@ type Status struct {
 	LastDurationMs int64  `json:"LastDurationMs,omitempty"`
 	LastError      string `json:"LastError"`
 	Library        string `json:"Library"`
+	LibraryID      string `json:"LibraryID,omitempty"`
 	Mode           string `json:"Mode,omitempty"`
 	Current        int    `json:"Current"`
 	Total          int    `json:"Total"`
@@ -171,6 +174,79 @@ type Status struct {
 	// 两者都会写进 settings，重启后仍能查看，不依赖日志是否被轮转掉。
 	NFOApplied    int             `json:"NFOApplied,omitempty"`
 	FailedReasons []FailureReason `json:"FailedReasons,omitempty"`
+}
+
+// LibScanStatus 是某个媒体库最近一次扫描的结果，持久化在 settings 里供面板列表展示。
+type LibScanStatus struct {
+	Started  int64  `json:"Started"`
+	Finished int64  `json:"Finished"`
+	Count    int    `json:"Count"`
+	Error    string `json:"Error,omitempty"`
+	Canceled bool   `json:"Canceled,omitempty"`
+	Fast     bool   `json:"Fast,omitempty"`
+}
+
+const libScanStatusKey = "scan_lib_status"
+
+func (s *Scanner) loadLibScans() {
+	raw, err := s.db.GetSetting(context.Background(), libScanStatusKey)
+	if err != nil || raw == "" {
+		return
+	}
+	m := map[string]LibScanStatus{}
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return
+	}
+	s.mu.Lock()
+	s.libScans = m
+	s.mu.Unlock()
+}
+
+func (s *Scanner) recordLibScan(libID string, st LibScanStatus) {
+	if libID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.libScans == nil {
+		s.libScans = map[string]LibScanStatus{}
+	}
+	s.libScans[libID] = st
+	raw, err := json.Marshal(s.libScans)
+	s.mu.Unlock()
+	if err == nil {
+		_ = s.db.SetSetting(context.Background(), libScanStatusKey, string(raw))
+	}
+}
+
+// ForgetLibrary 删除已删除媒体库的扫描记录。
+func (s *Scanner) ForgetLibrary(libID string) {
+	s.mu.Lock()
+	if _, ok := s.libScans[libID]; !ok {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.libScans, libID)
+	raw, err := json.Marshal(s.libScans)
+	s.mu.Unlock()
+	if err == nil {
+		_ = s.db.SetSetting(context.Background(), libScanStatusKey, string(raw))
+	}
+}
+
+// LibScanStatus 返回指定媒体库最近一次扫描结果。
+func (s *Scanner) LibScanStatus(libID string) (LibScanStatus, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.libScans[libID]
+	return st, ok
+}
+
+// libScanErrText 把扫描错误转成面板展示文本；用户主动取消不算错误。
+func libScanErrText(err error) string {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	return err.Error()
 }
 
 func (s *Scanner) setLastError(msg string) {
@@ -205,6 +281,7 @@ func (s *Scanner) Status() Status {
 		LastDurationMs: durationMs(s.lastDuration),
 		LastError:      s.lastError,
 		Library:        s.curLibrary,
+		LibraryID:      s.curLibraryID,
 		Mode:           s.scanMode,
 		Current:        s.scanCurrent + failed,
 		Total:          s.scanTotal,
@@ -286,6 +363,7 @@ func New(db *store.DB, log *slog.Logger) *Scanner {
 		fails:   newFailureTracker(),
 	}
 	s.loadScanStatus()
+	s.loadLibScans()
 	return s
 }
 
@@ -470,6 +548,7 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		s.running = false
 		s.cancel = nil
 		s.canceled = stopped
+		s.curLibraryID = ""
 		s.lastFinished = time.Now().Unix()
 		s.lastCount = total
 		errMsg := s.lastError
@@ -519,6 +598,14 @@ func (s *Scanner) scanAll(fast bool) (int, error) {
 		}
 		start := time.Now()
 		n, err := s.scanLibrary(ctx, lib, fast)
+		s.recordLibScan(lib.ID, LibScanStatus{
+			Started:  start.Unix(),
+			Finished: time.Now().Unix(),
+			Count:    n,
+			Fast:     fast,
+			Canceled: errors.Is(err, context.Canceled) || ctx.Err() != nil,
+			Error:    libScanErrText(err),
+		})
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				break
@@ -609,6 +696,7 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		s.running = false
 		s.cancel = nil
 		s.canceled = stopped
+		s.curLibraryID = ""
 		s.lastFinished = time.Now().Unix()
 		s.lastCount = total
 		errMsg := s.lastError
@@ -644,6 +732,14 @@ func (s *Scanner) scanLibraryID(id string, fast bool) (int, error) {
 		label = "增量扫描《" + lib.Name + "》"
 	}
 	n, err := s.scanLibrary(ctx, lib, fast)
+	s.recordLibScan(lib.ID, LibScanStatus{
+		Started:  startedAt,
+		Finished: time.Now().Unix(),
+		Count:    n,
+		Fast:     fast,
+		Canceled: errors.Is(err, context.Canceled) || ctx.Err() != nil,
+		Error:    libScanErrText(err),
+	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			total = n
@@ -890,6 +986,9 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 先清空上一轮的数字，再去做快照；大库的 SourceSnapshotHashed
 	// 也可能跑几秒，期间面板不应该还显示上一轮的进度。
 	s.resetProgress(lib.Name, scanModeName(fast))
+	s.mu.Lock()
+	s.curLibraryID = lib.ID
+	s.mu.Unlock()
 
 	// 快速模式先取已有片源的 mtime/size，遍历时据此跳过未变化文件。
 	var known map[uint64]store.SourceStub

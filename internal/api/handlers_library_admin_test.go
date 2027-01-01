@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"lime/internal/config"
@@ -22,19 +23,26 @@ func TestBrowseLibraryDirs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "文件.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "影片.mkv"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	rr := f.do(http.MethodGet, "/web/api/browse?path="+root, nil, f.adminTok)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("browse = %d: %s", rr.Code, rr.Body.String())
 	}
 	var out struct {
-		Dirs []struct{ Name, Path string }
+		Dirs       []struct{ Name, Path string }
+		MediaFiles int
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Dirs) != 2 || out.Dirs[0].Name != "剧集" || out.Dirs[1].Name != "电影" {
 		t.Fatalf("dirs = %+v", out.Dirs)
+	}
+	if out.MediaFiles != 1 {
+		t.Fatalf("MediaFiles = %d, want 1", out.MediaFiles)
 	}
 }
 
@@ -172,5 +180,30 @@ func TestLibraryAdminAPI(t *testing.T) {
 	rr = f.do(http.MethodDelete, "/web/api/libraries/"+lib.ID, nil, f.adminTok)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestLibraryPathOverlapAPI(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "sub")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.LibraryRoots = []string{parent}
+	})
+	if rr := f.do(http.MethodPost, "/web/api/libraries", map[string]string{
+		"Name": "主库", "Path": parent, "Kind": "mixed",
+	}, f.adminTok); rr.Code != http.StatusCreated {
+		t.Fatalf("create parent = %d: %s", rr.Code, rr.Body.String())
+	}
+	rr := f.do(http.MethodPost, "/web/api/libraries", map[string]string{
+		"Name": "子库", "Path": child, "Kind": "movies",
+	}, f.adminTok)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("create child = %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "主库") {
+		t.Fatalf("conflict body should mention library name: %s", rr.Body.String())
 	}
 }

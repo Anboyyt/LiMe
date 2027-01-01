@@ -7,6 +7,10 @@ import (
 )
 
 // 按媒体库覆盖的设置键。value 为空串表示删除该键、跟随全局。
+// sqlNotAutoScrapeOff 排除已关闭「自动刮削」媒体库的条目，
+// 用于全局后台回填（海报/背景图/缺图）；手动按库维护不受限制。
+const sqlNotAutoScrapeOff = ` AND COALESCE(library_id, '') NOT IN (SELECT library_id FROM library_settings WHERE key = 'auto_scrape' AND value = 'off') `
+
 const (
 	LibSettingMetadataLanguage = "metadata_language" // 如 en-US、ja-JP
 	LibSettingPosterLanguage   = "poster_language"   // original / textless / zh,ja

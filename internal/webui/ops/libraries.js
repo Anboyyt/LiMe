@@ -1,7 +1,7 @@
 // 媒体库管理、拖动排序、文件夹选择、媒体库/搜索列表
 // 由 app.js 拆分而来；跨模块共享的可变运行时状态见 core.js 的 rt。
 
-import { $, api, esc, rt, state, toast } from './core.js';
+import { $, TYPE_LABEL, api, esc, fmtTicks, rt, state, toast } from './core.js';
 import { ensureStats, isAdmin } from './auth.js';
 import {
   METADATA_LANGUAGES, POSTER_LANGUAGES, metadataLangLabel, posterCodesOf,
@@ -28,6 +28,48 @@ function libSettingsOf(lib) {
   return (lib && lib.Settings) || {};
 }
 
+function hasLibOverrides(lib) {
+  const st = libSettingsOf(lib);
+  return Object.values(st).some((v) => v !== '' && v != null);
+}
+
+function normPath(p) {
+  const s = String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  return s || '/';
+}
+
+// pathOverlap 判断两个文件夹相同或互相包含（父目录 / 子目录）。
+function pathOverlap(a, b) {
+  a = normPath(a);
+  b = normPath(b);
+  if (a === b) return true;
+  if (a === '/') return true;
+  return b.startsWith(a + '/') || a.startsWith(b + '/');
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function shortTime(unix) {
+  if (!unix) return '';
+  const d = new Date(unix * 1000);
+  return `${d.getMonth() + 1}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function libScanNote(lib) {
+  if (lib.Scanning) return '<div class="lib-scan-note is-on">扫描中…</div>';
+  const ls = lib.LastScan;
+  if (!ls || (!ls.Finished && !ls.Started)) return '';
+  let text = `上次扫描 ${shortTime(ls.Finished || ls.Started)}`;
+  if (ls.Count > 0) text += ` · ${ls.Count} 条`;
+  if (ls.Canceled) text += ' · 已取消';
+  if (ls.Error) text += ` · ${ls.Error}`;
+  const title = (ls.Error ? `上次扫描失败：${ls.Error}\n` : '') +
+    `开始 ${shortTime(ls.Started)}，结束 ${shortTime(ls.Finished)}`;
+  return `<div class="lib-scan-note${ls.Error ? ' is-err' : ''}" title="${esc(title)}">${esc(text)}</div>`;
+}
+
 // 点「编辑」后弹窗打开并聚焦名称输入框；旧的表单滚动逻辑保留给外部调用。
 export function focusLibForm() {
   const modal = $('#libModal');
@@ -50,14 +92,20 @@ function libKindCards(kind) {
     </button>`).join('');
 }
 
-function posterLangSelectsHtml(pref) {
-  const codes = posterCodesOf(pref);
-  const seed = [codes[0] || 'zh', codes[1] || 'en', codes[2] || ''];
+function posterLangSelectsHtml(pref, globalPoster) {
+  const stored = String(pref || '').trim();
+  const hasCodes = !!stored && posterModeOf(stored) === 'codes';
+  const codes = hasCodes ? posterCodesOf(stored) : [];
+  // 已有「指定语言」偏好时按原样显示、空位保持「不选」，不再偷偷补英文；
+  // 只有原来没设置指定语言、切到「指定语言」时才用全局/默认列表填充。
+  const seed = hasCodes ? [codes[0] || '', codes[1] || '', codes[2] || ''] : ['', '', ''];
+  const defCodes = posterModeOf(globalPoster) === 'codes' ? posterCodesOf(globalPoster) : [];
+  const fallback = defCodes.length ? defCodes : ['zh', 'en'];
   const build = (idx) => {
     const items = [['', '不选']].concat(POSTER_LANGUAGES);
     return `<select id="libPosterLang${idx + 1}" title="第 ${idx + 1} 优先级">${optionsHTML(items, seed[idx])}</select>`;
   };
-  return `<div class="lib-poster-langs" id="libPosterLangRow">
+  return `<div class="lib-poster-langs" id="libPosterLangRow" data-default="${esc(fallback.join(','))}">
     <span class="muted">首选</span>${build(0)}
     <span class="muted">次选</span>${build(1)}
     <span class="muted">备选</span>${build(2)}
@@ -94,10 +142,22 @@ function libModalHTML(edit, g) {
   ];
   const coverOpts = [['', `跟随全局（${COVER_STYLE_LABEL[g.cover] || '斜角海报墙'}）`]]
     .concat(['collage', 'minimal', 'latest'].map((k) => [k, COVER_STYLE_LABEL[k]]));
-  const realtimeOpts = [
-    ['', `跟随全局（${g.realtime ? '开启' : '关闭'}）`],
-    ['on', '开启'],
-    ['off', '关闭'],
+  // 全局实时监控是总开关：全局关闭时单库只能跟随或关闭。
+  const realtimeOpts = g.realtime
+    ? [
+      ['', '跟随全局（开启）'],
+      ['on', '开启'],
+      ['off', '关闭'],
+    ]
+    : [
+      ['', '跟随全局（关闭）'],
+      ['off', '关闭该库'],
+    ];
+  const realtimeVal = g.realtime ? rawRealtime : (rawRealtime === 'off' ? 'off' : '');
+  const autoOpts = [
+    ['', '跟随全局（开启）'],
+    ['on', '开启（新入库自动刮 TMDB）'],
+    ['off', '关闭（新入库不自动刮 TMDB）'],
   ];
   const groupOpts = [
     ['', `跟随全局（${g.collectionsGroup ? '折叠显示合集' : '不折叠'}）`],
@@ -109,6 +169,13 @@ function libModalHTML(edit, g) {
     ['seasons', '按季'],
     ['episodes', '全部集数'],
   ];
+
+  const maintParts = [];
+  if (edit && edit.ScrapeRunning) maintParts.push('刮削进行中…');
+  if (edit && edit.PosterRunning) maintParts.push('海报下载中…');
+  const maintStatus = maintParts.length
+    ? esc(maintParts.join(' · '))
+    : '补全缺失只补空字段/缺图，不会重写已有完整信息';
 
   const effectiveLine = edit
     ? `<p class="muted lib-eff-line">当前生效：海报 ${esc(posterPrefLabel(eff.PosterLanguage))} · 元数据 ${esc(metadataLangLabel(eff.MetadataLanguage))} · 自动刮削 ${eff.AutoScrape === false ? '关闭' : '开启'} · 单集封面 ${eff.EpisodeStills ? '剧照' : '继承剧集海报'} · 封面 ${esc(COVER_STYLE_LABEL[eff.CoverStyle] || eff.CoverStyle || '')} · 实时监控 ${eff.RealtimeMonitor ? '开启' : '关闭'} · 合集折叠 ${eff.CollectionsGroup === false ? '关' : '开'} · 剧集视图 ${eff.SeriesView === 'episodes' ? '全部集数' : '按季'}</p>`
@@ -143,16 +210,21 @@ function libModalHTML(edit, g) {
         <p class="muted lib-hint">下拉里是容器内已挂载的根目录，也可以进入子目录或手动输入路径。新目录要先在 docker-compose 的 volumes 里挂载。</p>
       </div>
 
-      <div class="lib-adv">
-        <div class="lib-adv-head">
+      <details class="lib-adv" id="libAdv" ${state.libAdvOpen ? 'open' : ''}>
+        <summary class="lib-adv-sum">
           <span class="lib-label">高级设置</span>
+          <span class="muted lib-adv-count" id="libOverrideCount"></span>
+        </summary>
+        <div class="lib-adv-body">
+        <div class="lib-adv-tools">
           <span class="muted lib-hint">可选 · 每项都能跟随全局或单独覆盖</span>
+          <button type="button" class="link-btn" data-action="reset-lib-settings">全部恢复跟随全局</button>
         </div>
         <div class="lib-adv-grid">
           <label class="lib-field">
             <span class="lib-label">海报语言</span>
             <select id="libPosterMode">${optionsHTML(posterModeOpts, posterMode)}</select>
-            ${posterLangSelectsHtml(rawPoster)}
+            ${posterLangSelectsHtml(rawPoster, g.poster)}
             <span class="muted lib-hint">只影响电影 / 剧集海报；回退：目标语言 → 无字 → 原语言 → 英文 → 任意</span>
           </label>
           <label class="lib-field">
@@ -162,7 +234,7 @@ function libModalHTML(edit, g) {
           </label>
           <label class="lib-field">
             <span class="lib-label">自动刮削</span>
-            <select id="libAutoScrape">${optionsHTML([['', '默认（开启）'], ['off', '关闭（新入库不自动刮 TMDB）']], rawAuto)}</select>
+            <select id="libAutoScrape">${optionsHTML(autoOpts, rawAuto)}</select>
             <span class="muted lib-hint">关闭后手动识别、手动重新刮削仍可用</span>
           </label>
           <label class="lib-field">
@@ -175,7 +247,8 @@ function libModalHTML(edit, g) {
           </label>
           <label class="lib-field">
             <span class="lib-label">实时监控</span>
-            <select id="libRealtime">${optionsHTML(realtimeOpts, rawRealtime)}</select>
+            <select id="libRealtime">${optionsHTML(realtimeOpts, realtimeVal)}</select>
+            ${g.realtime ? '' : '<span class="muted lib-hint">全局实时监控已关闭（系统设置 → 基础），单库只能跟随或关闭</span>'}
           </label>
           <label class="lib-field">
             <span class="lib-label">合集折叠</span>
@@ -189,18 +262,21 @@ function libModalHTML(edit, g) {
           </label>
         </div>
         ${effectiveLine}
-      </div>
+        </div>
+      </details>
 
       ${edit ? `
       <div class="lib-maintenance">
-        <span class="muted">按当前设置维护本库：</span>
-        <button type="button" data-action="refresh-lib-posters">重下本库海报</button>
-        <button type="button" data-action="rescrape-lib">重新刮削本库</button>
+        <span class="muted">维护本库：</span>
+        <button type="button" data-action="fill-lib-missing" ${edit.ScrapeRunning ? 'disabled' : ''}>补全缺失</button>
+        <button type="button" data-action="refresh-lib-posters" ${edit.PosterRunning ? 'disabled' : ''}>重下本库海报</button>
+        <button type="button" data-action="rescrape-lib" ${edit.ScrapeRunning ? 'disabled' : ''}>重新刮削本库</button>
+        <span class="muted lib-maint-status" id="libMaintStatus">${maintStatus}</span>
       </div>` : ''}
 
       <div class="modal-actions lib-modal-actions">
         <button type="button" data-action="close-lib-modal">取消</button>
-        <button type="button" class="primary" data-action="save-lib">${edit ? '保存' : '创建并扫描'}</button>
+        <button type="button" class="primary" id="libSaveBtn" data-action="save-lib">${edit ? '保存' : '创建并扫描'}</button>
       </div>
     </div>
   </div>`;
@@ -237,7 +313,47 @@ function syncPosterLangRow() {
   const modeEl = $('#libPosterMode');
   const row = $('#libPosterLangRow');
   if (!modeEl || !row) return;
-  row.classList.toggle('hidden', modeEl.value !== 'codes');
+  const show = modeEl.value === 'codes';
+  row.classList.toggle('hidden', !show);
+  if (!show) return;
+  const sels = [1, 2, 3].map((i) => $('#libPosterLang' + i)).filter(Boolean);
+  if (sels.length && sels.every((s) => !s.value)) {
+    const def = String(row.dataset.default || 'zh,en').split(',').filter(Boolean);
+    sels.forEach((s, i) => { if (i < def.length) s.value = def[i]; });
+  }
+}
+
+// 弹窗里已单独覆盖（非空）的设置项数量，实时显示在「高级设置」标题旁。
+export function refreshLibOverrideCount() {
+  const el = $('#libOverrideCount');
+  if (!el) return;
+  const p = libSettingsPayloadFromForm();
+  const n = Object.values(p).filter((v) => v !== '' && v != null).length;
+  el.textContent = n ? `已单独覆盖 ${n} 项` : '全部跟随全局';
+}
+
+export function resetLibSettingsForm() {
+  ['#libPosterMode', '#libMetaLang', '#libAutoScrape', '#libEpisodeStills',
+    '#libCoverStyle', '#libRealtime', '#libCollectionsGroup', '#libSeriesView'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.value = '';
+  });
+  [1, 2, 3].forEach((i) => { const el = $('#libPosterLang' + i); if (el) el.value = ''; });
+  syncPosterLangRow();
+  refreshLibOverrideCount();
+  toast('已恢复为全部跟随全局，保存后生效');
+}
+
+// libFormSnapshot 记录弹窗当前表单，用于关闭时检测未保存改动。
+export function libFormSnapshot() {
+  if (!state.libModal && !state.libEdit) return '';
+  const name = ($('#libName') && $('#libName').value || '').trim();
+  const kind = ($('#libKind') && $('#libKind').value) || '';
+  return JSON.stringify({ name, kind, paths: state.libPaths || [], settings: libSettingsPayloadFromForm() });
+}
+
+export function markLibClean() {
+  state.libSnapshot = libFormSnapshot();
 }
 
 function libSummary(lib) {
@@ -252,7 +368,9 @@ function libSummary(lib) {
   if (eff.CoverStyle && eff.CoverStyle !== 'collage') {
     bits.push(`<span${lib.Settings && lib.Settings.CoverStyle ? ' class="is-custom"' : ''}>封面：${esc(COVER_STYLE_LABEL[eff.CoverStyle] || eff.CoverStyle)}</span>`);
   }
-  if (eff.RealtimeMonitor === false) bits.push('<span class="is-custom">监控关</span>');
+  if (eff.RealtimeMonitor === false && lib.Settings && lib.Settings.RealtimeMonitor === 'off') {
+    bits.push('<span class="is-custom">监控关</span>');
+  }
   if (eff.CollectionsGroup === false) bits.push('<span class="is-custom">不折叠合集</span>');
   if (eff.SeriesView === 'episodes') bits.push('<span class="is-custom">剧集：全部集数</span>');
   return bits.join('');
@@ -290,19 +408,24 @@ export async function renderLibraries() {
       : [];
   }
 
-  const rows = (libs || []).map((l) => `
+  const rows = (libs || []).map((l) => {
+    const scanDisabled = l.ScanBusy ? ' disabled' : '';
+    const scanLabel = l.Scanning ? '扫描中…' : '扫描';
+    const scanTitle = l.ScanBusy && !l.Scanning ? '已有扫描正在进行' : `扫描「${l.Name}」`;
+    return `
     <tr data-id="${esc(l.ID)}" data-sort-row>
-      <td>${esc(l.Name)}</td>
+      <td><div class="lib-name-cell">${esc(l.Name)}</div>${admin ? libScanNote(l) : ''}</td>
       <td>${esc(KIND_LABEL[l.Kind] || l.Kind)}</td>
       <td class="muted lib-path-cell" title="${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}">${esc((l.Paths && l.Paths.length ? l.Paths : [l.Path]).join(' / '))}</td>
       <td>${l.Items || 0}</td>
       ${admin ? `<td><div class="lib-summary">${libSummary(l)}</div></td>
       <td style="white-space:nowrap">
-        <button data-action="scan-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">扫描</button>
+        <button data-action="scan-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}"${scanDisabled} title="${esc(scanTitle)}">${scanLabel}</button>
         <button data-action="edit-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">编辑</button>
         <button class="danger" data-action="delete-lib" data-id="${esc(l.ID)}" data-name="${esc(l.Name)}">删除</button>
       </td>` : ''}
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 
   const table = (libs || []).length
     ? `<div class="lib-table-wrap"><table>
@@ -374,11 +497,27 @@ export async function renderLibraries() {
   const modeSel = $('#libPosterMode');
   if (modeSel) modeSel.onchange = syncPosterLangRow;
   syncPosterLangRow();
+  refreshLibOverrideCount();
+  const advEl = $('#libAdv');
+  if (advEl) {
+    advEl.addEventListener('toggle', () => { state.libAdvOpen = advEl.open; });
+  }
+  const modalCard = $('#libModal .lib-modal-card');
+  if (modalCard) modalCard.addEventListener('change', refreshLibOverrideCount);
   const libModal = $('#libModal');
   if (libModal) {
     libModal.addEventListener('click', (e) => {
       if (e.target.id === 'libModal') closeLibModal();
     });
+  }
+  // 有库正在扫描时定时刷新列表，直到扫描结束显示结果。
+  clearTimeout(rt.libScanTimer);
+  if ((libs || []).some((l) => l.Scanning)) {
+    rt.libScanTimer = setTimeout(() => {
+      if (!state.libModal && location.hash.indexOf('#/libraries') === 0) {
+        renderLibraries().catch(() => {});
+      }
+    }, 4000);
   }
   // 保存样式/文字会整块重渲染，折叠状态放 state 里，重渲染后还能保持。
   const coverPreview = $('.cover-preview');
@@ -392,10 +531,12 @@ export async function renderLibraries() {
 export async function openNewLibrary() {
   state.libModal = true;
   state.libEdit = null;
+  state.libAdvOpen = false;
   state.libDraft = { kind: 'movies', name: KIND_LABEL.movies, nameTouched: false };
   state.libPaths = [];
   await renderLibraries();
   focusLibForm();
+  markLibClean();
 }
 
 export async function openLibraryEditor(id) {
@@ -403,18 +544,26 @@ export async function openLibraryEditor(id) {
   if (!lib) return;
   state.libModal = true;
   state.libEdit = lib;
+  state.libAdvOpen = hasLibOverrides(lib);
   state.libDraft = { kind: lib.Kind, name: lib.Name, nameTouched: true };
   state.libPaths = (lib.Paths && lib.Paths.length ? lib.Paths : [lib.Path]).filter(Boolean).slice();
   await renderLibraries();
   focusLibForm();
+  markLibClean();
 }
 
-export async function closeLibModal() {
+export async function closeLibModal(force) {
   if (!state.libModal && !state.libEdit) return;
+  // 表单有改动时关闭（取消/×/Esc/点遮罩）先确认，避免误触丢失。
+  if (!force && state.libSnapshot && libFormSnapshot() !== state.libSnapshot) {
+    if (!confirm('还有未保存的修改，确定放弃？')) return;
+  }
   state.libModal = false;
   state.libEdit = null;
   state.libDraft = null;
   state.libPaths = null;
+  state.libSnapshot = '';
+  state.libAdvOpen = null;
   await renderLibraries();
 }
 // ---------- 通用拖动排序（整行按住拖：鼠标 / 触摸长按 / 触控笔） ----------
@@ -516,7 +665,7 @@ function parentDir(p) {
 
 export async function openDirPicker(start) {
   // 编辑媒体库时从它的第一个文件夹打开；不传则让后端选第一个已挂载目录。
-  rt.dirState = { path: start || '', dirs: [], truncated: false };
+  rt.dirState = { path: start || '', dirs: [], truncated: false, mediaFiles: 0, fallbackTried: false };
   $('#dirModal').classList.remove('hidden');
   await loadDirPicker();
   const focusEl = $('#dirPick') || $('#dirManual');
@@ -533,7 +682,16 @@ export async function loadDirPicker() {
     rt.dirState.path = b.Path || rt.dirState.path || '/';
     rt.dirState.dirs = b.Dirs || [];
     rt.dirState.truncated = !!b.Truncated;
+    rt.dirState.mediaFiles = b.MediaFiles || 0;
   } catch (e) {
+    if (rt.dirState.path && !rt.dirState.fallbackTried) {
+      // 编辑库时首个文件夹可能已经卸载/删除：退回默认起点，不要卡在这里。
+      rt.dirState.fallbackTried = true;
+      rt.dirState.path = '';
+      toast(e.message || '原文件夹不可访问，已回到默认目录', true);
+      await loadDirPicker();
+      return;
+    }
     toast(e.message || '读取目录失败', true);
     return;
   }
@@ -574,10 +732,15 @@ export function renderDirPicker() {
       ).join('');
   }
   const pickBtn = $('#dirPick');
-  const already = (state.libPaths || []).includes(cur);
+  const already = (state.libPaths || []).some((x) => normPath(x) === normPath(cur));
   if (pickBtn) {
     pickBtn.disabled = already;
     pickBtn.textContent = already ? '当前文件夹已添加' : '选择当前文件夹';
+  }
+  const contBtn = $('#dirPickContinue');
+  if (contBtn) {
+    contBtn.disabled = already;
+    contBtn.textContent = already ? '当前文件夹已添加' : '选择并继续';
   }
   const upBtn = $('#dirUp');
   if (upBtn) upBtn.onclick = async () => {
@@ -587,12 +750,15 @@ export function renderDirPicker() {
   };
 
   const list = $('#dirList');
-  const truncatedNote = rt.dirState.truncated
-    ? '<div class="muted dir-note">子目录超过 500 个，只显示前 500 个；可以手动输入路径跳转。</div>'
+  const notes = [];
+  if (rt.dirState.truncated) notes.push('子目录超过 500 个，只显示前 500 个；可以手动输入路径跳转。');
+  if (!rt.dirState.mediaFiles) notes.push('当前文件夹没有直接包含视频文件，可继续进入子目录，或直接选择当前文件夹。');
+  const truncatedNote = notes.length
+    ? `<div class="muted dir-note">${notes.join(' ')}</div>`
     : '';
   const rows = rt.dirState.dirs.length
     ? rt.dirState.dirs.map((d) => {
-      const selected = (state.libPaths || []).includes(d.Path);
+      const selected = (state.libPaths || []).some((x) => normPath(x) === normPath(d.Path));
       return `<div class="dir-row">
         <button type="button" class="dir-open" data-path="${esc(d.Path)}">${selected ? '✓ ' : ''}${esc(d.Name)}</button>
         <button type="button" class="dir-choose" data-path="${esc(d.Path)}" ${selected ? 'disabled' : ''}>${selected ? '已选' : '选择'}</button>
@@ -611,25 +777,38 @@ export function renderDirPicker() {
   });
 }
 
-export function addLibPath(p) {
+export function addLibPath(p, opts) {
   p = String(p || '').replace(/\/+$/, '') || '/';
   if (!state.libPaths) state.libPaths = [];
-  if (state.libPaths.includes(p)) {
+  const dup = state.libPaths.find((x) => normPath(x) === normPath(p));
+  if (dup) {
     toast('这个文件夹已经添加过了');
+    return;
+  }
+  const overlapSelf = state.libPaths.find((x) => pathOverlap(x, p));
+  if (overlapSelf) {
+    toast(`与已添加的文件夹重叠：${overlapSelf}`, true);
     return;
   }
   const other = (state.libCache || []).find((l) => {
     if (state.libEdit && l.ID === state.libEdit.ID) return false;
     const paths = (l.Paths && l.Paths.length ? l.Paths : [l.Path]).filter(Boolean);
-    return paths.includes(p);
+    return paths.some((x) => pathOverlap(x, p));
   });
   if (other) {
-    toast(`该文件夹已属于媒体库「${other.Name}」`, true);
+    const paths = (other.Paths && other.Paths.length ? other.Paths : [other.Path]).filter(Boolean);
+    const exact = paths.some((x) => normPath(x) === normPath(p));
+    const hit = paths.find((x) => pathOverlap(x, p)) || p;
+    toast(exact
+      ? `该文件夹已属于媒体库「${other.Name}」`
+      : `该文件夹与媒体库「${other.Name}」的文件夹重叠：${hit}`, true);
     return;
   }
   state.libPaths.push(p);
-  $('#dirModal').classList.add('hidden');
+  const keepOpen = !!(opts && opts.keepOpen);
+  if (!keepOpen) $('#dirModal').classList.add('hidden');
   renderLibPathList();
+  if (keepOpen) renderDirPicker();
   toast('已添加：' + p);
 }
 

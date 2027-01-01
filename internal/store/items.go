@@ -728,6 +728,29 @@ ORDER BY id LIMIT ?`, libraryID, afterID, limit)
 	return scanItemsLimited(rows, limit)
 }
 
+// ScrapeItemsWithGapsInLibrary 返回指定媒体库里元数据或图片有缺口的电影、剧集和季，
+// 用于「补全本库缺失信息」：只处理缺简介/海报/背景图/类型/评分的条目，不动完整条目。
+func (d *DB) ScrapeItemsWithGapsInLibrary(ctx context.Context, libraryID, afterID string, limit int) ([]*Item, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.QueryContext(ctx, `
+SELECT `+itemColumns+` FROM items
+WHERE library_id = ? AND type IN ('Movie', 'Series', 'Season')
+  AND tmdb_id <> '' AND tmdb_id IS NOT NULL AND id > ?
+  AND (
+    (type = 'Season' AND (overview = '' OR image_path = ''))
+    OR (type <> 'Season' AND (
+      overview = '' OR image_path = '' OR backdrop_path = ''
+      OR genres IN ('', '[]') OR community_rating <= 0 OR production_year = 0))
+  )
+ORDER BY id LIMIT ?`, libraryID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanItemsLimited(rows, limit)
+}
+
 func (d *DB) ItemsForScrape(ctx context.Context, typ string) ([]*Item, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT `+itemColumns+` FROM items

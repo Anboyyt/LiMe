@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 )
 
 func TestLibrarySettingsReadWriteAndCache(t *testing.T) {
@@ -140,5 +142,137 @@ func TestScrapeItemsInLibraryPaging(t *testing.T) {
 	}
 	if len(other) != 1 || other[0].ID != "m2" {
 		t.Fatalf("lib2 items = %+v", other)
+	}
+}
+
+func TestLibraryPathOverlapConflicts(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	if _, err := db.CreateLibrary(ctx, "主库", []string{"/strm/media"}, "mixed"); err != nil {
+		t.Fatal(err)
+	}
+	// 子目录被主库包含
+	_, err := db.CreateLibrary(ctx, "子库", []string{"/strm/media/电影"}, "movies")
+	var ov *LibraryPathOverlapError
+	if !errors.As(err, &ov) || ov.Library != "主库" {
+		t.Fatalf("child conflict err = %v", err)
+	}
+	// 父目录包含主库
+	_, err = db.CreateLibrary(ctx, "父库", []string{"/strm"}, "movies")
+	if !errors.As(err, &ov) || ov.Library != "主库" {
+		t.Fatalf("parent conflict err = %v", err)
+	}
+	// 同名前缀的兄弟目录不算重叠
+	if _, err := db.CreateLibrary(ctx, "旁库", []string{"/strm/media2"}, "movies"); err != nil {
+		t.Fatalf("sibling should be allowed: %v", err)
+	}
+	// 同一个库提交互相包含的文件夹
+	_, err = db.CreateLibrary(ctx, "自重叠", []string{"/strm/other", "/strm/other/子"}, "movies")
+	if !errors.As(err, &ov) || ov.Library != "" {
+		t.Fatalf("self overlap err = %v", err)
+	}
+	// 完全重复仍是旧错误，兼容既有调用方
+	_, err = db.CreateLibrary(ctx, "重复", []string{"/strm/media"}, "movies")
+	if !errors.Is(err, ErrLibraryPathExists) {
+		t.Fatalf("duplicate err = %v, want ErrLibraryPathExists", err)
+	}
+	n, err := db.CountLibraryItems(ctx, "主库")
+	if err != nil || n != 0 {
+		t.Fatalf("CountLibraryItems = %d, %v", n, err)
+	}
+}
+
+func TestScrapeItemsWithGapsInLibrary(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	ctx := context.Background()
+	stmts := []string{
+		`UPDATE items SET tmdb_id='11', overview='', image_path='', backdrop_path='' WHERE id='m1'`,
+		`UPDATE items SET tmdb_id='22', overview='有简介', image_path='images/a-primary.jpg',
+		   backdrop_path='images/b.jpg', genres='["剧情"]', community_rating=8, production_year=2020
+		 WHERE id='s1'`,
+		`UPDATE items SET tmdb_id='22', overview='季简介', image_path='images/s.jpg' WHERE id='se1'`,
+		`UPDATE items SET tmdb_id='22' WHERE id='e1'`,
+	}
+	for _, q := range stmts {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := db.ScrapeItemsWithGapsInLibrary(ctx, "lib", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "m1" {
+		t.Fatalf("gap items = %+v, want only m1", got)
+	}
+	// 补全后不再命中（单集不在候选范围内）。
+	if _, err := db.Exec(`UPDATE items SET overview='新简介', image_path='images/m.jpg',
+	   backdrop_path='images/mb.jpg', genres='["剧情"]', community_rating=7, production_year=2021 WHERE id='m1'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.ScrapeItemsWithGapsInLibrary(ctx, "lib", "", 10)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("gaps after fill = %+v, %v", got, err)
+	}
+}
+
+func TestBackfillSkipsAutoScrapeOffLibraries(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	ctx := context.Background()
+	for _, q := range []string{
+		`UPDATE items SET tmdb_id='11', image_path='', backdrop_path='' WHERE id='m1'`,
+		`UPDATE items SET tmdb_id='22', image_path='', backdrop_path='' WHERE id='s1'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().Unix()
+	if n, err := db.CountPosterBackfillItems(ctx); err != nil || n != 2 {
+		t.Fatalf("poster count before off = %d, %v", n, err)
+	}
+	if n, err := db.CountMissingArtworkCandidates(ctx, now-100, now-100); err != nil || n != 2 {
+		t.Fatalf("artwork count before off = %d, %v", n, err)
+	}
+	if n, err := db.CountBackdropBackfillItems(ctx); err != nil || n != 2 {
+		t.Fatalf("backdrop count before off = %d, %v", n, err)
+	}
+	if err := db.SetLibrarySettings(ctx, "lib", map[string]string{LibSettingAutoScrape: "off"}); err != nil {
+		t.Fatal(err)
+	}
+	// 全局回填跳过关闭自动刮削的库
+	if n, err := db.CountPosterBackfillItems(ctx); err != nil || n != 0 {
+		t.Fatalf("poster count with off = %d, %v", n, err)
+	}
+	if page, err := db.PosterBackfillItemsPage(ctx, "", 10); err != nil || len(page) != 0 {
+		t.Fatalf("poster page with off = %+v, %v", page, err)
+	}
+	if n, err := db.CountMissingArtworkCandidates(ctx, now-100, now-100); err != nil || n != 0 {
+		t.Fatalf("artwork count with off = %d, %v", n, err)
+	}
+	if page, err := db.MissingArtworkCandidatesPage(ctx, now-100, now-100, "", 10); err != nil || len(page) != 0 {
+		t.Fatalf("artwork page with off = %+v, %v", page, err)
+	}
+	if n, err := db.CountBackdropBackfillItems(ctx); err != nil || n != 0 {
+		t.Fatalf("backdrop count with off = %d, %v", n, err)
+	}
+	if page, err := db.BackdropBackfillItemsPage(ctx, "", 10); err != nil || len(page) != 0 {
+		t.Fatalf("backdrop page with off = %+v, %v", page, err)
+	}
+	// 手动按库维护不受限制
+	if n, err := db.CountPosterBackfillItemsInLibrary(ctx, "lib"); err != nil || n != 2 {
+		t.Fatalf("library poster count with off = %d, %v", n, err)
+	}
+	if page, err := db.PosterBackfillItemsPageInLibrary(ctx, "lib", "", 10); err != nil || len(page) != 2 {
+		t.Fatalf("library poster page with off = %+v, %v", page, err)
+	}
+	// 关闭设置清空后恢复
+	if err := db.SetLibrarySettings(ctx, "lib", map[string]string{LibSettingAutoScrape: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.CountPosterBackfillItems(ctx); err != nil || n != 2 {
+		t.Fatalf("poster count after clear = %d, %v", n, err)
 	}
 }

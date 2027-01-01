@@ -7,7 +7,7 @@ import { addCollectionMovie, closeCollectionEditor, openCollectionEditor, remove
 import { openCoverModal, renderCovers } from './covers.js';
 import { openPwModal, pollGeoDownload } from './dialogs.js';
 import { copyText, downloadPlaylist, downloadSource, playWithLocalPlayer, showPlayer } from './items.js';
-import { closeLibModal, fetchPage, focusLibForm, KIND_DESC, KIND_LABEL, libSettingsPayloadFromForm, openDirPicker, openLibraryEditor, openNewLibrary, renderLibPathList, renderLibraries } from './libraries.js';
+import { closeLibModal, fetchPage, focusLibForm, KIND_DESC, KIND_LABEL, libSettingsPayloadFromForm, openDirPicker, openLibraryEditor, openNewLibrary, renderLibPathList, renderLibraries, resetLibSettingsForm } from './libraries.js';
 import { reloadLogRows, renderLogs, setLogFollowBtn, startLogFollow, stopLogFollow } from './logs.js';
 import { refreshSegmentTargets, saveSourceNameFormat, saveSourcePreference } from './segments.js';
 import { route } from './shell.js';
@@ -798,43 +798,90 @@ export async function handleAction(action, el) {
       if (!name) throw new Error('库名称不能为空');
       if (!paths.length) throw new Error('请先添加至少一个文件夹');
       const settings = libSettingsPayloadFromForm();
-      if (state.libEdit) {
-        const oldPaths = (state.libEdit.Paths && state.libEdit.Paths.length
-          ? state.libEdit.Paths : [state.libEdit.Path]).filter(Boolean);
-        const removed = oldPaths.filter((p) => !paths.includes(p));
-        if (removed.length && !confirm(
-          `移除 ${removed.length} 个文件夹后，扫描时会删除这些目录下的条目和播放记录（收藏也会一起删除）。继续保存？`)) {
-          break;
-        }
-        const res = await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}`,
-          { method: 'PUT', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
-        await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/settings`,
-          { method: 'PUT', body: JSON.stringify(settings) });
-        if (res && res.ScanStarted) {
-          toast(removed.length
-            ? '已保存，正在扫描；移除目录的条目会在扫描完成后清理'
-            : '已保存，正在扫描新增的文件夹');
-        } else if (removed.length) {
-          toast('已保存；扫描进行中，移除目录的条目将在下次全量扫描后清理');
-        } else {
-          toast('设置已保存');
-        }
-      } else {
-        const lib = await api('/web/api/libraries',
-          { method: 'POST', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
-        await api(`/web/api/libraries/${encodeURIComponent(lib.ID)}/settings`,
-          { method: 'PUT', body: JSON.stringify(settings) });
-        await api(`/web/api/libraries/${encodeURIComponent(lib.ID)}/scan`, { method: 'POST' });
-        toast('媒体库已创建，开始扫描');
+      const saveBtn = $('#libSaveBtn') || el;
+      if (saveBtn && saveBtn.disabled) break;
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = '保存中…';
       }
-      state.libModal = false;
-      state.libEdit = null;
-      state.libPaths = null;
-      state.libDraft = null;
-      await ensureStats(true);
-      await route();
+      try {
+        const editing = state.libEdit;
+        if (editing) {
+          const oldPaths = (editing.Paths && editing.Paths.length
+            ? editing.Paths : [editing.Path]).filter(Boolean);
+          const removed = oldPaths.filter((p) => !paths.includes(p));
+          if (removed.length && !confirm(
+            `移除 ${removed.length} 个文件夹后，扫描时会删除这些目录下的条目和播放记录（收藏也会一起删除）。继续保存？`)) {
+            break;
+          }
+          const kindChanged = editing.Kind !== kind;
+          if (kindChanged && (editing.Items || 0) > 0 && !confirm(
+            `内容类型从「${KIND_LABEL[editing.Kind] || editing.Kind}」改为「${KIND_LABEL[kind] || kind}」。\n\n`
+            + '已有条目的类型不会自动改变（识别结果以文件名/目录结构为准），此设置影响默认浏览页与合集折叠；\n'
+            + '保存后会重新扫描一次媒体库。\n\n继续保存？')) {
+            break;
+          }
+          const oldSettings = editing.Settings || {};
+          const langChanged = (oldSettings.MetadataLanguage || '') !== settings.MetadataLanguage
+            || (oldSettings.PosterLanguage || '') !== settings.PosterLanguage;
+          const res = await api(`/web/api/libraries/${encodeURIComponent(editing.ID)}`,
+            { method: 'PUT', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
+          await api(`/web/api/libraries/${encodeURIComponent(editing.ID)}/settings`,
+            { method: 'PUT', body: JSON.stringify(settings) });
+          if (res && res.ScanStarted) {
+            toast(removed.length
+              ? '已保存，正在扫描；移除目录的条目会在扫描完成后清理'
+              : (res.KindChanged ? '已保存内容类型，正在重新扫描' : '已保存，正在扫描新增的文件夹'));
+          } else if (res && res.KindChanged) {
+            toast('已保存内容类型；扫描进行中，稍后可手动点「扫描」');
+          } else if (removed.length) {
+            toast('已保存；扫描进行中，移除目录的条目将在下次全量扫描后清理');
+          } else {
+            toast('设置已保存');
+          }
+          if (langChanged) {
+            const go = confirm('语言设置已变更（元数据语言或海报语言）。\n\n已刮削的条目标题/简介/海报需要重新刮削本库后才会更新，现在开始重新刮削？');
+            if (go) {
+              try {
+                await api(`/web/api/libraries/${encodeURIComponent(editing.ID)}/scrape`, { method: 'POST' });
+                toast('已开始按新语言重新刮削本库，进度见概览');
+              } catch (e) {
+                toast('重新刮削未启动：' + (e.message || '请稍后手动重试'), true);
+              }
+            } else {
+              toast('语言变更已保存；需要重新刮削本库后生效');
+            }
+          }
+        } else {
+          const lib = await api('/web/api/libraries',
+            { method: 'POST', body: JSON.stringify({ Name: name, Paths: paths, Kind: kind }) });
+          // 新建库若所有高级设置都跟随全局，就不再发一次空的 settings PUT。
+          if (Object.values(settings).some((v) => v !== '' && v != null)) {
+            await api(`/web/api/libraries/${encodeURIComponent(lib.ID)}/settings`,
+              { method: 'PUT', body: JSON.stringify(settings) });
+          }
+          await api(`/web/api/libraries/${encodeURIComponent(lib.ID)}/scan`, { method: 'POST' });
+          toast('媒体库已创建，开始扫描');
+        }
+        state.libModal = false;
+        state.libEdit = null;
+        state.libPaths = null;
+        state.libDraft = null;
+        state.libSnapshot = '';
+        state.libAdvOpen = null;
+        await ensureStats(true);
+        await route();
+      } finally {
+        if (saveBtn && document.body.contains(saveBtn)) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = state.libEdit ? '保存' : '创建并扫描';
+        }
+      }
       break;
     }
+    case 'reset-lib-settings':
+      resetLibSettingsForm();
+      break;
     case 'open-dir-picker':
       await openDirPicker((state.libPaths && state.libPaths[0]) || '');
       break;
@@ -854,10 +901,29 @@ export async function handleAction(action, el) {
     case 'edit-lib':
       await openLibraryEditor(el.dataset.id);
       break;
+    case 'fill-lib-missing': {
+      if (!state.libEdit) break;
+      if (!confirm('补全本库缺失信息？\n\n只处理缺简介、海报、背景图、类型或评分的电影/剧集/季，已有完整信息的条目不会重新请求 TMDB。')) break;
+      await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/scrape?missing=1`, { method: 'POST' });
+      if (el) {
+        el.disabled = true;
+        el.textContent = '补全中…';
+      }
+      const st = $('#libMaintStatus');
+      if (st) st.textContent = '补全缺失进行中…';
+      toast('已开始补全本库缺失信息，进度见概览');
+      break;
+    }
     case 'refresh-lib-posters': {
       if (!state.libEdit) break;
       if (!confirm('按当前海报语言设置重新下载本库海报？\n\n只替换 TMDB 海报：手动上传的封面不会动，也不会改文字元数据。')) break;
       await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/posters/refresh`, { method: 'POST' });
+      if (el) {
+        el.disabled = true;
+        el.textContent = '下载中…';
+      }
+      const st = $('#libMaintStatus');
+      if (st) st.textContent = '海报下载中…';
       toast('已开始重下本库海报，进度见「概览 → 后台任务」');
       break;
     }
@@ -865,11 +931,22 @@ export async function handleAction(action, el) {
       if (!state.libEdit) break;
       if (!confirm('重新刮削本库？\n\n会按本库当前的元数据语言与海报语言重新获取电影/剧集/季的文字和海报；手动上传的封面不会动。')) break;
       await api(`/web/api/libraries/${encodeURIComponent(state.libEdit.ID)}/scrape`, { method: 'POST' });
+      if (el) {
+        el.disabled = true;
+        el.textContent = '刮削中…';
+      }
+      const st = $('#libMaintStatus');
+      if (st) st.textContent = '刮削进行中…';
       toast('已开始重新刮削本库，进度见概览');
       break;
     }
     case 'scan-lib':
+      if (el && el.disabled) break;
       await api(`/web/api/libraries/${encodeURIComponent(el.dataset.id)}/scan`, { method: 'POST' });
+      if (el) {
+        el.disabled = true;
+        el.textContent = '扫描中…';
+      }
       toast(`开始扫描：${el.dataset.name}`);
       setTimeout(route, 800);
       break;

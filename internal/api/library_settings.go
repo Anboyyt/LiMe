@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"lime/internal/library"
 	"lime/internal/store"
 	"lime/internal/tmdb"
 )
@@ -133,10 +134,9 @@ func applyLibraryOverrides(eff *libraryEffective, kv map[string]string) {
 	if v := kv[store.LibSettingCoverStyle]; v != "" {
 		eff.CoverStyle = normalizeCoverStyle(v)
 	}
-	switch strings.ToLower(strings.TrimSpace(kv[store.LibSettingRealtimeMonitor])) {
-	case "on":
-		eff.RealtimeMonitor = true
-	case "off":
+	// 全局实时监控是总开关：全局关闭时单库设「开启」也不会启动监听；
+	// 单库「关闭」始终能关闭该库的监听。
+	if strings.EqualFold(strings.TrimSpace(kv[store.LibSettingRealtimeMonitor]), "off") {
 		eff.RealtimeMonitor = false
 	}
 	switch strings.ToLower(strings.TrimSpace(kv[store.LibSettingCollectionsGroup])) {
@@ -153,8 +153,13 @@ func applyLibraryOverrides(eff *libraryEffective, kv map[string]string) {
 // libraryWebView 是面板媒体库列表的返回项：库基本信息 + 单库覆盖值 + 生效值。
 type libraryWebView struct {
 	store.LibraryStat
-	Settings  map[string]string `json:"Settings"`
-	Effective libraryEffective  `json:"Effective"`
+	Settings      map[string]string      `json:"Settings"`
+	Effective     libraryEffective       `json:"Effective"`
+	Scanning      bool                   `json:"Scanning"`
+	ScanBusy      bool                   `json:"ScanBusy"`
+	LastScan      *library.LibScanStatus `json:"LastScan"`
+	ScrapeRunning bool                   `json:"ScrapeRunning"`
+	PosterRunning bool                   `json:"PosterRunning"`
 }
 
 func (h *Handler) libraryWebViews(r *http.Request, libs []store.LibraryStat) []libraryWebView {
@@ -162,19 +167,46 @@ func (h *Handler) libraryWebViews(r *http.Request, libs []store.LibraryStat) []l
 	if err != nil {
 		all = nil
 	}
+	var scanSt library.Status
+	if h.scanner != nil {
+		scanSt = h.scanner.Status()
+	}
+	scrapeRunning := h.scraper != nil && h.scraper.Status().Running
+	posterRunning := h.scraper != nil && h.scraper.PosterStatus().Running
 	out := make([]libraryWebView, 0, len(libs))
 	for _, lib := range libs {
 		kv := all[lib.ID]
 		if kv == nil {
 			kv = map[string]string{}
 		}
-		out = append(out, libraryWebView{
-			LibraryStat: lib,
-			Settings:    kv,
-			Effective:   h.libraryEffective(kv),
-		})
+		view := libraryWebView{
+			LibraryStat:   lib,
+			Settings:      kv,
+			Effective:     h.libraryEffective(kv),
+			Scanning:      scanSt.Running && scanSt.LibraryID == lib.ID,
+			ScanBusy:      scanSt.Running,
+			ScrapeRunning: scrapeRunning,
+			PosterRunning: posterRunning,
+		}
+		if h.scanner != nil {
+			if ls, ok := h.scanner.LibScanStatus(lib.ID); ok {
+				st := ls
+				view.LastScan = &st
+			}
+		}
+		out = append(out, view)
 	}
 	return out
+}
+
+// librarySettingChanged 判断单库持久化的某个 key 在本次保存里是否真的变化。
+// 只有覆盖值真正变化时才重启实时监控或重新预生成封面，避免改个库名也触发重活。
+func librarySettingChanged(oldKV, newKV map[string]string, key string) bool {
+	nv, ok := newKV[key]
+	if !ok {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(oldKV[key]), strings.TrimSpace(nv))
 }
 
 type librarySettingsPayload struct {
@@ -263,6 +295,7 @@ func (h *Handler) webLibrarySettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	oldKV, _ := h.db.LibrarySettings(r.Context(), id)
 	kv, err := collectLibrarySettings(&p)
 	if err != nil {
 		writeSettingsError(w, err)
@@ -272,10 +305,10 @@ func (h *Handler) webLibrarySettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save library settings failed")
 		return
 	}
-	if p.RealtimeMonitor != nil {
+	if librarySettingChanged(oldKV, kv, store.LibSettingRealtimeMonitor) {
 		go h.reloadRealtime()
 	}
-	if p.CoverStyle != nil {
+	if librarySettingChanged(oldKV, kv, store.LibSettingCoverStyle) {
 		go h.PreGenerateCovers()
 	}
 	saved, _ := h.db.LibrarySettings(r.Context(), id)
@@ -335,15 +368,24 @@ func (h *Handler) webLibraryRescrape(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "刮削进行中")
 		return
 	}
-	go func(libID, name string) {
-		n, err := h.scraper.ScrapeLibrary(libID)
+	missing := r.URL.Query().Get("missing") == "1"
+	go func(libID, name string, missingOnly bool) {
+		var (
+			n   int
+			err error
+		)
+		if missingOnly {
+			n, err = h.scraper.ScrapeLibraryMissing(libID)
+		} else {
+			n, err = h.scraper.ScrapeLibrary(libID)
+		}
 		if err != nil {
-			h.log.Error("library rescrape failed", "library", name, "err", err)
+			h.log.Error("library rescrape failed", "library", name, "missing", missingOnly, "err", err)
 			return
 		}
-		h.log.Info("library rescrape done", "library", name, "items", n)
-	}(id, lib.Name)
-	writeJSON(w, http.StatusAccepted, map[string]any{"Started": true})
+		h.log.Info("library rescrape done", "library", name, "missing", missingOnly, "items", n)
+	}(id, lib.Name, missing)
+	writeJSON(w, http.StatusAccepted, map[string]any{"Started": true, "Missing": missing})
 }
 
 // applyLanguageSettings 保存全局元数据语言与默认海报语言。

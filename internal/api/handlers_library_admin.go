@@ -26,7 +26,22 @@ type libraryPayload struct {
 type libraryUpdateResponse struct {
 	*store.Library
 	PathsChanged bool `json:"PathsChanged"`
+	KindChanged  bool `json:"KindChanged"`
 	ScanStarted  bool `json:"ScanStarted"`
+}
+
+// writeLibraryConflict 把路径冲突换成 409 文案；不是冲突错误时返回 false。
+func writeLibraryConflict(w http.ResponseWriter, err error) bool {
+	var ov *store.LibraryPathOverlapError
+	if errors.As(err, &ov) {
+		writeError(w, http.StatusConflict, ov.Error())
+		return true
+	}
+	if errors.Is(err, store.ErrLibraryPathExists) {
+		writeError(w, http.StatusConflict, "这个路径已经是一个媒体库")
+		return true
+	}
+	return false
 }
 
 // sameLibraryPaths 判断保存前后的路径集合是否一致（顺序无关）。
@@ -84,8 +99,7 @@ func (h *Handler) webLibraries(w http.ResponseWriter, r *http.Request) {
 	}
 
 	lib, err := h.db.CreateLibrary(r.Context(), name, paths, kind)
-	if errors.Is(err, store.ErrLibraryPathExists) {
-		writeError(w, http.StatusConflict, "这个路径已经是一个媒体库")
+	if writeLibraryConflict(w, err) {
 		return
 	}
 	if err != nil {
@@ -93,6 +107,7 @@ func (h *Handler) webLibraries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidateStats()
+	go h.reloadRealtime()
 	writeJSON(w, http.StatusCreated, lib)
 }
 
@@ -121,20 +136,30 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pathsChanged := !sameLibraryPaths(oldLib.Paths, paths)
+		kindChanged := oldLib.Kind != kind
+		// 空库改类型不必重扫；已有条目时重新扫一次（auto 会重新推断，其它类型刷新展示）。
+		kindNeedsScan := false
+		if kindChanged {
+			if n, err := h.db.CountLibraryItems(r.Context(), id); err == nil {
+				kindNeedsScan = n > 0
+			}
+		}
 		if err := h.db.UpdateLibrary(r.Context(), id, name, paths, kind); err != nil {
-			if errors.Is(err, store.ErrLibraryPathExists) {
-				writeError(w, http.StatusConflict, "这个路径已经是一个媒体库")
+			if writeLibraryConflict(w, err) {
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "update library failed")
 			return
 		}
 		// 增删文件夹要重新遍历一次：新增的目录要入库；移除的目录靠全量扫描
-		// 结束时的 pruneOutsidePaths 清掉。扫描进行中就等下一次全量扫描。
+		// 结束时的 pruneOutsidePaths 清掉。改内容类型也重新扫描一次（auto 会重新推断，
+		// 其它类型影响默认浏览页/合集折叠；已有条目的类型不会自动改写）。
+		// 扫描进行中就等下一次全量扫描。
 		scanStarted := false
-		if pathsChanged {
+		if pathsChanged || kindNeedsScan {
 			if h.scanner.Status().Running {
-				h.log.Info("library paths changed during scan; cleanup deferred", "library", name)
+				h.log.Info("library changed during scan; scan deferred", "library", name,
+					"paths_changed", pathsChanged, "kind_changed", kindChanged)
 			} else {
 				scanStarted = true
 				go func(libID, libName string) {
@@ -149,11 +174,16 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 				}(id, name)
 			}
 		}
+		if pathsChanged {
+			h.invalidateFilterCache()
+			go h.reloadRealtime()
+		}
 		h.invalidateStats()
 		lib, _ := h.db.GetLibrary(r.Context(), id)
 		writeJSON(w, http.StatusOK, libraryUpdateResponse{
 			Library:      lib,
 			PathsChanged: pathsChanged,
+			KindChanged:  kindChanged,
 			ScanStarted:  scanStarted,
 		})
 
@@ -166,7 +196,12 @@ func (h *Handler) webLibraryByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "delete library failed")
 			return
 		}
+		if h.scanner != nil {
+			h.scanner.ForgetLibrary(id)
+		}
 		h.invalidateStats()
+		h.invalidateFilterCache()
+		go h.reloadRealtime()
 		w.WriteHeader(http.StatusNoContent)
 
 	default:
@@ -234,6 +269,15 @@ func (h *Handler) webLibraryRoots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// browseMediaExts 用于目录选择器提示当前目录里有没有视频文件（只看直接子文件）。
+var browseMediaExts = map[string]bool{
+	".strm": true, ".mp4": true, ".mkv": true, ".avi": true, ".mov": true,
+	".wmv": true, ".flv": true, ".ts": true, ".m2ts": true, ".mts": true,
+	".mpg": true, ".mpeg": true, ".m4v": true, ".webm": true, ".rmvb": true,
+	".rm": true, ".asf": true, ".f4v": true, ".3gp": true, ".ogv": true,
+	".vob": true,
+}
+
 // webBrowseDirs 给面板的路径下拉框列出某个目录下的子目录。
 func (h *Handler) webBrowseDirs(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
@@ -256,22 +300,27 @@ func (h *Handler) webBrowseDirs(w http.ResponseWriter, r *http.Request) {
 	}
 	dirs := make([]browseEntry, 0, len(entries))
 	truncated := false
+	mediaFiles := 0
 	for _, e := range entries {
 		if !e.IsDir() {
+			if browseMediaExts[strings.ToLower(filepath.Ext(e.Name()))] {
+				mediaFiles++
+			}
 			continue
 		}
 		if len(dirs) >= 500 {
 			truncated = true
-			break
+			continue
 		}
 		dirs = append(dirs, browseEntry{Name: e.Name(), Path: filepath.ToSlash(filepath.Join(clean, e.Name()))})
 	}
 	sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"Path":      filepath.ToSlash(clean),
-		"Dirs":      dirs,
-		"Truncated": truncated,
+		"Path":       filepath.ToSlash(clean),
+		"Dirs":       dirs,
+		"Truncated":  truncated,
+		"MediaFiles": mediaFiles,
 	})
 }
 

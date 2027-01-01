@@ -217,3 +217,50 @@ func TestLibrarySettingsAndMaintenanceAPI(t *testing.T) {
 		t.Fatalf("poster refresh non-admin = %d, want 403", rr.Code)
 	}
 }
+
+type fakeRealtimeMonitor struct{ on bool }
+
+func (f *fakeRealtimeMonitor) Enabled() bool           { return f.on }
+func (f *fakeRealtimeMonitor) SetEnabled(b bool) error { f.on = b; return nil }
+func (f *fakeRealtimeMonitor) WatchDirs() int          { return 0 }
+
+func TestLibrarySettingChanged(t *testing.T) {
+	old := map[string]string{"realtime_monitor": "off", "cover_style": ""}
+	// 未提交的 key 不算变化
+	if librarySettingChanged(old, map[string]string{}, "realtime_monitor") {
+		t.Fatal("omitted key should not count as changed")
+	}
+	// 提交相同值不算变化
+	if librarySettingChanged(old, map[string]string{"realtime_monitor": "OFF"}, "realtime_monitor") {
+		t.Fatal("same value should not count as changed")
+	}
+	// 真正变化才算
+	if !librarySettingChanged(old, map[string]string{"realtime_monitor": ""}, "realtime_monitor") {
+		t.Fatal("clearing override should count as changed")
+	}
+	if !librarySettingChanged(old, map[string]string{"cover_style": "minimal"}, "cover_style") {
+		t.Fatal("setting cover style should count as changed")
+	}
+}
+
+// 全局实时监控是总开关：全局关闭时单库设「开启」也不生效，只有「关闭」能关掉。
+func TestLibraryRealtimeFollowsGlobalSwitch(t *testing.T) {
+	rt := &fakeRealtimeMonitor{on: false}
+	env := newTestEnvWithRealtime(t, nil, rt)
+	h := env.api
+	on := map[string]string{"realtime_monitor": "on"}
+	off := map[string]string{"realtime_monitor": "off"}
+	if h.libraryEffective(on).RealtimeMonitor {
+		t.Fatal("library realtime should stay off when global is off")
+	}
+	rt.on = true
+	if !h.libraryEffective(map[string]string{}).RealtimeMonitor {
+		t.Fatal("library should follow global realtime on")
+	}
+	if !h.libraryEffective(on).RealtimeMonitor {
+		t.Fatal("library on should be effective when global is on")
+	}
+	if h.libraryEffective(off).RealtimeMonitor {
+		t.Fatal("library off should override global on")
+	}
+}
