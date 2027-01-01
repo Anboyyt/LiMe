@@ -96,7 +96,7 @@ func TestReconcileImageRefsClearsMissingFiles(t *testing.T) {
 	}
 
 	// 清理后缺图回填 / logo 补全立即能看到这些条目。
-	cands, err := db.MissingArtworkCandidates(context.Background(), 0, 0)
+	cands, err := db.MissingArtworkCandidates(context.Background(), store.ArtworkCooldown{NoSourceBefore: 0, RetryBefore: 0})
 	if err != nil {
 		t.Fatal(err)
 	}

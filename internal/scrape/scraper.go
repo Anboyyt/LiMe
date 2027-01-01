@@ -1733,6 +1733,51 @@ func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID, 
 	return rel, true
 }
 
+// newReleaseWindow 是「新片」的判定窗口：上映/首播在这么久以内（含尚未上映）
+// 的条目，TMDB 词条往往刚建好、资料还在陆续补，需要每天复查而不是等一个月。
+const newReleaseWindow = 60 * 24 * time.Hour
+
+// isFreshRelease 判断上映/首播日期（YYYY-MM-DD）是否还在新片窗口内。
+// 未来日期（未上映）也算新片。
+func isFreshRelease(date string, now time.Time) bool {
+	if len(date) < 10 {
+		return false
+	}
+	t, err := time.Parse("2006-01-02", date[:10])
+	if err != nil {
+		return false
+	}
+	return !t.Before(now.Add(-newReleaseWindow))
+}
+
+// movieMetadataIncomplete 判断电影是否需要暂缓盖章、次日重试：
+//   - TMDB 刚建条目，简介和海报都还没有；
+//   - 上映不久的新片，还缺背景图/海报/简介/评分/时长/类型/演员。
+//
+// 老片不参与第二条，避免 TMDB 本身资料不全的存量条目被反复重刮。
+func movieMetadataIncomplete(m *tmdb.Movie, now time.Time) bool {
+	if m.Overview == "" && m.PosterPath == "" {
+		return true
+	}
+	if !isFreshRelease(m.ReleaseDate, now) {
+		return false
+	}
+	return m.BackdropPath == "" || m.PosterPath == "" || m.Overview == "" ||
+		m.VoteAverage <= 0 || m.Runtime <= 0 || len(m.Genres) == 0 || len(m.Credits.Cast) == 0
+}
+
+// tvMetadataIncomplete 与 movieMetadataIncomplete 同口径，用于刚开播的新剧。
+func tvMetadataIncomplete(tv *tmdb.TV, now time.Time) bool {
+	if tv.Overview == "" && tv.PosterPath == "" {
+		return true
+	}
+	if !isFreshRelease(tv.FirstAirDate, now) {
+		return false
+	}
+	return tv.BackdropPath == "" || tv.PosterPath == "" || tv.Overview == "" ||
+		tv.VoteAverage <= 0 || len(tv.Genres) == 0 || len(tv.Credits.Cast) == 0
+}
+
 func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 	lang := s.metadataLanguageFor(it.LibraryID)
 	pref := s.posterPrefFor(it.LibraryID)
@@ -1760,7 +1805,8 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		}
 	}
 
-	incomplete := m.Overview == "" && m.PosterPath == ""
+	incomplete := movieMetadataIncomplete(m, time.Now())
+	emptyEntry := m.Overview == "" && m.PosterPath == ""
 
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
 	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureNotFound, store.FailureAPI)
@@ -1784,11 +1830,14 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		return err
 	}
 	if incomplete {
-		// 新条目 TMDB 资料还没补全（海报和简介都为空）：这次不盖章 scraped_at，
-		// 次日每日刮削会自动重试；背景图/logo 也等资料完整后再一起补。
+		// 新条目 TMDB 资料还没补全：这次把 scraped_at 归零，次日每日刮削会自动
+		// 重试。完全空的条目连背景图/logo 也等资料完整后再一起补；只是部分字段
+		// 缺失的新片仍把已有的图补上，别让用户对着空背景干等。
 		s.log.Info("scrape deferred: tmdb metadata incomplete", "event", "scrape.deferred",
-			"item", it.ID, "tmdb", it.TmdbID, "name", it.Name)
-		return nil
+			"item", it.ID, "tmdb", it.TmdbID, "name", it.Name, "empty_entry", emptyEntry)
+		if emptyEntry {
+			return nil
+		}
 	}
 
 	if !it.BackdropLocked {
@@ -1854,7 +1903,8 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		}
 	}
 
-	incomplete := tv.Overview == "" && tv.PosterPath == ""
+	incomplete := tvMetadataIncomplete(tv, time.Now())
+	emptyEntry := tv.Overview == "" && tv.PosterPath == ""
 
 	// 详情接口成功了，之前记下的 404 / 接口错误可以清掉。
 	_ = s.db.ClearScrapeFailure(ctx, it.ID, store.FailureNotFound, store.FailureAPI)
@@ -1879,10 +1929,12 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	// 播出信息（下一集 / 最新一集）是追剧日历的数据源，未补全的条目也照常写。
 	s.saveSeriesAir(ctx, it.ID, tv)
 	if incomplete {
-		// 同电影：TMDB 新条目资料未补全时留到次日自动重刮。
+		// 同电影：TMDB 新剧资料未补全时归零 scraped_at，留到次日自动重刮。
 		s.log.Info("scrape deferred: tmdb metadata incomplete", "event", "scrape.deferred",
-			"item", it.ID, "tmdb", it.TmdbID, "name", it.Name)
-		return nil
+			"item", it.ID, "tmdb", it.TmdbID, "name", it.Name, "empty_entry", emptyEntry)
+		if emptyEntry {
+			return nil
+		}
 	}
 
 	if !it.BackdropLocked {

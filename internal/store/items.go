@@ -355,8 +355,8 @@ type MetadataUpdate struct {
 	OfficialRating  string
 	// SeriesStatus 是 TMDB 的剧集状态原文，只对 Series 有意义。
 	SeriesStatus string
-	// Incomplete 表示 TMDB 详情本身还没补全（简介和海报都为空，通常是刚建
-	// 的条目没人填资料）：本次不推进 scraped_at，留给次日每日刮削自动重试；
+	// Incomplete 表示 TMDB 详情本身还没补全（资料为空，或新片缺少背景图/类型/
+	// 评分/演职员）：本次把 scraped_at 归零，留给次日每日刮削自动重试；
 	// 超过 MetadataIncompleteWindow 宽限期仍未补全才按现状收下。
 	Incomplete bool
 }
@@ -405,7 +405,7 @@ UPDATE items SET
   scraped_at       = CASE
     WHEN ? = 0 THEN ?
     WHEN metadata_pending_since > 0 AND metadata_pending_since <= ? THEN ?
-    ELSE scraped_at END
+    ELSE 0 END
 WHERE id = ?`,
 		m.Overview, m.Overview,
 		m.OriginalTitle, m.OriginalTitle,
@@ -1344,7 +1344,12 @@ func (d *DB) QueryItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) 
 			// 大库上优化器仍会误选 idx_items_library_type_year_premiere，
 			// 每行回表读大字段；强制用覆盖两个排序键的索引，配合下面的
 			// 先取 id 再回表，冷缓存不再扫全库大字段。
-			from = "items INDEXED BY idx_items_lib_type_sort_cover"
+			// 排序键与部分表达式索引完全一致时优先用它，连整库扫描都省掉。
+			if useLastContentCover(q, rank) {
+				from = "items INDEXED BY idx_items_lib_last_content_sort"
+			} else {
+				from = "items INDEXED BY idx_items_lib_type_sort_cover"
+			}
 		}
 	} else if d.useEpisodeOrderCover(ctx, q, rank) {
 		// 默认单集排序同样按索引顺序先取一页 id，避免整行回表排序。
@@ -1906,6 +1911,44 @@ func deferOrderFetch(order string) bool {
 	return strings.Contains(order, "CASE ") || strings.Contains(order, "SELECT ")
 }
 
+func containsType(types []string, typ string) bool {
+	for _, t := range types {
+		if t == typ {
+			return true
+		}
+	}
+	return false
+}
+
+// useLastContentCover 判断「最近添加内容」排序键是否与部分表达式索引
+// idx_items_lib_last_content_sort 的列顺序完全一致；一致时强制走该索引，
+// 按索引顺序直接取一页，避免整库回表 + 临时排序（冷缓存下几十秒）。
+// 索引不含单集，所以只在类型筛选明确排除单集时适用。
+func useLastContentCover(q ItemQuery, rank *searchRank) bool {
+	if rank != nil || len(q.SortBy) == 0 || len(q.LibraryIDs) > 0 || len(q.Types) == 0 {
+		return false
+	}
+	for _, t := range q.Types {
+		if t == TypeEpisode {
+			return false
+		}
+	}
+	first := q.SortBy[0]
+	if first != "DateLastContentAdded" && first != "DateLastMediaAdded" {
+		return false
+	}
+	switch len(q.SortBy) {
+	case 1:
+		return true
+	case 2:
+		return q.SortBy[1] == "DateCreated"
+	case 3:
+		return q.SortBy[1] == "DateCreated" && q.SortBy[2] == "SortName"
+	default:
+		return false
+	}
+}
+
 // useLibrarySortCover 判断库列表按「最近添加内容」排序的场景：
 // 强制走 idx_items_lib_type_sort_cover，内层只读覆盖列取 id，外层只回表一页。
 func useLibrarySortCover(q ItemQuery, rank *searchRank) bool {
@@ -2054,6 +2097,11 @@ func (d *DB) buildItemWhere(ctx context.Context, q ItemQuery) ([]string, []any, 
 			for _, t := range q.Types {
 				args = append(args, t)
 			}
+		}
+		// 类型筛选明确不含单集时补一句冗余条件：SQLite 不会从 IN(...) 推导出
+		// 部分索引 idx_items_lib_last_content_sort 的 WHERE 条件，写上才能命中。
+		if !containsType(q.Types, TypeEpisode) {
+			where = append(where, "type <> 'Episode'")
 		}
 	}
 	if len(q.ExcludeTypes) > 0 {

@@ -14,9 +14,12 @@ import (
 )
 
 const (
-	// TMDB 确实没有图的条目一个月复查一次；接口/下载失败的条目次日重试。
+	// TMDB 确实没有图的老条目一个月复查一次；接口/下载失败次日重试。
 	artworkNoSourceCooldown = 30 * 24 * time.Hour
 	artworkRetryCooldown    = 24 * time.Hour
+	// artworkFreshWindow 内的新条目（近期入库或近期上映/首播）无图时也按
+	// artworkRetryCooldown 复查：刚上映的片子背景图/海报常在几天后才上传。
+	artworkFreshWindow = 30 * 24 * time.Hour
 )
 
 // ArtworkStatus 返回缺图回填进度。
@@ -122,10 +125,15 @@ func (s *Scraper) runArtworkBackfill(ctx context.Context) {
 	if _, err := s.ReconcileImageRefs(); err != nil {
 		s.log.Warn("artwork reconcile image refs failed", "err", err)
 	}
-	now := time.Now().Unix()
-	noSourceBefore := now - int64(artworkNoSourceCooldown/time.Second)
-	retryBefore := now - int64(artworkRetryCooldown/time.Second)
-	total, err := s.db.CountMissingArtworkCandidates(ctx, noSourceBefore, retryBefore)
+	now := time.Now()
+	nowUnix := now.Unix()
+	cooldown := store.ArtworkCooldown{
+		NoSourceBefore: nowUnix - int64(artworkNoSourceCooldown/time.Second),
+		RetryBefore:    nowUnix - int64(artworkRetryCooldown/time.Second),
+		FreshSince:     nowUnix - int64(artworkFreshWindow/time.Second),
+		FreshDate:      now.Add(-artworkFreshWindow).Format("2006-01-02"),
+	}
+	total, err := s.db.CountMissingArtworkCandidates(ctx, cooldown)
 	if err != nil {
 		s.finishArtwork(err)
 		return
@@ -184,7 +192,7 @@ func (s *Scraper) runArtworkBackfill(ctx context.Context) {
 	var feedErr error
 feed:
 	for {
-		items, qerr := s.db.MissingArtworkCandidatesPage(ctx, noSourceBefore, retryBefore, afterID, backfillPageSize)
+		items, qerr := s.db.MissingArtworkCandidatesPage(ctx, cooldown, afterID, backfillPageSize)
 		if qerr != nil {
 			feedErr = qerr
 			break

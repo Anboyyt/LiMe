@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"lime/internal/activity"
 	"lime/internal/config"
 	"lime/internal/dto"
 	"lime/internal/store"
@@ -225,6 +226,8 @@ func waitWarmIdle(t *testing.T) {
 // 剧集列表一次返回很多集时，单次请求最多预热 maxListDirectWarm 个片源，
 // 不会把上千集全部排进后台解析。
 func TestListPrewarmCap(t *testing.T) {
+	activity.Reset()
+	t.Cleanup(activity.Reset)
 	waitWarmIdle(t)
 	defer waitWarmIdle(t)
 
@@ -277,6 +280,133 @@ func TestListPrewarmCap(t *testing.T) {
 	waitWarmIdle(t)
 	if n := hits.Load(); int(n) != maxListDirectWarm {
 		t.Fatalf("warm hits = %d, want %d (capped)", n, maxListDirectWarm)
+	}
+}
+
+// MediaPathStrm 生效时列表播放地址都指向 PanSave 反代，解析出的 CDN 直链
+// 不会被使用；列表请求不能再往 PanSave 塞预热请求，否则会把起播的 STRM
+// 解析堵在串行队列后面。
+func TestListPrewarmSkippedUnderMediaPathStrm(t *testing.T) {
+	waitWarmIdle(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Location", "https://cdn.example"+r.URL.Path)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.ResolveRedirect = true
+		c.ResolveRedirectAuto = true
+		c.PlaybackDirectURL = true
+		c.PlaybackDirectURLAuto = true
+		c.MediaPathStrm = "true"
+	})
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "长剧", "/strm/长剧", "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries, Name: "长剧", SortName: "长剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason, Name: "第 1 季", SeriesID: "s1", IndexNumber: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		epID := "ep" + strconv.Itoa(i)
+		if err := f.env.db.UpsertItem(context.Background(), &store.Item{
+			ID: epID, LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
+			Name: epID, SortName: epID, SeriesID: "s1", SeasonID: "se1",
+			IndexNumber: i, ParentIndexNumber: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
+			ID: "src-" + epID, ItemID: epID,
+			URL: srv.URL + "/strm/115/drive?pickcode=" + epID, Container: "mkv",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rr := f.doUA(http.MethodGet, "/Shows/s1/Episodes", nil, "SenPlayer/1.0", f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("episodes status = %d: %s", rr.Code, rr.Body.String())
+	}
+	waitWarmIdle(t)
+	time.Sleep(100 * time.Millisecond)
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("upstream hits under MediaPathStrm = %d, want 0", n)
+	}
+}
+
+// 播放活动期间（最近 90 秒有播放上报）列表批量预热必须让路，不能继续往
+// PanSave 塞 STRM 解析请求；播放空闲后队列恢复处理。
+func TestListPrewarmPausesDuringPlayback(t *testing.T) {
+	activity.Reset()
+	t.Cleanup(activity.Reset)
+	waitWarmIdle(t)
+	defer waitWarmIdle(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Location", "https://cdn.example"+r.URL.Path)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	f := newUserFixtureWithConfig(t, func(c *config.Config) {
+		c.ResolveRedirect = true
+		c.ResolveRedirectAuto = true
+		c.PlaybackDirectURL = true
+		c.PlaybackDirectURLAuto = true
+	})
+	lib, err := f.env.db.UpsertLibrary(context.Background(), "长剧", "/strm/长剧", "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{ID: "s1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeSeries, Name: "长剧", SortName: "长剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.UpsertItem(context.Background(), &store.Item{ID: "se1", LibraryID: lib.ID, ParentID: "s1", Type: store.TypeSeason, Name: "第 1 季", SeriesID: "s1", IndexNumber: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		epID := "ep" + strconv.Itoa(i)
+		if err := f.env.db.UpsertItem(context.Background(), &store.Item{
+			ID: epID, LibraryID: lib.ID, ParentID: "se1", Type: store.TypeEpisode,
+			Name: epID, SortName: epID, SeriesID: "s1", SeasonID: "se1",
+			IndexNumber: i, ParentIndexNumber: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.env.db.UpsertMediaSource(context.Background(), &store.MediaSource{
+			ID: "src-" + epID, ItemID: epID,
+			URL: srv.URL + "/strm/115/drive?pickcode=" + epID, Container: "mkv",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 模拟正在播放：90 秒内有过播放上报。
+	activity.Mark()
+	rr := f.doUA(http.MethodGet, "/Shows/s1/Episodes", nil, "SenPlayer/1.0", f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("episodes status = %d: %s", rr.Code, rr.Body.String())
+	}
+	time.Sleep(800 * time.Millisecond)
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("upstream hits during playback = %d, want 0 (paused)", n)
+	}
+
+	// 播放空闲后恢复预热。
+	activity.Reset()
+	waitWarmIdle(t)
+	if n := hits.Load(); n != 3 {
+		t.Fatalf("upstream hits after playback idle = %d, want 3", n)
 	}
 }
 

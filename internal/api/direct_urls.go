@@ -58,6 +58,11 @@ const maxWarmBatch = 16
 const warmResolveBudget = 1500 * time.Millisecond
 
 // 预热批次按 (解析地址, UA) 合并。正在跑时新请求只入队，不再丢弃。
+// warmPausedPoll 是播放期间列表批量预热的让路轮询间隔：PanSave 对 115 STRM
+// 直链解析是串行队列（每个约 200ms），播放中继续塞几十个列表预热，会把切集
+// 时真正起播的解析堵在后面好几秒。详情页单条预热（urgent）不受影响。
+const warmPausedPoll = 300 * time.Millisecond
+
 type warmItem struct {
 	src *store.MediaSource
 	ua  string
@@ -93,6 +98,14 @@ func (h *Handler) resolveDirectURLs(r *http.Request, items []*store.Item) map[st
 	// 开启地址改写时，serveStream 解析的是改写后的地址，和这里的原始
 	// STRM 地址不是同一个缓存 key；预热只会白打 PanSave，直接跳过。
 	if h.cfg.RewriteEnabled {
+		return nil
+	}
+	// MediaPathStrm 生效时（走 PanSave 反代同播），列表里的 Path/DirectStreamUrl
+	// 都是反代地址，listMediaSources 也会忽略这里解析出的 CDN 直链；再预热就是
+	// 纯浪费：每次打开列表都会往 PanSave 塞最多 20 个 STRM 解析请求，而 PanSave
+	// 对 115 普通 STRM 直链是串行处理（每个 ~200ms），几十个排下来会把真正起播
+	// 的链接请求堵在后面好几秒，表现为「片源已探测过但起播很慢」。
+	if h.mediaPathStrm(r) {
 		return nil
 	}
 	ua := r.UserAgent()
@@ -203,6 +216,12 @@ func (h *Handler) runDirectURLWarm() {
 					break
 				}
 			}
+			warmState.Unlock()
+		} else if len(warmState.pending) > 0 && activity.Active() {
+			// 正在播放：列表批量预热先让路，等播放空闲（或来了 urgent）再跑。
+			warmState.Unlock()
+			time.Sleep(warmPausedPoll)
+			continue
 		} else {
 			for key, it := range warmState.pending {
 				batch = append(batch, it)
@@ -211,8 +230,8 @@ func (h *Handler) runDirectURLWarm() {
 					break
 				}
 			}
+			warmState.Unlock()
 		}
-		warmState.Unlock()
 		if len(batch) == 0 {
 			warmState.Lock()
 			if len(warmState.pending) == 0 && len(warmState.urgent) == 0 {

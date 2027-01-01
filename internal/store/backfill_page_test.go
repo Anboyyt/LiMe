@@ -21,15 +21,16 @@ func TestBackfillPageQueries(t *testing.T) {
 	}
 
 	now := time.Now().Unix()
-	first, err := db.MissingArtworkCandidatesPage(context.Background(), now-100, now-100, "", 1)
+	cd := artworkCooldown(now-100, now-100)
+	first, err := db.MissingArtworkCandidatesPage(context.Background(), cd, "", 1)
 	if err != nil || len(first) != 1 {
 		t.Fatalf("artwork page1 = %+v, %v", first, err)
 	}
-	second, err := db.MissingArtworkCandidatesPage(context.Background(), now-100, now-100, first[0].ID, 10)
+	second, err := db.MissingArtworkCandidatesPage(context.Background(), cd, first[0].ID, 10)
 	if err != nil || len(second) != 1 || second[0].ID <= first[0].ID {
 		t.Fatalf("artwork page2 = %+v, %v", second, err)
 	}
-	if n, err := db.CountMissingArtworkCandidates(context.Background(), now-100, now-100); err != nil || n != 2 {
+	if n, err := db.CountMissingArtworkCandidates(context.Background(), cd); err != nil || n != 2 {
 		t.Fatalf("artwork count = %d, %v", n, err)
 	}
 

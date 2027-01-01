@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.27.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.28.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -1036,10 +1036,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.27.0**。
+当前版本 **v1.28.0**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.28.0 | 新片刮削与起播优化：① 新片资料未补全时不再长时间不自动补全——缺图冷却对新条目（近 30 天入库或近 30 天上映 / 首播，含未上映）改为 24 小时复查（老条目仍 30 天），新片（上映 / 首播 60 天内）缺背景图 / 海报 / 简介 / 评分 / 时长 / 类型 / 演员任一即视为未补全，每次刮削都把 `scraped_at` 归零交给每日刮削重试（最长宽限 14 天），部分残缺时仍会先写入已有图片；② 列表按「最近添加内容」排序（`DateLastContentAdded` / `DateLastMediaAdded` + `DateCreated` + `SortName`）新增部分表达式索引 `idx_items_lib_last_content_sort`（迁移 0086），SenPlayer 首页并发打开多个媒体库时不再整库回表排序；③ 列表直链预热在 `MediaPathStrm` 反代模式下跳过（列表地址本来就都走 PanSave 反代），播放期间（`activity.Active()`）列表批量预热自动暂停，避免把 PanSave 对 115 STRM 串行解析的队列堵在真正的起播请求前面（详情页单条预热不受影响）|
 | v1.27.0 | 媒体库管理打磨（v1.26.0 后续优化）：① 修复面板「媒体库 → 条目列表」因缺少 `TYPE_LABEL` / `fmtTicks` 导入导致的 JS 报错；② 保存单库设置时只在实时监控 / 封面样式真正变化时才重建监听或预生成封面，新建库全部跟随全局时不再发空设置请求；③ 全局实时监控改为总开关，全局关闭时单库「开启」不生效（面板只提供跟随 / 关闭并提示）；④ 已有「指定语言」海报偏好按原样回显、空位保持不选，仅切到指定语言且原来为空时补默认；⑤ 全局海报 / 背景图 / 缺图回填候选查询排除关闭「自动刮削」的库（按库手动维护不受限）；⑥ 改内容类型且库内有条目时二次确认并触发一次重扫；⑦ 路径冲突新增父子目录重叠检测（同库内也检测），API 返回 409 并带具体库名，前端同步拦截；⑧ `GET /web/api/libraries` 增加 `Scanning` / `ScanBusy` / `LastScan` / `ScrapeRunning` / `PosterRunning`，扫描器按库持久化最近一次扫描结果，列表显示「扫描中…」与上次扫描摘要并定时刷新；⑨ 新增「补全缺失」维护动作（`POST /web/api/libraries/{id}/scrape?missing=1`，只处理缺简介 / 海报 / 背景图 / 类型 / 评分的条目）与按钮运行态，改语言保存后提示并可一键重刮本库；⑩ 高级设置改为折叠区并显示已单独覆盖 N 项、一键恢复跟随全局，自动刮削文案统一，海报语言补齐 ar / id / tr / pl / nl / sv / vi 共 19 种，建库 / 改路径 / 删库同步清筛选缓存并重载实时监控，目录选择器新增「选择并继续」、无视频文件提示、失效首路径自动回退，保存防双击、关闭有改动二次确认；静态资源 `style.css?v=159`、`app.js?v=162` |
 | v1.26.0 | 媒体库设置与 Emby 式添加弹窗：① 元数据语言与海报语言解耦——全局「元数据语言」（默认 `zh-CN`，`LIME_TMDB_LANGUAGE` 兜底，21 种带地区代码）控制标题 / 简介 / 演员名 / 类型名 / Logo；「默认海报语言」只作用于电影 / 剧集海报，支持「原语言」「无字优先」「指定语言（最多 3 个按顺序回退）」；TMDB 详情按库传 `language`，图片按偏好传 `include_image_language`（原语言 / 无字请求全量图片后本地按 `original_language` 挑选），回退链：目标语言 → 无字 → 原语言 → 英文 → 任意，同级按评分与宽度；背景图 / Logo / 剧照不受影响；② 单库覆盖设置（迁移 `0085_library_settings.sql`，key/value 表 + 整表内存缓存 + 删库级联失效）——元数据语言、海报语言、自动刮削、单集封面策略（剧照 / 继承剧集海报）、封面样式（`collage`/`minimal`/`latest`）、实时监控、合集折叠、默认剧集视图，空值即跟随全局；`GET /web/api/libraries` 每库返回 `Settings` 与 `Effective` 生效摘要；`PUT /web/api/libraries/{id}/settings` 校验保存；`GET /web/api/ui-config?libraryId=` 返回按库剧集视图；③ 按库维护动作——`POST /web/api/libraries/{id}/posters/refresh` 只重下本库海报（跳过手动锁定封面、与其它图片任务互斥），`POST /web/api/libraries/{id}/scrape` 重新刮削本库（不受自动刮削开关限制，记录为刮削任务）；新入库自动刮削与全量 / 每日刮削跳过关闭自动刮削的库，手动识别与失败重试不受限制；实时监控按库重建监听，封面预生成按库样式判断；④ 运维面板「媒体库管理」改为 Emby 式：常驻表单改弹窗（内容类型卡片、文件夹区、高级设置折叠区，每项提示「跟随全局（当前：…）」，编辑时显示生效摘要与维护按钮），目录浏览器带面包屑、截断提示、已选标记、重复 / 归属其它库提示，列表显示每库生效摘要与路径截断 tooltip、空状态引导；系统页新增「语言与海报」面板；静态资源 `style.css?v=158`、`app.js?v=161`、`/app/app.js?v=43`；新增 `internal/tmdb/poster_lang.go`、`internal/store/library_settings.go`、`internal/scrape/{env_settings,library_actions}.go`、`internal/api/library_settings.go` 与对应单测 |
 | v1.25.1 | 修追剧日历点击进入详情页空白：前端读错日历条目字段名（`SeriesId` 写成 `SeriesID`），跳转变成 `#/item/undefined`；已修正卡片与「新到货」横幅两处跳转链接，静态资源 `/app/app.js?v=42` |

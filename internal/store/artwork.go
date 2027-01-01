@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"time"
 )
 
@@ -14,23 +15,54 @@ type MissingArtworkItem struct {
 	BackdropPath string // 当前本地背景图相对路径
 }
 
+// ArtworkCooldown 控制缺图候选的冷却时间。
+// 老条目 TMDB 确认无图后隔一个月再查；失败重试隔一天。
+// 新条目（刚入库或在近期上映/首播的）资料往往过几天才补全，无图也按
+// RetryBefore 的短冷却天天复查，不能一上来就锁 30 天。
+type ArtworkCooldown struct {
+	NoSourceBefore int64  // art_missing=1 的老条目：art_checked_at 早于它才算到期
+	RetryBefore    int64  // art_missing=0 的失败条目与新条目的复查阈值
+	FreshSince     int64  // created_at >= FreshSince 的条目算新条目
+	FreshDate      string // premiere_date >= FreshDate 的条目算新条目（YYYY-MM-DD，空表示不启用）
+}
+
+// where 返回缺图候选的公共过滤条件与参数。
+func (c ArtworkCooldown) where() (string, []any) {
+	freshSince := c.FreshSince
+	if freshSince <= 0 {
+		freshSince = math.MaxInt64 // 未配置时没有任何条目算新条目
+	}
+	freshDate := c.FreshDate
+	if freshDate == "" {
+		freshDate = "9999-12-31"
+	}
+	return `
+  AND (art_checked_at = 0
+       OR (art_missing = 1 AND art_checked_at < CASE
+             WHEN created_at >= ? OR (premiere_date <> '' AND premiere_date >= ?) THEN ?
+             ELSE ? END)
+       OR (art_missing = 0 AND art_checked_at < ?))`,
+		[]any{freshSince, freshDate, c.RetryBefore, c.NoSourceBefore, c.RetryBefore}
+}
+
 // MissingArtworkCandidates 返回需要补图的电影/剧集。
 // 只挑有 TMDB ID、海报或背景图为空的条目；art_checked_at 控制冷却：
 //   - 从没检查过的立即处理；
-//   - TMDB 确认无图的隔 noSourceBefore 再试；
-//   - 上次下载/接口失败、还没补上的隔 retryBefore 再试。
-func (d *DB) MissingArtworkCandidates(ctx context.Context, noSourceBefore, retryBefore int64) ([]MissingArtworkItem, error) {
+//   - 新条目（近期入库或近期上映）无图也隔 RetryBefore 就复查；
+//   - TMDB 确认无图的老条目隔 NoSourceBefore 再试；
+//   - 上次下载/接口失败、还没补上的隔 RetryBefore 再试。
+func (d *DB) MissingArtworkCandidates(ctx context.Context, c ArtworkCooldown) ([]MissingArtworkItem, error) {
+	cond, cargs := c.where()
+	args := []any{TypeMovie, TypeSeries}
+	args = append(args, cargs...)
+	args = append(args, TypeSeries)
 	rows, err := d.QueryContext(ctx, `
 SELECT id, type, tmdb_id, image_path, backdrop_path
 FROM items
 WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
-  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')
-  AND (art_checked_at = 0
-       OR (art_missing = 1 AND art_checked_at < ?)
-       OR (art_missing = 0 AND art_checked_at < ?))
+  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')`+cond+`
 ORDER BY CASE WHEN image_path IS NULL OR image_path = '' THEN 0 ELSE 1 END,
-         CASE type WHEN ? THEN 0 ELSE 1 END, id`,
-		TypeMovie, TypeSeries, noSourceBefore, retryBefore, TypeSeries)
+         CASE type WHEN ? THEN 0 ELSE 1 END, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,22 +167,22 @@ func (d *DB) ClearImageRefs(ctx context.Context, missing []string) (int64, error
 
 // MissingArtworkCandidatesPage 按 id 游标分页取缺图候选，避免一次性把
 // 大库的全部缺图条目加载进内存。
-func (d *DB) MissingArtworkCandidatesPage(ctx context.Context, noSourceBefore, retryBefore int64, afterID string, limit int) ([]MissingArtworkItem, error) {
+func (d *DB) MissingArtworkCandidatesPage(ctx context.Context, c ArtworkCooldown, afterID string, limit int) ([]MissingArtworkItem, error) {
 	if limit <= 0 {
 		limit = 500
 	}
+	cond, cargs := c.where()
+	args := []any{TypeMovie, TypeSeries}
+	args = append(args, cargs...)
+	args = append(args, afterID, limit)
 	rows, err := d.QueryContext(ctx, `
 SELECT id, type, tmdb_id, image_path, backdrop_path
 FROM items
 WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
-  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')
-  AND (art_checked_at = 0
-       OR (art_missing = 1 AND art_checked_at < ?)
-       OR (art_missing = 0 AND art_checked_at < ?))
+  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')`+cond+`
   AND id > ?
   `+sqlNotAutoScrapeOff+`
-ORDER BY id LIMIT ?`,
-		TypeMovie, TypeSeries, noSourceBefore, retryBefore, afterID, limit)
+ORDER BY id LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -168,16 +200,15 @@ ORDER BY id LIMIT ?`,
 }
 
 // CountMissingArtworkCandidates 返回缺图候选总数，供面板进度使用。
-func (d *DB) CountMissingArtworkCandidates(ctx context.Context, noSourceBefore, retryBefore int64) (int, error) {
+func (d *DB) CountMissingArtworkCandidates(ctx context.Context, c ArtworkCooldown) (int, error) {
+	cond, cargs := c.where()
+	args := []any{TypeMovie, TypeSeries}
+	args = append(args, cargs...)
 	var n int
 	err := d.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM items
 WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
-  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')
-  AND (art_checked_at = 0
-       OR (art_missing = 1 AND art_checked_at < ?)
-       OR (art_missing = 0 AND art_checked_at < ?))
-  `+sqlNotAutoScrapeOff+``,
-		TypeMovie, TypeSeries, noSourceBefore, retryBefore).Scan(&n)
+  AND (image_path IS NULL OR image_path = '' OR backdrop_path IS NULL OR backdrop_path = '')`+cond+`
+  `+sqlNotAutoScrapeOff+``, args...).Scan(&n)
 	return n, err
 }

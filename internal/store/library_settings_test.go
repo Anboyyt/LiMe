@@ -230,10 +230,11 @@ func TestBackfillSkipsAutoScrapeOffLibraries(t *testing.T) {
 		}
 	}
 	now := time.Now().Unix()
+	cd := artworkCooldown(now-100, now-100)
 	if n, err := db.CountPosterBackfillItems(ctx); err != nil || n != 2 {
 		t.Fatalf("poster count before off = %d, %v", n, err)
 	}
-	if n, err := db.CountMissingArtworkCandidates(ctx, now-100, now-100); err != nil || n != 2 {
+	if n, err := db.CountMissingArtworkCandidates(ctx, cd); err != nil || n != 2 {
 		t.Fatalf("artwork count before off = %d, %v", n, err)
 	}
 	if n, err := db.CountBackdropBackfillItems(ctx); err != nil || n != 2 {
@@ -249,10 +250,10 @@ func TestBackfillSkipsAutoScrapeOffLibraries(t *testing.T) {
 	if page, err := db.PosterBackfillItemsPage(ctx, "", 10); err != nil || len(page) != 0 {
 		t.Fatalf("poster page with off = %+v, %v", page, err)
 	}
-	if n, err := db.CountMissingArtworkCandidates(ctx, now-100, now-100); err != nil || n != 0 {
+	if n, err := db.CountMissingArtworkCandidates(ctx, cd); err != nil || n != 0 {
 		t.Fatalf("artwork count with off = %d, %v", n, err)
 	}
-	if page, err := db.MissingArtworkCandidatesPage(ctx, now-100, now-100, "", 10); err != nil || len(page) != 0 {
+	if page, err := db.MissingArtworkCandidatesPage(ctx, cd, "", 10); err != nil || len(page) != 0 {
 		t.Fatalf("artwork page with off = %+v, %v", page, err)
 	}
 	if n, err := db.CountBackdropBackfillItems(ctx); err != nil || n != 0 {
