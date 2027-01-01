@@ -122,19 +122,14 @@ func (s *Scraper) RunCollectionBackfill(ctx context.Context) error {
 
 func (s *Scraper) finishCollection(err error) {
 	s.backdropMu.Lock()
-	s.collection.Running = false
-	s.collection.LastFinished = time.Now().Unix()
-	if err != nil {
-		s.collection.LastError = err.Error()
-	} else {
-		s.collection.LastError = ""
-	}
 	s.collectionCancel = nil
 	processed, total := s.collection.Processed, s.collection.Total
 	start := s.collectionRunStart
 	s.collectionRunStart = time.Time{}
 	s.backdropMu.Unlock()
 	nightly.Unlock("collection")
+	// 先写任务记录再置 Running=false：外部（面板/测试）看到任务结束时，
+	// task_runs 里必然已有对应的那一条，不会出现「已结束但查不到记录」的竞态。
 	if !start.IsZero() {
 		status := "ok"
 		detail := fmt.Sprintf("合集回填：处理 %d/%d 项", processed, total)
@@ -144,6 +139,15 @@ func (s *Scraper) finishCollection(err error) {
 		}
 		_ = s.db.RecordTaskRun(s.baseCtx(), "collection", start.Unix(), time.Now().Unix(), status, detail)
 	}
+	s.backdropMu.Lock()
+	s.collection.Running = false
+	s.collection.LastFinished = time.Now().Unix()
+	if err != nil {
+		s.collection.LastError = err.Error()
+	} else {
+		s.collection.LastError = ""
+	}
+	s.backdropMu.Unlock()
 }
 
 func (s *Scraper) setCollectionProgress(processed, total int) {
