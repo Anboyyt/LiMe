@@ -23,6 +23,7 @@ export async function renderItem(id) {
   }
 
   const sourceRows = sources.map((s) => {
+    const diag = [];
     const streams = (s.MediaStreams || []).map((m) => {
       const parts = [m.Type, m.Codec];
       if (m.Width) parts.push(`${m.Width}x${m.Height}`);
@@ -31,12 +32,28 @@ export async function renderItem(id) {
       if (vrt.startsWith('DOVI')) parts.push(m.VideoDoViTitle || 'Dolby Vision');
       else if (vrt === 'HDR10PLUS') parts.push('HDR10+');
       else if (m.VideoRange && m.VideoRange !== 'SDR') parts.push(m.VideoRange);
+      // 媒体信息诊断：杜比视界轨道展示库里的原始字段 + 两种协议口径的输出，
+      // 下次某播放器显示不对时能直接对照是数据还是口径问题。
+      if (m.Type === 'Video' && (vrt.startsWith('DOVI') || String(m.VideoRange || '').toUpperCase().includes('DOVI'))) {
+        const raw = m.VideoRange || '∅';
+        const embyRange = vrt.startsWith('DOVI') ? 'DOVI' : raw;
+        const db = [
+          `video_range=${raw}`,
+          `range_type=${m.VideoRangeType || '∅'}`,
+          `dv_profile=${m.DvProfile ?? '∅'}`,
+          `compat=${m.DvBlSignalCompatibilityId ?? '∅'}`,
+          `rpu=${m.RpuPresentFlag ?? '∅'}`,
+          `bl=${m.BlPresentFlag ?? '∅'}`,
+          `transfer=${m.ColorTransfer || '∅'}`,
+        ].join(' ');
+        diag.push(`<div class="muted" style="font-size:11px;margin-top:4px;word-break:break-all">诊断：${esc(db)}；Jellyfin=${esc(`${raw}/${m.VideoRangeType || '∅'}`)}；Emby=${esc(`${embyRange}/${m.VideoRangeType || '∅'}`)}；标题=${esc(m.VideoDoViTitle || '∅')}</div>`);
+      }
       return parts.filter(Boolean).join(' ');
     }).join(' · ');
     return `<tr>
       <td>${esc(s.Name || 'Default')}<div class="muted" style="font-size:11px;word-break:break-all">${esc(s.Path)}</div></td>
       <td>${esc(s.Container || '—')}<div class="muted" style="font-size:11px">${fmtBytes(s.Size)}</div></td>
-      <td class="muted" style="max-width:260px">${esc(streams)}</td>
+      <td class="muted" style="max-width:260px">${esc(streams)}${diag.join('')}</td>
       <td style="white-space:nowrap">
         <button class="primary" data-action="play-local" data-item="${esc(it.Id)}" data-source="${esc(s.Id)}">播放</button>
         <button data-action="playlist" data-item="${esc(it.Id)}" data-source="${esc(s.Id)}">播放列表</button>

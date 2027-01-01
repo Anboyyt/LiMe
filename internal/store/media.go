@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"lime/internal/dovi"
 )
 
 type MediaSource struct {
@@ -60,7 +62,8 @@ type MediaStream struct {
 	IsDefault      bool
 	IsForced       bool
 	// 杜比视界 / HDR10+ 元数据（ffprobe DOVI configuration record 等）。
-	// DvProfile 0 表示旧探测记录（需要回填重探），-1 表示已探测但没有 DOVI 记录。
+	// DvProfile 0 表示旧探测记录（需要回填重探），-1 表示已探测但没有 DOVI 记录；
+	// DvProfile > 0 且三个 PresentFlag 全为 0 表示没有 DOVI 记录、profile 来自文件名线索。
 	DvVersionMajor            int
 	DvVersionMinor            int
 	DvProfile                 int
@@ -844,9 +847,16 @@ LIMIT ?`
 	return out, rows.Err()
 }
 
-// SourcesDoViReprobe 取「已经探测过、但杜比视界元数据还是旧格式」的片源
-// （dv_profile = 0），供后台低速重探一次，拿到 DOVI 配置记录里的 profile/flag，
+// SourcesDoViReprobe 取「已经探测过、但杜比视界元数据还是旧格式 / 被误判」的片源，
+// 供后台低速重探一次，拿到 DOVI 配置记录里的 profile/flag，
 // 这样 VideoRangeType / VideoDoViTitle 才能按 Jellyfin 的细分类型返回。
+//
+// 候选分两类：
+//  1. video_range 还是 DoVi 但 dv_profile = 0（旧格式探测记录）；
+//  2. 早年 ffprobe 没给 DOVI 记录时被误判成 HDR10/HLG/SDR 的 DV 片源
+//     （dv_profile 仍为 0，文件名带 DoVi / DV / P5 等线索）。
+//
+// SQL 只做粗筛，最终交给 dovi.ParseNameHint 精确判断，避免 %DV% 误伤 DVDRip。
 func (d *DB) SourcesDoViReprobe(ctx context.Context, limit int) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 25
@@ -854,13 +864,34 @@ func (d *DB) SourcesDoViReprobe(ctx context.Context, limit int) ([]*MediaSource,
 	rows, err := d.QueryContext(ctx, `
 SELECT ms.id, ms.item_id, ms.strm_path, ms.url, ms.cloud, ms.drive_id, ms.cloud_file_id, ms.sha1_etag,
        ms.size, ms.container, ms.file_name, ms.version_name, ms.sort_rank,
-       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at
+       ms.duration_ticks, ms.probe_status, ms.strm_mtime, ms.strm_size, ms.strm_ctime, ms.meta_sig, ms.updated_at,
+       EXISTS (
+         SELECT 1 FROM media_streams st2
+         WHERE st2.source_id = ms.id AND st2.type = 'Video'
+           AND upper(st2.video_range) LIKE '%DOVI%' AND st2.dv_profile = 0
+       ) AS legacy
 FROM media_sources ms
 WHERE ms.probe_status = 'done' AND ms.url <> ''
   AND EXISTS (
     SELECT 1 FROM media_streams st
     WHERE st.source_id = ms.id AND st.type = 'Video'
-      AND upper(st.video_range) LIKE '%DOVI%' AND st.dv_profile = 0
+      AND st.dv_profile = 0
+      AND ( upper(st.video_range) LIKE '%DOVI%'
+            OR upper(st.video_range) IN ('HDR','HDR10','HDR10+','HDR10PLUS','HLG','SDR','') )
+  )
+  AND (
+    EXISTS (
+      SELECT 1 FROM media_streams st2
+      WHERE st2.source_id = ms.id AND st2.type = 'Video'
+        AND upper(st2.video_range) LIKE '%DOVI%' AND st2.dv_profile = 0
+    )
+    OR ms.file_name LIKE '%DOVI%' OR ms.version_name LIKE '%DOVI%'
+    OR ms.file_name LIKE '%DOLBY%VISION%' OR ms.version_name LIKE '%DOLBY%VISION%'
+    OR ms.file_name LIKE '%.DV.%' OR ms.version_name LIKE '%.DV.%'
+    OR ms.file_name LIKE '%.DV %' OR ms.version_name LIKE '%.DV %'
+    OR ms.file_name LIKE '% DV %' OR ms.version_name LIKE '% DV %'
+    OR ms.file_name LIKE '%[DV]%' OR ms.version_name LIKE '%[DV]%'
+    OR ms.file_name LIKE '%杜比视界%' OR ms.version_name LIKE '%杜比视界%'
   )
 ORDER BY ms.updated_at ASC
 LIMIT ?`, limit)
@@ -872,15 +903,20 @@ LIMIT ?`, limit)
 	out := make([]*MediaSource, 0, limit)
 	for rows.Next() {
 		var (
-			s   MediaSource
-			upd int64
+			s      MediaSource
+			upd    int64
+			legacy int
 		)
 		if err := rows.Scan(
 			&s.ID, &s.ItemID, &s.StrmPath, &s.URL, &s.Cloud, &s.DriveID, &s.CloudFileID,
 			&s.SHA1ETag, &s.Size, &s.Container, &s.FileName, &s.VersionName, &s.SortRank,
 			&s.DurationTicks, &s.ProbeStatus, &s.StrmMtime, &s.StrmSize, &s.StrmCTime, &s.MetaSig, &upd,
+			&legacy,
 		); err != nil {
 			return nil, err
+		}
+		if legacy == 0 && !dovi.ParseNameHint(s.FileName, s.VersionName).DoVi {
+			continue
 		}
 		s.UpdatedAt = time.Unix(upd, 0)
 		out = append(out, &s)

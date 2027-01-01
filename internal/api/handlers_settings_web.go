@@ -145,6 +145,7 @@ func (h *Handler) fillPlaybackSettingsView(out map[string]any) {
 	out["ResolveMode"] = resolveMode
 	out["PlaybackDirectMode"] = directMode
 	out["StreamRequireAuth"] = h.streamAuth.Load()
+	out["DoviRangeMode"] = h.doviRangeModeLabel()
 	out["SameStreamMode"] = sameMode
 	out["SameStreamEntry"] = h.sameStreamEntry()
 	out["SameStreamEntries"] = strings.Join(sameEntries, ",")
@@ -399,6 +400,8 @@ type webSettingsPayload struct {
 	ResolveMode       *string `json:"ResolveMode"`
 	DirectMode        *string `json:"DirectMode"`
 	StreamRequireAuth *bool   `json:"StreamRequireAuth"`
+	// 杜比视界 VideoRange 口径：auto（仅 /emby 输出 DOVI）/ always（所有客户端输出 DOVI）。
+	DoviRangeMode *string `json:"DoviRangeMode"`
 
 	// 搜索兜底：搜索词命中演员名时一并返回其作品。
 	SearchPersonFallback *bool `json:"SearchPersonFallback"`
@@ -1193,7 +1196,7 @@ func (h *Handler) applySameStreamSettings(p *webSettingsPayload) error {
 }
 
 func (h *Handler) applyPlaybackModeSettings(p *webSettingsPayload) error {
-	if p.ResolveMode == nil && p.DirectMode == nil && p.StreamRequireAuth == nil {
+	if p.ResolveMode == nil && p.DirectMode == nil && p.StreamRequireAuth == nil && p.DoviRangeMode == nil {
 		return nil
 	}
 	rm := h.resolveModeLabel()
@@ -1202,6 +1205,7 @@ func (h *Handler) applyPlaybackModeSettings(p *webSettingsPayload) error {
 	if h.streamAuth.Load() {
 		sa = "1"
 	}
+	doviMode := h.doviRangeModeLabel()
 	if p.ResolveMode != nil {
 		rm = *p.ResolveMode
 	}
@@ -1215,7 +1219,10 @@ func (h *Handler) applyPlaybackModeSettings(p *webSettingsPayload) error {
 			sa = "0"
 		}
 	}
-	if err := h.savePlaybackSettings(rm, dm, sa); err != nil {
+	if p.DoviRangeMode != nil {
+		doviMode = *p.DoviRangeMode
+	}
+	if err := h.savePlaybackSettings(rm, dm, sa, doviMode); err != nil {
 		return errSaveSetting
 	}
 	return nil

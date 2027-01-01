@@ -19,6 +19,7 @@ import (
 
 	"lime/internal/activity"
 	"lime/internal/config"
+	"lime/internal/dovi"
 	"lime/internal/nightly"
 	"lime/internal/store"
 	"lime/internal/upstream"
@@ -552,6 +553,9 @@ func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical 
 	return p.enqueueProbeForce(src, q, critical, false)
 }
 
+// 文件名明确是杜比视界的片源探测失败后，起播/详情允许多快重试一次。
+const doviFailedRetryAfter = 10 * time.Minute
+
 func (p *Prober) enqueueProbeForce(src *store.MediaSource, q chan probeJob, critical, force bool) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || src == nil {
 		return nil
@@ -562,7 +566,13 @@ func (p *Prober) enqueueProbeForce(src *store.MediaSource, q chan probeJob, crit
 		return nil
 	}
 	if src.ProbeStatus == "failed" && time.Since(src.UpdatedAt) < 24*time.Hour {
-		return nil
+		// 文件名明确是杜比视界的片源：失败冷却太久会让详情页一直拿占位轨
+		// （客户端可能把「4K DoVi」缓存成 HDR）。起播/详情等待过 10 分钟后
+		// 允许再试一次；后台队列不享受这个例外，避免反复撞坏链。
+		if !critical || time.Since(src.UpdatedAt) < doviFailedRetryAfter ||
+			!dovi.ParseNameHint(src.FileName, src.VersionName).DoVi {
+			return nil
+		}
 	}
 
 	p.mu.Lock()
@@ -1895,7 +1905,7 @@ func (p *Prober) probeOne(id string, critical, force bool) {
 		return
 	}
 
-	streams := convert(res)
+	streams := convert(res, src.FileName, src.VersionName)
 	if len(streams) == 0 {
 		if p.stopped() {
 			return
@@ -2228,7 +2238,12 @@ func firstLine(s string) string {
 	return s
 }
 
-func convert(res *ffprobeResult) []store.MediaStream {
+// convert 把 ffprobe 输出转成库里的媒体轨道。
+// names 是片源文件名/版本名等：ffprobe 没给出 DOVI 配置记录时，
+// 用文件名里明确的 DoVi/P5/P8.1 线索兜底，避免把杜比视界误判成普通 HDR10。
+func convert(res *ffprobeResult, names ...string) []store.MediaStream {
+	hint := dovi.ParseNameHint(names...)
+	hintApplied := false
 	out := make([]store.MediaStream, 0, len(res.Streams))
 	for _, s := range res.Streams {
 		st := store.MediaStream{
@@ -2275,10 +2290,19 @@ func convert(res *ffprobeResult) []store.MediaStream {
 				st.ElPresentFlag = dv.ElPresentFlag
 				st.BlPresentFlag = dv.BlPresentFlag
 				st.DvBlSignalCompatibilityID = dv.DvBlSignalCompatibilityID
-			} else if st.VideoRange == "DoVi" {
-				// 靠 codec tag 认出的杜比视界，没有 DOVI 配置记录：标记 -1，
-				// 表示已经探测过、不再进回填队列。
-				st.DvProfile = -1
+			} else if st.Type == "Video" && (st.VideoRange == "DoVi" || (hint.DoVi && !hintApplied)) {
+				// 没有 DOVI 配置记录，但编码 tag 或文件名明确是杜比视界：
+				// 保留 DoVi 标记，不能因为 ffprobe 只报了 PQ 就降级成 HDR10。
+				// 文件名写了 profile 才填 profile（flags 保持 0，表示来自文件名），
+				// 否则记 -1：已经探测过、不再进旧数据回填队列。
+				hintApplied = true
+				st.VideoRange = "DoVi"
+				if hint.Profile > 0 {
+					st.DvProfile = hint.Profile
+					st.DvBlSignalCompatibilityID = hint.Compat
+				} else {
+					st.DvProfile = -1
+				}
 			}
 			st.Hdr10PlusPresent = hasHDR10PlusSideData(s)
 			st.AspectRatio = aspectRatio(s)

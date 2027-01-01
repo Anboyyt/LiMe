@@ -1352,12 +1352,22 @@ const detailProbeWaitMax = 2 * time.Second
 
 // detailProbeWait 复用 LIME_PROBE_SYNC_WAIT（0 表示不等待），但不超过 detailProbeWaitMax。
 func (h *Handler) detailProbeWait() time.Duration {
+	return h.detailProbeWaitFor(nil)
+}
+
+// detailProbeWaitFor 按片源类型给出详情页等待上限：杜比视界占位片源如果只等
+// 2s 超时，首屏会退回占位轨而被客户端缓存；给它和起播一样的 3s 上限。
+func (h *Handler) detailProbeWaitFor(src *store.MediaSource) time.Duration {
 	d := h.cfg.ProbeSyncWait
 	if d <= 0 {
 		return 0
 	}
-	if d > detailProbeWaitMax {
-		return detailProbeWaitMax
+	limit := detailProbeWaitMax
+	if isDoViPlaceholder(src) {
+		limit = playbackProbeWaitMax
+	}
+	if d > limit {
+		return limit
 	}
 	return d
 }
@@ -1430,14 +1440,20 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 		// 把 critical 留给真正等待起播的 PlaybackInfo。
 		waitCh := h.prober.EnqueueDetail(sources[0])
 		for _, s := range sources[1:] {
-			h.prober.Enqueue(s)
+			// 杜比视界占位版本（其它分辨率/版本）也走高优先级，
+			// 避免用户切版本时拿到没探测的占位轨。
+			if isDoViPlaceholder(s) {
+				h.prober.EnqueueDetail(s)
+			} else {
+				h.prober.Enqueue(s)
+			}
 		}
 		// 片源首次打开时短暂等 ffprobe：SenPlayer 等客户端会缓存详情，
 		// 首次响应若只有文件名解析的基础轨道，之后不一定重取。
 		// 已探测（或跳过探测）的片源 EnqueueDetail 返回 nil，不等待也不多查库。
 		if waitCh != nil {
 			probeStart := time.Now()
-			probe.WaitAll([]<-chan struct{}{waitCh}, h.detailProbeWait())
+			probe.WaitAll([]<-chan struct{}{waitCh}, h.detailProbeWaitFor(sources[0]))
 			// 探测结果只写回了数据库，已加载的条目/片源还是旧值，重新读一次。
 			if fresh, ferr := h.db.GetItem(r.Context(), id); ferr == nil {
 				it = fresh
@@ -1655,6 +1671,7 @@ func (h *Handler) mediaSourceDtoWithStreams(r *http.Request, itemID string, s *s
 func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.MediaSource, streams []*store.MediaStream, bitrate int64, externalSubs bool) ([]dto.MediaStreamDto, *int, *int) {
 	ms := make([]dto.MediaStreamDto, 0, len(streams))
 
+	embyRange := h.videoRangeEmby(r)
 	for _, st := range streams {
 		typ := st.Type
 		// 内嵌封面不是可播放轨道。部分客户端（Yamby）会把它算进视频轨道，
@@ -1662,9 +1679,9 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 		if typ == "EmbeddedImage" || (typ == "Video" && isPictureStream(st)) {
 			continue
 		}
-		var vRange, vRangeType string
+		var vr videoRangeInfo
 		if typ == "Video" {
-			vRange, vRangeType = videoColorRange(st)
+			vr = resolveVideoRange(st, s, embyRange)
 		}
 		d := dto.MediaStreamDto{
 			Type:                   typ,
@@ -1675,8 +1692,8 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 			BitRate:                st.BitRate,
 			BitDepth:               st.BitDepth,
 			Channels:               st.Channels,
-			VideoRange:             vRange,
-			VideoRangeType:         vRangeType,
+			VideoRange:             vr.Range,
+			VideoRangeType:         vr.RangeType,
 			Profile:                st.Profile,
 			AspectRatio:            st.AspectRatio,
 			IsInterlaced:           st.IsInterlaced,
@@ -1695,7 +1712,7 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 			// SubtitleDeliveryMethod 没有 "File" 这个值，填错会让 Kotlin SDK
 			// 客户端反序列化失败）。
 			DeliveryMethod: embeddedSubtitleMethod(typ),
-			DisplayTitle:   streamDisplayTitle(st),
+			DisplayTitle:   streamDisplayTitleWithDoVi(st, vr.DoViTitle),
 			Language:       st.Language,
 			Title:          st.Title,
 		}
@@ -1704,8 +1721,8 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 			if d.BitRate <= 0 {
 				d.BitRate = bitrate
 			}
-			if title := videoDoViTitle(st); title != "" {
-				d.VideoDoViTitle = title
+			if vr.DoViTitle != "" {
+				d.VideoDoViTitle = vr.DoViTitle
 			}
 			if st.DvProfile > 0 {
 				d.DvProfile = intPtr(st.DvProfile)
@@ -1718,11 +1735,18 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 				if st.DvVersionMinor > 0 {
 					d.DvVersionMinor = intPtr(st.DvVersionMinor)
 				}
-				rpu, el, bl, compat := st.RpuPresentFlag, st.ElPresentFlag, st.BlPresentFlag, st.DvBlSignalCompatibilityID
-				d.RpuPresentFlag = &rpu
-				d.ElPresentFlag = &el
-				d.BlPresentFlag = &bl
-				d.DvBlSignalCompatibilityId = &compat
+				if st.DvBlSignalCompatibilityID > 0 {
+					v := st.DvBlSignalCompatibilityID
+					d.DvBlSignalCompatibilityId = &v
+				}
+				// DOVI 记录里的标志位；由文件名推断的 profile（三个标志全 0）
+				// 不伪造 rpu/el/bl，避免客户端以为拿到了实时 DOVI 元数据。
+				if st.RpuPresentFlag != 0 || st.ElPresentFlag != 0 || st.BlPresentFlag != 0 {
+					rpu, el, bl := st.RpuPresentFlag, st.ElPresentFlag, st.BlPresentFlag
+					d.RpuPresentFlag = &rpu
+					d.ElPresentFlag = &el
+					d.BlPresentFlag = &bl
+				}
 			}
 			if st.Hdr10PlusPresent {
 				v := true
@@ -2549,6 +2573,12 @@ func collectionType(kind string) string {
 
 // streamDisplayTitle 给客户端音轨/视频轨选择器用的可读标题。
 func streamDisplayTitle(st *store.MediaStream) string {
+	return streamDisplayTitleWithDoVi(st, videoDoViTitle(st))
+}
+
+// streamDisplayTitleWithDoVi 和 streamDisplayTitle 一致，但使用调用方已经
+// 合成好的杜比视界标题（占位轨可能从文件名补出了 profile）。
+func streamDisplayTitleWithDoVi(st *store.MediaStream, doviTitle string) string {
 	parts := make([]string, 0, 4)
 	switch st.Type {
 	case "Audio":
@@ -2582,12 +2612,12 @@ func streamDisplayTitle(st *store.MediaStream) string {
 		} else if st.Height >= 700 {
 			parts = append(parts, "720p")
 		}
-		if dovi := videoDoViTitle(st); dovi != "" {
+		if doviTitle != "" {
 			// 对齐 Jellyfin 的 DisplayTitle：4K HEVC Dolby Vision Profile 8.1 (HDR10)
 			if st.Codec != "" {
 				parts = append(parts, strings.ToUpper(st.Codec))
 			}
-			parts = append(parts, dovi)
+			parts = append(parts, doviTitle)
 		} else {
 			if st.VideoRange != "" {
 				parts = append(parts, st.VideoRange)
@@ -2598,138 +2628,6 @@ func streamDisplayTitle(st *store.MediaStream) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, " "))
-}
-
-// videoColorRange 对齐 Jellyfin MediaStream.GetVideoColorRange：
-// 返回 (VideoRange, VideoRangeType)，杜比视界按 profile / 兼容性区分
-// DOVI / DOVIWithHDR10 / DOVIWithSDR / DOVIWithHLG / DOVIWithEL 等。
-func videoColorRange(st *store.MediaStream) (string, string) {
-	r := strings.ToUpper(strings.TrimSpace(st.VideoRange))
-	isDV := strings.Contains(r, "DOVI") || r == "DV" || r == "DOLBY VISION"
-	if !isDV {
-		switch r {
-		case "SDR":
-			return "SDR", "SDR"
-		case "HDR", "HDR10", "HDR10+", "HDR10PLUS":
-			if st.Hdr10PlusPresent || r == "HDR10+" || r == "HDR10PLUS" {
-				return "HDR", "HDR10Plus"
-			}
-			return "HDR", "HDR10"
-		case "HLG":
-			return "HDR", "HLG"
-		case "":
-			return "", ""
-		}
-		// 未知值不能原样透传，否则 Kotlin SDK 的枚举反序列化会直接失败。
-		return "", ""
-	}
-
-	isPq := strings.EqualFold(st.ColorTransfer, "smpte2084")
-	isHlg := strings.EqualFold(st.ColorTransfer, "arib-std-b67")
-	base := "SDR"
-	if isPq || isHlg {
-		base = "HDR"
-	}
-
-	// 旧探测记录（profile=0）没有 DOVI 配置记录，也没有文件名推断出来的占位轨道；
-	// 按母带色彩推断回退类型；无法判断时保持原来的 DOVI。
-	prof := st.DvProfile
-	if prof <= 0 {
-		if prof == 0 && isPq {
-			return "HDR", "DOVIWithHDR10"
-		}
-		if prof == 0 && isHlg {
-			return "HDR", "DOVIWithHLG"
-		}
-		return "HDR", "DOVI"
-	}
-
-	compat := st.DvBlSignalCompatibilityID
-	var rng, typ string
-	switch prof {
-	case 5:
-		rng, typ = "HDR", "DOVI"
-	case 8:
-		switch compat {
-		case 1:
-			rng, typ = "HDR", "DOVIWithHDR10"
-		case 4:
-			rng, typ = "HDR", "DOVIWithHLG"
-		case 2:
-			rng, typ = "SDR", "DOVIWithSDR"
-		default:
-			rng, typ = base, "DOVIInvalid"
-		}
-	case 7:
-		rng, typ = "HDR", "DOVIWithEL"
-	case 10:
-		switch compat {
-		case 0:
-			rng, typ = "HDR", "DOVI"
-		case 1:
-			rng, typ = "HDR", "DOVIWithHDR10"
-		case 2:
-			rng, typ = "SDR", "DOVIWithSDR"
-		case 4:
-			rng, typ = "HDR", "DOVIWithHLG"
-		default:
-			rng, typ = base, "DOVIInvalid"
-		}
-	default:
-		rng, typ = "HDR", "DOVI"
-	}
-
-	// 和 Jellyfin 一样校验母带色彩是否和声明的兼容层一致；文件没写色彩信息时跳过。
-	expected := ""
-	switch typ {
-	case "DOVIWithHDR10", "DOVIWithEL":
-		expected = "smpte2084"
-	case "DOVIWithHLG":
-		expected = "arib-std-b67"
-	}
-	if expected != "" && st.ColorTransfer != "" {
-		if !strings.EqualFold(st.ColorTransfer, expected) ||
-			(st.ColorSpace != "" && !strings.EqualFold(st.ColorSpace, "bt2020nc")) ||
-			(st.ColorPrimaries != "" && !strings.EqualFold(st.ColorPrimaries, "bt2020")) {
-			rng, typ = base, "DOVIInvalid"
-		}
-	}
-
-	if st.Hdr10PlusPresent {
-		switch typ {
-		case "DOVIWithHDR10":
-			rng, typ = "HDR", "DOVIWithHDR10Plus"
-		case "DOVIWithEL":
-			rng, typ = "HDR", "DOVIWithELHDR10Plus"
-		}
-	}
-	return rng, typ
-}
-
-// videoDoViTitle 对齐 Jellyfin 的 VideoDoViTitle，例如 "Dolby Vision Profile 8.1 (HDR10)"。
-func videoDoViTitle(st *store.MediaStream) string {
-	if st.RpuPresentFlag != 1 || st.BlPresentFlag != 1 {
-		return ""
-	}
-	switch st.DvProfile {
-	case 4, 5, 7, 8, 9, 10:
-	default:
-		return ""
-	}
-	title := "Dolby Vision Profile " + strconv.Itoa(st.DvProfile)
-	compat := st.DvBlSignalCompatibilityID
-	if compat > 0 {
-		title += "." + strconv.Itoa(compat)
-	}
-	switch compat {
-	case 1, 6:
-		return title + " (HDR10)"
-	case 2:
-		return title + " (SDR)"
-	case 4:
-		return title + " (HLG)"
-	}
-	return title
 }
 
 // embeddedSubtitleMethod 返回媒体轨道的 DeliveryMethod：

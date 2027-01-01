@@ -306,11 +306,19 @@ export async function renderSystem() {
           <input type="checkbox" id="streamRequireAuth" ${settings.StreamRequireAuth ? 'checked' : ''}>
           <span>播放端点校验 token</span>
         </label>
+        <label class="field">
+          <span>杜比视界 VideoRange</span>
+          <select id="doviRangeMode">
+            <option value="auto" ${settings.DoviRangeMode !== 'always' ? 'selected' : ''}>自动（/emby 输出 DOVI）</option>
+            <option value="always" ${settings.DoviRangeMode === 'always' ? 'selected' : ''}>全部客户端输出 DOVI</option>
+          </select>
+        </label>
       </div>
       <div class="sys-actions">
         <button class="primary" data-action="save-settings" data-save-group="playback">保存起播</button>
       </div>
       <p class="muted" style="margin:8px 0 0">跟跳 auto 最多等 500ms，成功直接给 CDN 地址，失败/超时回退原 302，连续失败 3 次熔断 5 分钟。走 PanSave 反代且开启多人同播时，这里会被同播逻辑接管，DirectStreamUrl 保持反代地址。保存即时生效，不用重启。</p>
+      <p class="muted" style="margin:6px 0 0">杜比视界 VideoRange：自动时 /emby 前缀按 Emby 老口径写 DOVI，Jellyfin 路径保持 HDR + 细分 VideoRangeType；有只读 VideoRange 的播放器（如部分 Mac 客户端）仍显示 HDR 时改成「全部客户端输出 DOVI」。</p>
     </div>
     <div class="panel" data-sys="playback"><h3>片源优先</h3>
       <p class="muted" style="margin:0 0 10px">同一部片有 SDR / HDR / DV 多个版本时，决定客户端自动选哪个。用户可以在「用户 → 播放」里单独覆盖，这里是没有单独配置时的全局默认。</p>

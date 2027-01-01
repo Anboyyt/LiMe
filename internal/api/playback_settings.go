@@ -11,6 +11,8 @@ const (
 	resolveModeKey = "playback_resolve_mode"
 	directModeKey  = "playback_direct_mode"
 	streamAuthKey  = "playback_stream_auth"
+	// doviRangeModeKey: "auto"（默认，仅 /emby 口径）| "always"（所有请求都输出 DOVI）
+	doviRangeModeKey = "playback_dovi_range"
 )
 
 // loadPlaybackSettings 启动时把面板值应用到运行时。
@@ -24,6 +26,31 @@ func (h *Handler) loadPlaybackSettings() {
 	if v, _ := h.db.GetSetting(context.Background(), streamAuthKey); v != "" {
 		h.streamAuth.Store(v == "1" || strings.EqualFold(v, "true"))
 	}
+	if v, _ := h.db.GetSetting(context.Background(), doviRangeModeKey); v != "" {
+		h.applyDoviRangeMode(v)
+	}
+}
+
+// applyDoviRangeMode 设置杜比视界 VideoRange 的输出口径。
+// "always" 让所有客户端（包括只读 VideoRange 的旧版 Mac 播放器）都收到 DOVI。
+func (h *Handler) applyDoviRangeMode(mode string) {
+	h.doviRangeAll.Store(normalizeDoviRangeMode(mode) == "always")
+}
+
+func normalizeDoviRangeMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "always", "on", "true", "1":
+		return "always"
+	default:
+		return "auto"
+	}
+}
+
+func (h *Handler) doviRangeModeLabel() string {
+	if h.doviRangeAll.Load() {
+		return "always"
+	}
+	return "auto"
 }
 
 func (h *Handler) applyResolveMode(mode string) {
@@ -55,13 +82,14 @@ func (h *Handler) applyDirectMode(mode string) {
 }
 
 // savePlaybackSettings 保存面板改动并立即生效。
-func (h *Handler) savePlaybackSettings(resolveMode, directMode, streamAuth string) error {
+func (h *Handler) savePlaybackSettings(resolveMode, directMode, streamAuth, doviRangeMode string) error {
 	resolveMode = normalizePlaybackMode(resolveMode)
 	directMode = normalizePlaybackMode(directMode)
 	streamAuth = strings.ToLower(strings.TrimSpace(streamAuth))
 	if streamAuth == "" {
 		streamAuth = "0"
 	}
+	doviRangeMode = normalizeDoviRangeMode(doviRangeMode)
 	if err := h.db.SetSetting(context.Background(), resolveModeKey, resolveMode); err != nil {
 		return err
 	}
@@ -71,9 +99,13 @@ func (h *Handler) savePlaybackSettings(resolveMode, directMode, streamAuth strin
 	if err := h.db.SetSetting(context.Background(), streamAuthKey, streamAuth); err != nil {
 		return err
 	}
+	if err := h.db.SetSetting(context.Background(), doviRangeModeKey, doviRangeMode); err != nil {
+		return err
+	}
 	h.applyResolveMode(resolveMode)
 	h.applyDirectMode(directMode)
 	h.streamAuth.Store(streamAuth == "1" || streamAuth == "true")
+	h.applyDoviRangeMode(doviRangeMode)
 	return nil
 }
 

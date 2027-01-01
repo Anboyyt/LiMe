@@ -140,7 +140,11 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		waitCh := h.prober.EnqueueCritical(waitSrc)
 		for _, s := range sources {
 			if s.ID != waitSrc.ID {
-				h.prober.Enqueue(s)
+				if isDoViPlaceholder(s) {
+					h.prober.EnqueueDetail(s)
+				} else {
+					h.prober.Enqueue(s)
+				}
 			}
 		}
 		// 片源已经探测完（或跳过探测）时 EnqueueCritical 返回 nil，没有等任何

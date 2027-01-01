@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"lime/internal/activity"
+	"lime/internal/dovi"
 	"lime/internal/nfo"
 	"lime/internal/nightly"
 	"lime/internal/pinyin"
@@ -1902,6 +1903,15 @@ func metaScore(m strm.Metadata) int {
 func (s *Scanner) apply(ctx context.Context, w applier, lib *store.Library, e entry, cache *applyCache) (string, error) {
 	meta := e.Meta
 
+	// 文件名里的杜比视界线索比 strm 文件名解析更宽（Dolby Vision / 杜比视界 /
+	// P5 / P8.1 等）。占位轨先用它把 DoVi 标记和 profile 补上，首屏不显示成 HDR/SDR。
+	fileName := fileNameOr(e.Info.FileName, e.Path)
+	hint := dovi.ParseNameHint(fileName, e.RelPath)
+	if hint.DoVi && !dovi.IsDoViRange(meta.VideoRange) {
+		meta.VideoRange = "DoVi"
+	}
+	versionLabel := versionName(meta, e.Info.Size)
+
 	var item *store.Item
 
 	// 首页「最近添加」按 created_at 排。用 STRM 的修改时间才反映真实入库时间，
@@ -2069,8 +2079,8 @@ func (s *Scanner) apply(ctx context.Context, w applier, lib *store.Library, e en
 		SHA1ETag:    e.Info.SHA1ETag,
 		Size:        e.Info.Size,
 		Container:   meta.Container,
-		FileName:    fileNameOr(e.Info.FileName, e.Path),
-		VersionName: versionName(meta, e.Info.Size),
+		FileName:    fileName,
+		VersionName: versionLabel,
 		SortRank:    versionRank(meta),
 		ProbeStatus: "none",
 		StrmMtime:   e.Mtime,
@@ -2081,7 +2091,7 @@ func (s *Scanner) apply(ctx context.Context, w applier, lib *store.Library, e en
 		return "", err
 	}
 
-	return item.ID, w.ReplaceMediaStreams(ctx, sourceID, buildStreams(meta))
+	return item.ID, w.ReplaceMediaStreams(ctx, sourceID, buildStreams(meta, fileName, versionLabel))
 }
 
 // applyLocalMeta 用同目录 .nfo 填充条目元数据。
@@ -2355,9 +2365,10 @@ func versionRank(meta strm.Metadata) int {
 	return rank
 }
 
-func buildStreams(meta strm.Metadata) []store.MediaStream {
+func buildStreams(meta strm.Metadata, names ...string) []store.MediaStream {
 	streams := make([]store.MediaStream, 0, 2)
 	idx := 0
+	hint := dovi.ParseNameHint(names...)
 
 	if meta.VideoCodec != "" {
 		s := store.MediaStream{
@@ -2369,6 +2380,15 @@ func buildStreams(meta strm.Metadata) []store.MediaStream {
 			BitDepth:   meta.BitDepth,
 			FrameRate:  meta.FrameRate,
 			VideoRange: meta.VideoRange,
+		}
+		if hint.DoVi {
+			s.VideoRange = "DoVi"
+			// profile 只来自文件名线索，三个 PresentFlag 保持 0，
+			// 接口层据此知道这是推断值，标题仍可显示 "Dolby Vision Profile 5"。
+			if hint.Profile > 0 {
+				s.DvProfile = hint.Profile
+				s.DvBlSignalCompatibilityID = hint.Compat
+			}
 		}
 		if s.VideoRange == "" {
 			s.VideoRange = "SDR"

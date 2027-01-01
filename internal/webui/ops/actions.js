@@ -233,6 +233,8 @@ export async function handleAction(action, el) {
         if (directModeEl) body.DirectMode = directModeEl.value;
         const authEl = $('#streamRequireAuth');
         if (authEl) body.StreamRequireAuth = authEl.checked;
+        const doviRangeEl = $('#doviRangeMode');
+        if (doviRangeEl) body.DoviRangeMode = doviRangeEl.value;
       }
       const sameModeEl = $('#sameStreamMode');
       if (want('same') && sameModeEl) {

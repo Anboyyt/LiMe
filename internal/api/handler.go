@@ -95,6 +95,9 @@ type Handler struct {
 	playbackDirect   atomic.Bool
 	playbackDirectAt atomic.Bool
 	streamAuth       atomic.Bool
+	// 杜比视界 VideoRange 是否对所有客户端都按 Emby 口径输出 DOVI。
+	// 默认 false：仅 /emby 前缀或 Emby UA 走 DOVI，其余保持 Jellyfin 的 HDR + 细分类型。
+	doviRangeAll atomic.Bool
 
 	// 同一设备同一视频短时间内重复 PlaybackInfo 时复用会话 ID。
 	// PanSave 的副本分配按播放会话区分，每次都换 ID 会不停复制新文件。
