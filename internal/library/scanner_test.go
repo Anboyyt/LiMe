@@ -181,14 +181,16 @@ func TestScanSmallLibrary(t *testing.T) {
 // 扁平年份目录：同一部剧跨年份的集数归成一个剧，同目录的不同电影各自独立。
 func TestScanFlatYearDirs(t *testing.T) {
 	root := t.TempDir()
-	for _, f := range []string{
+	// 每集对应云盘上不同的文件：片源按 (drive_id, cloud_file_id) 去重，
+	// 共用一个 file_id 会让后面几集被当成同一文件顶掉片源，变成空壳被清掉。
+	for i, f := range []string{
 		filepath.Join("2001", "某剧 第1话.strm"),
 		filepath.Join("2001", "某剧 第2话.strm"),
 		filepath.Join("2002", "某剧 第3话.strm"),
 		filepath.Join("2002", "某剧 第4话.strm"),
 	} {
 		writeStrm(t, filepath.Join(root, f),
-			"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=x.mp4")
+			fmt.Sprintf("http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=%d&size=10&file_name=x%d.mp4", 100+i, i+1))
 	}
 	writeStrm(t, filepath.Join(root, "1990", "甲作品.strm"),
 		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=2&size=10&file_name=a.mp4")

@@ -67,7 +67,16 @@ func (d *DB) movePlaystates(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	if err := movePlaystatesWith(ctx, tx, from, to); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// movePlaystatesWith 在给定连接/事务上把 from 的播放进度与收藏并到 to。
+func movePlaystatesWith(ctx context.Context, e execer, from, to string) error {
+	if _, err := e.ExecContext(ctx, `
 INSERT INTO playstates (user_id, item_id, position_ticks, played, is_favorite, updated_at)
 SELECT user_id, ?, position_ticks, played, is_favorite, updated_at
 FROM playstates WHERE item_id = ?
@@ -79,14 +88,10 @@ ON CONFLICT(user_id, item_id) DO UPDATE SET
     ELSE playstates.position_ticks END,
   is_favorite = MAX(playstates.is_favorite, excluded.is_favorite),
   updated_at = MAX(playstates.updated_at, excluded.updated_at)`, to, from); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM playstates WHERE item_id = ?`, from); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
+	_, err := e.ExecContext(ctx, `DELETE FROM playstates WHERE item_id = ?`, from)
+	return err
 }
 
 // CountSources 返回库内片源数量，用于扫描进度估算，避免扫描前再遍历一遍目录。
@@ -518,12 +523,12 @@ GROUP BY i.id, ms.strm_path`, libraryID, before)
 	return out, rows.Err()
 }
 
-// PurgeOrphanItemsInLibrary 只清理指定库里没有任何片源的电影。
+// PurgeOrphanItemsInLibrary 清理指定库里没有任何片源的电影，以及因此变空的季/剧。
 // 扫描结束时调用：同一个云盘文件被多份 STRM 引用时，片源去重会把旧
 // 条目的片源删掉，留着它就会变成「有详情页和海报、没有视频链接」的空壳。
-// 只动本库，且只动电影；季/集的空壳交给启动时的 PurgeOrphanItems 兜底，
-// 避免增量扫描期间误删还没处理完的单集。
-// 本库片源表为空时跳过，避免挂载异常时把整库清空。
+// 单集空壳在 upsertMediaSource 去重时已当场清掉，这里再兜底收尾空季/空剧，
+// 以及历史遗留的电影/单集空壳。只动指定库；本库片源表为空时跳过，
+// 避免挂载异常时把整库清空。
 func (d *DB) PurgeOrphanItemsInLibrary(ctx context.Context, libraryID string, allowEmpty ...bool) (int, error) {
 	allow := len(allowEmpty) > 0 && allowEmpty[0]
 	if !allow {
@@ -539,15 +544,25 @@ WHERE i.library_id = ?`, libraryID).Scan(&sources); err != nil {
 		}
 	}
 
-	res, err := d.ExecContext(ctx, `
-DELETE FROM items WHERE library_id = ? AND type = 'Movie'
+	total := 0
+	steps := []string{
+		`DELETE FROM items WHERE library_id = ? AND type IN ('Movie', 'Episode')
  AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id)`,
-		libraryID)
-	if err != nil {
-		return 0, err
+		`DELETE FROM items WHERE library_id = ? AND type = 'Season'
+ AND NOT EXISTS (SELECT 1 FROM items e WHERE e.parent_id = items.id)`,
+		`DELETE FROM items WHERE library_id = ? AND type = 'Series'
+ AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = items.id AND e.type = 'Episode')`,
 	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	for _, q := range steps {
+		res, err := d.ExecContext(ctx, q, libraryID)
+		if err != nil {
+			return total, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	return total, nil
 }
 
 // PurgeOrphanItems 清理没有任何片源的电影/单集，以及因此变空的季和剧。

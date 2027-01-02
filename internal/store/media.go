@@ -128,9 +128,27 @@ func upsertMediaSource(ctx context.Context, e execer, src *MediaSource) error {
 		ingestedAt, notifiedAt = prev[0], prev[1]
 	}
 
+	// 被下面两处去重顶掉的旧片源所属条目。删掉旧片源后，这些条目可能已经
+	// 没有任何片源，变成界面上点不开的空壳（合集/继续观看里也是死卡片），
+	// 新片源写完后要顺手清掉它们。
+	var replaced []string
+	collectReplaced := func(query string, args ...any) {
+		var agg sql.NullString
+		if err := e.QueryRowContext(ctx, query, args...).Scan(&agg); err != nil || !agg.Valid {
+			return
+		}
+		for _, id := range strings.Split(agg.String, ",") {
+			if id != "" && id != src.ItemID {
+				replaced = append(replaced, id)
+			}
+		}
+	}
+
 	// 同一路径最多只能有一条片源：STRM 被重新生成（file_id 变化）时，
 	// 旧行必须先删掉，否则客户端会看到重复/失效的版本。
 	if src.StrmPath != "" {
+		collectReplaced(`SELECT group_concat(DISTINCT item_id) FROM media_sources WHERE strm_path = ? AND id <> ?`,
+			src.StrmPath, src.ID)
 		if _, err := e.ExecContext(ctx,
 			`DELETE FROM media_sources WHERE strm_path = ? AND id <> ?`,
 			src.StrmPath, src.ID,
@@ -145,6 +163,9 @@ func upsertMediaSource(ctx context.Context, e execer, src *MediaSource) error {
 	// `cloud_file_id <> ''` 不能省：idx_media_sources_cloud 是部分索引，
 	// 少了这个条件 SQLite 用不上它，每条片源都要全表扫 29 万行，全量扫描会退化成 O(n²)。
 	if src.CloudFileID != "" {
+		collectReplaced(`SELECT group_concat(DISTINCT item_id) FROM media_sources
+WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`,
+			src.DriveID, src.CloudFileID, src.ID)
 		if _, err := e.ExecContext(ctx,
 			`DELETE FROM media_sources
 WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`,
@@ -189,7 +210,48 @@ ON CONFLICT(id) DO UPDATE SET
 		src.DurationTicks, src.ProbeStatus, src.StrmMtime, src.StrmSize, src.StrmCTime, src.MetaSig,
 		ingestedAt, notifiedAt, now,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	// 新片源已经落库，再清被顶掉的旧条目：还有别的片源（多版本）的留在原位；
+	// 已经没有片源的空壳迁走播放进度后删除，避免界面残留点不开的死卡片。
+	for _, id := range replaced {
+		dropSourceReplacedItem(ctx, e, id, src.ItemID)
+	}
+	return nil
+}
+
+// dropSourceReplacedItem 清理片源被同路径/同云盘文件去重顶掉的旧条目。
+// 仅当旧条目已无任何片源且类型是电影/单集时才删除；删前按「同类型、同剧集」
+// 把旧条目的播放进度/收藏并到新条目（文件名重新解析、条目归并后进度不丢）。
+// 空的季/剧交给扫描收尾与启动兜底清理，避免扫描中途删掉还没写到的季。
+func dropSourceReplacedItem(ctx context.Context, e execer, oldID, newID string) {
+	if oldID == "" || oldID == newID {
+		return
+	}
+	var left int
+	if err := e.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_sources WHERE item_id = ?`, oldID).Scan(&left); err != nil || left > 0 {
+		return
+	}
+	var oldType, oldSeries string
+	if err := e.QueryRowContext(ctx,
+		`SELECT type, COALESCE(series_id, '') FROM items WHERE id = ?`, oldID).Scan(&oldType, &oldSeries); err != nil {
+		return
+	}
+	if oldType != TypeMovie && oldType != TypeEpisode {
+		return
+	}
+	if newID != "" {
+		var newType, newSeries string
+		if err := e.QueryRowContext(ctx,
+			`SELECT type, COALESCE(series_id, '') FROM items WHERE id = ?`, newID).Scan(&newType, &newSeries); err == nil &&
+			newType == oldType && (oldType != TypeEpisode || newSeries == oldSeries) {
+			if err := movePlaystatesWith(ctx, e, oldID, newID); err != nil {
+				return
+			}
+		}
+	}
+	_, _ = e.ExecContext(ctx, `DELETE FROM items WHERE id = ?`, oldID)
 }
 
 // previousNotifyState 在覆盖/删除旧片源前，按路径或云盘文件 ID 找到

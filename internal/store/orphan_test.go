@@ -170,3 +170,43 @@ func TestPurgeOrphanScrapeFailures(t *testing.T) {
 		t.Fatalf("orphan failure should be removed: ok=%v err=%v", ok, err)
 	}
 }
+
+// 扫描收尾清理：空壳单集删掉后，连带变空的季/剧也要一起清掉，
+// 否则客户端仍会看到「第 5 季（1 集）」这种点不开的空季。
+func TestPurgeOrphanItemsInLibraryPrunesEmptySeasonAndSeries(t *testing.T) {
+	db := newTestDB(t)
+	seedLibrary(t, db)
+	now := time.Now()
+	items := []*Item{
+		{ID: "s1", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "剧", SortName: "a", CreatedAt: now},
+		{ID: "se1", LibraryID: "lib", ParentID: "s1", Type: TypeSeason, Name: "第 2 季", SortName: "b", SeriesID: "s1", IndexNumber: 2, CreatedAt: now},
+		{ID: "e1", LibraryID: "lib", ParentID: "se1", Type: TypeEpisode, Name: "第 1 集", SortName: "c", SeriesID: "s1", SeasonID: "se1", IndexNumber: 1, ParentIndexNumber: 2, CreatedAt: now},
+		{ID: "m1", LibraryID: "lib", ParentID: "lib", Type: TypeMovie, Name: "有片源", SortName: "d", CreatedAt: now},
+	}
+	for _, it := range items {
+		if err := db.UpsertItem(context.Background(), it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.UpsertMediaSource(context.Background(), &MediaSource{
+		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: "http://x/1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := db.PurgeOrphanItemsInLibrary(context.Background(), "lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("purged = %d, want 3 (episode + season + series)", n)
+	}
+	for _, id := range []string{"e1", "se1", "s1"} {
+		if _, err := db.GetItem(context.Background(), id); err == nil {
+			t.Fatalf("%s should be removed", id)
+		}
+	}
+	if _, err := db.GetItem(context.Background(), "m1"); err != nil {
+		t.Fatalf("item with source should stay: %v", err)
+	}
+}
