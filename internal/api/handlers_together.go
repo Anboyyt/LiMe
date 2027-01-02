@@ -20,18 +20,41 @@ import (
 // 房间状态只存内存，进程重启即清空；视频仍然走各人自己的播放链路（302 直连）。
 
 const (
-	togetherCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	togetherCodeLen      = 5
-	togetherMaxMembers   = 16
-	togetherRoomTTL      = 4 * time.Hour
-	togetherChatMaxRunes = 300
-	togetherReadDeadline = 80 * time.Second
+	togetherCodeAlphabet     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	togetherCodeLen          = 5
+	togetherMaxMembers       = 16
+	togetherRoomTTL          = 4 * time.Hour
+	togetherChatMaxRunes     = 300
+	togetherChatHistory      = 50 // 房间保留的最近聊天条数，新成员加入时补发
+	togetherChatBurst        = 5  // 每个成员在时间窗内最多发这么多条聊天，防刷屏
+	togetherChatWindow       = 2 * time.Second
+	togetherReadDeadline     = 80 * time.Second
+	togetherMaxPositionTicks = int64(86400) * 10_000_000 // 24 小时，防止异常位置值
 )
 
 type togetherMember struct {
 	conn *wsClient
 	user *store.User
 	host bool
+
+	// 聊天限流状态：只由该成员自己的读协程读写，不需要加锁。
+	chatWindow time.Time
+	chatCount  int
+}
+
+// allowChat 用固定时间窗给成员聊天限流：2 秒内最多 5 条。
+// 只在该成员的 WebSocket 读协程里调用。
+func (m *togetherMember) allowChat(now time.Time) bool {
+	if m.chatWindow.IsZero() || now.Sub(m.chatWindow) >= togetherChatWindow {
+		m.chatWindow = now
+		m.chatCount = 1
+		return true
+	}
+	if m.chatCount >= togetherChatBurst {
+		return false
+	}
+	m.chatCount++
+	return true
 }
 
 type togetherRoom struct {
@@ -46,6 +69,7 @@ type togetherRoom struct {
 	hostName      string
 	members       map[*wsClient]*togetherMember
 	order         []*wsClient
+	chat          []togetherChatOut // 最近聊天记录，只留内存
 	touched       time.Time
 }
 
@@ -278,7 +302,7 @@ func (hub *togetherHub) sendStateTo(rm *togetherRoom, conn *wsClient) {
 	_ = writeTogether(conn, msg)
 }
 
-// togetherChat 广播一条聊天消息。
+// togetherChat 广播一条聊天消息，并保留最近若干条供新成员加入时补发。
 func (hub *togetherHub) togetherChat(rm *togetherRoom, from *store.User, text string) {
 	msg := togetherChatOut{Type: "chat", UserID: from.ID, Name: from.Name, Text: text, At: time.Now().UnixMilli()}
 	hub.mu.Lock()
@@ -286,6 +310,11 @@ func (hub *togetherHub) togetherChat(rm *togetherRoom, from *store.User, text st
 		hub.mu.Unlock()
 		return
 	}
+	rm.chat = append(rm.chat, msg)
+	if len(rm.chat) > togetherChatHistory {
+		rm.chat = append([]togetherChatOut(nil), rm.chat[len(rm.chat)-togetherChatHistory:]...)
+	}
+	rm.touched = time.Now()
 	conns := make([]*wsClient, 0, len(rm.order))
 	for _, c := range rm.order {
 		if rm.members[c] != nil {
@@ -315,7 +344,7 @@ func (h *Handler) togetherHandleMsg(rm *togetherRoom, member *togetherMember, pa
 		return
 	case "chat":
 		text := cleanChatText(msg.Text)
-		if text != "" {
+		if text != "" && member.allowChat(time.Now()) {
 			hub.togetherChat(rm, member.user, text)
 		}
 		return
@@ -335,7 +364,7 @@ func (h *Handler) togetherHandleMsg(rm *togetherRoom, member *togetherMember, pa
 		return
 	}
 	if msg.Type == "item" {
-		h.togetherChangeItem(rm, msg.ItemID)
+		h.togetherChangeItem(rm, member, msg.ItemID)
 		return
 	}
 	hub.mu.Lock()
@@ -345,7 +374,11 @@ func (h *Handler) togetherHandleMsg(rm *togetherRoom, member *togetherMember, pa
 	}
 	rm.playing = msg.Playing
 	if msg.PositionTicks >= 0 {
-		rm.positionTicks = msg.PositionTicks
+		pos := msg.PositionTicks
+		if pos > togetherMaxPositionTicks {
+			pos = togetherMaxPositionTicks
+		}
+		rm.positionTicks = pos
 	}
 	rm.updatedAt = time.Now().UnixMilli()
 	rm.seq++
@@ -354,12 +387,15 @@ func (h *Handler) togetherHandleMsg(rm *togetherRoom, member *togetherMember, pa
 	hub.broadcastState(rm)
 }
 
-// togetherChangeItem 主持人换片：只接受电影/单集，换片后从头暂停。
-func (h *Handler) togetherChangeItem(rm *togetherRoom, itemID string) {
+// togetherChangeItem 主持人换片：只接受当前主持人有权访问的电影/单集，
+// 换片后从头暂停；无权或条目无效时只回一条 error，不改变房间状态。
+func (h *Handler) togetherChangeItem(rm *togetherRoom, member *togetherMember, itemID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	it, err := h.db.GetItem(ctx, undashID(itemID))
-	if err != nil || (it.Type != store.TypeMovie && it.Type != store.TypeEpisode) {
+	if err != nil || (it.Type != store.TypeMovie && it.Type != store.TypeEpisode) ||
+		!h.canAccessLibrary(ctx, member.user, it.LibraryID) || !ratingAllowed(member.user, it) {
+		_ = writeTogether(member.conn, map[string]string{"type": "error", "message": "无法切换到该片源"})
 		return
 	}
 	hub := h.togetherHub()
@@ -431,20 +467,30 @@ func (h *Handler) webTogetherRooms(w http.ResponseWriter, r *http.Request) {
 
 // webTogetherRoom 房间信息：GET /web/api/together/rooms/{code}
 func (h *Handler) webTogetherRoom(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireUser(w, r); !ok {
+	user, ok := h.requireUser(w, r)
+	if !ok {
 		return
 	}
 	code := strings.ToUpper(strings.TrimSpace(r.PathValue("code")))
 	hub := h.togetherHub()
 	hub.mu.Lock()
 	rm := hub.rooms[code]
-	var view togetherRoomView
 	found := rm != nil
+	var view togetherRoomView
+	itemID := ""
 	if found {
+		itemID = rm.itemID
 		view = rm.viewLocked()
 	}
 	hub.mu.Unlock()
 	if !found {
+		writeError(w, http.StatusNotFound, "room not found")
+		return
+	}
+	// 房间号只有 5 位，不能只凭号码就把房间里的影片信息给任何登录用户；
+	// 没有该片所在媒体库权限或分级不允许的用户按房间不存在处理。
+	if it, err := h.db.GetItem(r.Context(), itemID); err != nil ||
+		!h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
 		writeError(w, http.StatusNotFound, "room not found")
 		return
 	}
@@ -478,14 +524,24 @@ func (h *Handler) togetherSocket(w http.ResponseWriter, r *http.Request) {
 	hub.mu.Lock()
 	rm := hub.rooms[code]
 	reason := ""
+	itemID := ""
 	if rm == nil {
 		reason = "room not found"
-	} else if len(rm.members) >= togetherMaxMembers {
-		reason = "room is full"
+	} else {
+		itemID = rm.itemID
+		if len(rm.members) >= togetherMaxMembers {
+			reason = "room is full"
+		}
 	}
 	hub.mu.Unlock()
 	if reason != "" {
 		writeError(w, http.StatusNotFound, reason)
+		return
+	}
+	// 加入房间前同样校验片源权限与分级：房间号泄露也拉不进不该看的片子。
+	if it, err := h.db.GetItem(r.Context(), itemID); err != nil ||
+		!h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
+		writeError(w, http.StatusForbidden, "no access to this room")
 		return
 	}
 	hj, ok := w.(http.Hijacker)
@@ -516,9 +572,14 @@ func (h *Handler) togetherSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	member := hub.joinLocked(rm, user, client)
+	hist := append([]togetherChatOut(nil), rm.chat...)
 	hub.mu.Unlock()
 	defer hub.leave(rm, client)
 	hub.broadcastState(rm)
+	// 新成员（或断线重连回来的成员）补发最近聊天记录，只发给本人。
+	for _, m := range hist {
+		_ = writeTogether(client, m)
+	}
 
 	h.togetherReadLoop(client, rw.Reader, rm, member)
 }

@@ -88,6 +88,12 @@ func (h *Handler) groupLibraryCollections(r *http.Request, q store.ItemQuery) bo
 		q.SeasonID != "" || q.SeriesID != "" {
 		return false
 	}
+	// 收藏 / 已看 / 未看 / 继续观看是按用户状态列条目（播放器的收藏页会带
+	// ParentId=电影库 + Filters=IsFavorite 来查），不是浏览电影库：折叠成
+	// 合集后收藏页会显示成合集成片，还会把没收藏的同合集影片一起带出来。
+	if q.FavoriteOnly || q.PlayedOnly || q.UnplayedOnly || q.ResumableOnly {
+		return false
+	}
 	// IncludeItemTypes 需要包含 Movie（为空视为不限类型）；显式要 BoxSet 时
 	// 已由 tryQueryCollections 处理，这里不重复折叠。
 	if len(q.Types) > 0 {

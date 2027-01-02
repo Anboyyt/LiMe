@@ -94,6 +94,47 @@ func TestWebRandomEndpoint(t *testing.T) {
 	}
 }
 
+func TestWebRandomRespectsParentalRating(t *testing.T) {
+	env, user, tok := newAuthedEnv(t)
+	ctx := context.Background()
+	lib := seedFunLibrary(t, env)
+	items := []*store.Item{
+		{ID: "rk1", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "儿童片", SortName: "a", OfficialRating: "PG"},
+		{ID: "rk2", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "未分级动画", SortName: "b"},
+		{ID: "rk3", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "惊悚片", SortName: "c", OfficialRating: "R"},
+		{ID: "rk4", LibraryID: lib.ID, ParentID: lib.ID, Type: store.TypeMovie, Name: "限制级", SortName: "d", OfficialRating: "NC-17"},
+	}
+	for _, it := range items {
+		if err := env.db.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+		// UpsertItem 不直接写 rating_score，分级由刮削完成后的更新写入。
+		if it.OfficialRating != "" {
+			if err := env.db.UpdateItemRating(ctx, it.ID, it.OfficialRating); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := env.db.SetUserMaxRating(ctx, user.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	f := &userFixture{env: env, bobTok: tok}
+	rr := f.do(http.MethodGet, "/web/api/random?libraryId="+lib.ID+"&type=movie&limit=9", nil, tok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	list, _ := decodeJSONMap(t, rr.Body.Bytes())["Items"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("visible items = %v, want rk1 + rk2（受限账号也应抽满可见候选）", list)
+	}
+	for _, raw := range list {
+		id, _ := raw.(map[string]any)["Id"].(string)
+		if id != "rk1" && id != "rk2" {
+			t.Fatalf("restricted item leaked: %s", id)
+		}
+	}
+}
+
 func TestWebCalendarAndICS(t *testing.T) {
 	env, user, tok := newAuthedEnv(t)
 	ctx := context.Background()
@@ -180,6 +221,10 @@ func TestWatchReportEndpoint(t *testing.T) {
 	if err := env.db.AddWatchTime(ctx, store.WatchIncrement{UserID: user.ID, ItemID: "m-low", Seconds: 7200, At: now.AddDate(-1, 0, 0)}); err != nil {
 		t.Fatal(err)
 	}
+	// 同一部片去年也看过：今年报告的条目时长 / 类型偏好只能算今年的 3600 秒。
+	if err := env.db.AddWatchTime(ctx, store.WatchIncrement{UserID: user.ID, ItemID: "m-hit", Seconds: 5000, At: now.AddDate(-1, 0, 0)}); err != nil {
+		t.Fatal(err)
+	}
 
 	f := &userFixture{env: env, bobTok: tok}
 	rr := f.do(http.MethodGet, fmt.Sprintf("/web/api/report?year=%d", now.Year()), nil, tok)
@@ -199,6 +244,9 @@ func TestWatchReportEndpoint(t *testing.T) {
 	}
 	if item, _ := top[0].(map[string]any)["Item"].(map[string]any); item == nil || item["Id"] != "m-hit" {
 		t.Fatalf("top item = %v", top[0])
+	}
+	if sec := int64(top[0].(map[string]any)["Seconds"].(float64)); sec != 3600 {
+		t.Fatalf("top item seconds = %d, want 3600 (only this year's watch)", sec)
 	}
 	genres, _ := rep["Genres"].([]any)
 	if len(genres) != 2 {
@@ -310,6 +358,20 @@ func TestParseAIFilter(t *testing.T) {
 	}
 }
 
+func TestSanitizeAIGenres(t *testing.T) {
+	f := &aiSearchFilter{Genres: []string{"科幻片", "不存在", "动作", "动作", "Drama"}}
+	sanitizeAIGenres(f, []string{"科幻", "动作", "剧情"})
+	if len(f.Genres) != 2 || f.Genres[0] != "科幻" || f.Genres[1] != "动作" {
+		t.Fatalf("sanitized genres = %v, want [科幻 动作]", f.Genres)
+	}
+	// 片库没有任何类型时不动原始结果。
+	g := &aiSearchFilter{Genres: []string{"科幻"}}
+	sanitizeAIGenres(g, nil)
+	if len(g.Genres) != 1 || g.Genres[0] != "科幻" {
+		t.Fatalf("nil real genres = %v, want unchanged", g.Genres)
+	}
+}
+
 func TestWebAISearchFlow(t *testing.T) {
 	env, _, tok := newAuthedEnv(t)
 	ctx := context.Background()
@@ -355,6 +417,21 @@ func TestWebAISearchFlow(t *testing.T) {
 	if len(items) != 1 || items[0].(map[string]any)["Id"] != "m-hit" {
 		t.Fatalf("items = %v, want m-hit only", items)
 	}
+
+	// 模型回一段纯文本（不是 JSON 对象）时必须明确报错，不能当成「没有条件」
+	// 然后把整库按评分最高的片子返回，让用户误以为这些就是匹配结果。
+	badStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"抱歉，我只能帮你找片"}}]}`))
+	}))
+	defer badStub.Close()
+	if err := env.db.SetSetting(ctx, "ai_search_base_url", badStub.URL); err != nil {
+		t.Fatal(err)
+	}
+	rr = f.do(http.MethodPost, "/web/api/ai/search", map[string]any{"Query": "讲个笑话"}, tok)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("non-json model output status = %d, want 502; body = %s", rr.Code, rr.Body.String())
+	}
 }
 
 func mustJSONString(s string) string {
@@ -389,6 +466,13 @@ func TestSharePageSignature(t *testing.T) {
 			t.Errorf("share page missing %q", want)
 		}
 	}
+	// 带签名的私人分享页不应被搜索引擎收录，也不能让 Referer 把签名带出去。
+	if got := rr.Header().Get("X-Robots-Tag"); !strings.Contains(got, "noindex") {
+		t.Errorf("X-Robots-Tag = %q, want noindex", got)
+	}
+	if got := rr.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
+	}
 	// 签名错 / 缺失一律 403；生成分享链接本身需要登录。
 	if rr := f.do(http.MethodGet, "/share/m-hit?k=bad", nil, ""); rr.Code != http.StatusForbidden {
 		t.Fatalf("bad sig status = %d, want 403", rr.Code)
@@ -398,6 +482,28 @@ func TestSharePageSignature(t *testing.T) {
 	}
 	if rr := f.do(http.MethodPost, "/web/api/share/m-hit", nil, ""); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth share status = %d, want 401", rr.Code)
+	}
+}
+
+func TestBuildCalendarICSFolding(t *testing.T) {
+	name := strings.Repeat("漫长季节", 12) // 48 个汉字，SUMMARY 行远超 75 字节
+	ics := buildCalendarICS([]calendarEntry{{
+		SeriesID: "s1", Name: name, NextAirDate: "2099-01-05", NextSeason: 1, NextEpisode: 3, NextName: "第三集",
+	}}, time.Unix(0, 0).UTC())
+	for _, line := range strings.Split(strings.TrimSuffix(ics, "\r\n"), "\r\n") {
+		if len(line) > 75 {
+			t.Errorf("line exceeds 75 octets (%d): %q", len(line), line)
+		}
+	}
+	// 客户端会先把 "CRLF + 空格" 还原成一行再解析。
+	unfolded := strings.ReplaceAll(ics, "\r\n ", "")
+	if want := "SUMMARY:《" + name + "》S01E03 第三集"; !strings.Contains(unfolded, want) {
+		t.Errorf("unfolded ics missing %q\n%s", want, unfolded)
+	}
+	for _, want := range []string{"X-PUBLISHED-TTL:PT12H", "REFRESH-INTERVAL;VALUE=DURATION:PT12H", "DTSTART;VALUE=DATE:20990105"} {
+		if !strings.Contains(unfolded, want) {
+			t.Errorf("ics missing %q", want)
+		}
 	}
 }
 
@@ -487,6 +593,114 @@ func TestTogetherHTTPAndWebSocket(t *testing.T) {
 	guestConn.close()
 }
 
+func TestTogetherChatHistoryAndAccess(t *testing.T) {
+	env, user, tok := newAuthedEnv(t)
+	ctx := context.Background()
+	lib := seedFunLibrary(t, env)
+	seedFunMovies(t, env, lib.ID)
+	f := &userFixture{env: env, bobTok: tok}
+	rr := f.do(http.MethodPost, "/web/api/together/rooms", map[string]any{"itemId": "m-hit"}, tok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create room status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	code := decodeJSONMap(t, rr.Body.Bytes())["Code"].(string)
+
+	srv := httptest.NewServer(env.handler)
+	defer srv.Close()
+	host := dialWSTest(t, srv.URL, "/web/api/together/ws?room="+code+"&token="+url.QueryEscape(tok))
+	defer host.close()
+	if st := host.readEvent(t); st["type"] != "state" {
+		t.Fatalf("host state = %v", st)
+	}
+	host.sendJSON(t, map[string]any{"type": "chat", "text": "第一条消息"})
+	if m := host.readEvent(t); m["type"] != "chat" || m["text"] != "第一条消息" {
+		t.Fatalf("host chat = %v", m)
+	}
+
+	// 新成员加入：先收到房间状态，再补发最近的聊天记录。
+	hash, _ := store.HashPassword("pw")
+	bob, err := env.db.CreateUser(ctx, "bob-history", hash, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobTok, err := env.db.CreateToken(ctx, bob.ID, "bob-history-dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := dialWSTest(t, srv.URL, "/web/api/together/ws?room="+code+"&token="+url.QueryEscape(bobTok))
+	defer guest.close()
+	if st := guest.readEvent(t); st["type"] != "state" {
+		t.Fatalf("guest state = %v", st)
+	}
+	if m := guest.readEvent(t); m["type"] != "chat" || m["text"] != "第一条消息" || m["userId"] != user.ID {
+		t.Fatalf("history chat = %v", m)
+	}
+	if st := host.readEvent(t); st["type"] != "state" || len(st["members"].([]any)) != 2 {
+		t.Fatalf("host broadcast after join = %v", st)
+	}
+
+	// 没有该媒体库权限的用户：房间信息按不存在处理，WebSocket 直接 403。
+	carol, err := env.db.CreateUser(ctx, "carol-nolib", hash, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherLib, err := env.db.UpsertLibrary(ctx, "其他", "/strm/fun-other", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.SetLibraryAccess(ctx, carol.ID, []string{otherLib.ID}); err != nil {
+		t.Fatal(err)
+	}
+	carolTok, err := env.db.CreateToken(ctx, carol.ID, "carol-dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := f.do(http.MethodGet, "/web/api/together/rooms/"+code, nil, carolTok); rr.Code != http.StatusNotFound {
+		t.Fatalf("no-access room info status = %d, want 404", rr.Code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/web/api/together/ws?room="+code+"&token="+url.QueryEscape(carolTok), nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	denyRR := httptest.NewRecorder()
+	env.handler.ServeHTTP(denyRR, req)
+	if denyRR.Code != http.StatusForbidden {
+		t.Fatalf("no-access ws status = %d, want 403; body=%s", denyRR.Code, denyRR.Body.String())
+	}
+}
+
+func TestTogetherChatRateLimit(t *testing.T) {
+	env, _, tok := newAuthedEnv(t)
+	lib := seedFunLibrary(t, env)
+	seedFunMovies(t, env, lib.ID)
+	f := &userFixture{env: env, bobTok: tok}
+	rr := f.do(http.MethodPost, "/web/api/together/rooms", map[string]any{"itemId": "m-hit"}, tok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create room status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	code := decodeJSONMap(t, rr.Body.Bytes())["Code"].(string)
+	srv := httptest.NewServer(env.handler)
+	defer srv.Close()
+	host := dialWSTest(t, srv.URL, "/web/api/together/ws?room="+code+"&token="+url.QueryEscape(tok))
+	defer host.close()
+	if st := host.readEvent(t); st["type"] != "state" {
+		t.Fatalf("host state = %v", st)
+	}
+	for i := 1; i <= togetherChatBurst+2; i++ {
+		host.sendJSON(t, map[string]any{"type": "chat", "text": fmt.Sprintf("消息%d", i)})
+	}
+	for i := 1; i <= togetherChatBurst; i++ {
+		m := host.readEvent(t)
+		if m["type"] != "chat" || m["text"] != fmt.Sprintf("消息%d", i) {
+			t.Fatalf("chat %d = %v", i, m)
+		}
+	}
+	// 超过时间窗配额的刷屏消息直接丢弃，不再广播。
+	if extra, ok := host.tryReadEvent(400 * time.Millisecond); ok {
+		t.Fatalf("flood message should be dropped, got %v", extra)
+	}
+}
+
 type wsTestConn struct {
 	t    *testing.T
 	conn net.Conn
@@ -544,6 +758,21 @@ func (c *wsTestConn) readEvent(t *testing.T) map[string]any {
 		t.Fatalf("ws json: %v; payload=%s", err, payload)
 	}
 	return out
+}
+
+// tryReadEvent 在给定时间内尝试读一条事件；超时或无数据返回 false，
+// 用于断言「不该再收到消息」。
+func (c *wsTestConn) tryReadEvent(d time.Duration) (map[string]any, bool) {
+	_ = c.conn.SetReadDeadline(time.Now().Add(d))
+	opcode, payload, err := readWSFrame(c.br)
+	if err != nil || opcode != 0x1 {
+		return nil, false
+	}
+	var out map[string]any
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 func (c *wsTestConn) sendJSON(t *testing.T, v any) {

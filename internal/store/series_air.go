@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // SeriesAir 是剧集在 TMDB 的播出状态：最新一集与下一集。
@@ -78,6 +79,65 @@ func stringsToAny(ss []string) []any {
 		out[i] = s
 	}
 	return out
+}
+
+// EpisodeRef 定位一部剧的某一集。
+type EpisodeRef struct {
+	SeriesID string
+	Season   int
+	Episode  int
+}
+
+// EpisodeExistence 一次性判断一批单集是否已入库，返回存在的集合。
+// 追剧日历原先逐部、逐集调用 EpisodeExists，在追剧集多时一次请求要发上百条
+// SQL；这里按 120 个三元组一组拼 OR 条件批量查，一次往返解决。
+func (d *DB) EpisodeExistence(ctx context.Context, refs []EpisodeRef) (map[EpisodeRef]bool, error) {
+	out := make(map[EpisodeRef]bool, len(refs))
+	uniq := make([]EpisodeRef, 0, len(refs))
+	seen := make(map[EpisodeRef]bool, len(refs))
+	for _, ref := range refs {
+		if ref.SeriesID == "" || ref.Episode <= 0 || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		uniq = append(uniq, ref)
+	}
+	const chunk = 120
+	for start := 0; start < len(uniq); start += chunk {
+		end := min(start+chunk, len(uniq))
+		part := uniq[start:end]
+		var q strings.Builder
+		q.WriteString(`SELECT series_id, parent_index_number, index_number FROM items WHERE type = ? AND (`)
+		args := make([]any, 0, 1+len(part)*3)
+		args = append(args, TypeEpisode)
+		for i, ref := range part {
+			if i > 0 {
+				q.WriteString(" OR ")
+			}
+			q.WriteString("(series_id = ? AND parent_index_number = ? AND index_number = ?)")
+			args = append(args, ref.SeriesID, ref.Season, ref.Episode)
+		}
+		q.WriteString(")")
+		err := func() error {
+			rows, err := d.QueryContext(ctx, q.String(), args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var ref EpisodeRef
+				if err := rows.Scan(&ref.SeriesID, &ref.Season, &ref.Episode); err != nil {
+					return err
+				}
+				out[ref] = true
+			}
+			return rows.Err()
+		}()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // EpisodeExists 判断某剧的「第 season 季第 episode 集」是否已经入库，

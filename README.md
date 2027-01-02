@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.28.1** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.29.0** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -97,7 +97,7 @@
 | 多用户 | 独立进度、收藏、已看状态；按库授权、并发上限、播放/下载开关、设备管理与一键下线 |
 | 访问控制 | 按国家/省份白名单或黑名单放行，支持 IP/CIDR 清单、内网与管理员放行 |
 | 相似推荐 | 按类型 / 演员 / 评分 / 年份打分，电影只推电影、剧集只推剧集 |
-| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤；合集海报/背景图按中文优先选择（TMDB 只标 zh，不区分简繁），默认每天 05:00 自动增量回填（设置页可改时间/关闭）；支持按媒体库查询合集与 Web UI 合集页按库筛选、媒体库页「本库合集」入口；电影库列表按 Emby/Jellyfin「分组显示合集」把合集成员折叠成合集条目（服务端开关 `collections_group_in_library` 默认开启，设置页或合集管理可关闭，客户端显式传 `collapseBoxSetItems=false`/`GroupItemsIntoCollections=false` 时以客户端为准） |
+| 电影合集 | TMDB 自动合集（`belongs_to_collection`，新刮削顺带写入，存量电影用独立「合集回填」任务补齐）+ 手动合集；以 Jellyfin `BoxSet` 暴露给客户端；`/Views` 的「合集」视图带与媒体库同款的自动生成封面（跟随库封面样式 `collage` / `minimal` / `latest` 与封面文字设置）；封面生成器可通过 `POST /Items/{id}/Images/Primary\|Backdrop` 写回「合集」视图与单个合集的自定义封面（加锁，TMDB 回填不覆盖）；总开关 / 自动合集开关 / 单合集隐藏三级可调；按用户库权限与分级过滤；合集海报/背景图按中文优先选择（TMDB 只标 zh，不区分简繁），默认每天 05:00 自动增量回填（设置页可改时间/关闭）；支持按媒体库查询合集与 Web UI 合集页按库筛选、媒体库页「本库合集」入口；电影库列表按 Emby/Jellyfin「分组显示合集」把合集成员折叠成合集条目（服务端开关 `collections_group_in_library` 默认开启，设置页或合集管理可关闭，客户端显式传 `collapseBoxSetItems=false`/`GroupItemsIntoCollections=false` 时以客户端为准；收藏 / 已看 / 未看 / 继续观看等按用户状态列条目的查询不折叠） |
 | 本地播放器 | 唤起 PotPlayer / VLC / MPV / IINA / Infuse，也可导出 m3u |
 | 自带 Web UI | `/` 原生媒体界面，`/web/` 运维面板，均无前端框架 |
 | 单二进制 | Go 静态编译 + SQLite，镜像约 150MB（含 ffmpeg） |
@@ -230,7 +230,7 @@ LIME_VERSION=$(git describe --tags --always --dirty) \
 - **抽片机 / 盲盒**：按类型/媒体库/分类/年份/评分随机抽一部，老虎机式海报滚动；盲盒模式先看海报再看片名，自动避开最近抽过的 20 部
 - **追剧日历**：收藏的剧集 + 看过至少一集的剧集自动列出下一集播出时间（TMDB 数据，12 小时节流刷新），新到货一集在近两周内高亮提醒；支持导出 `.ics` 订阅到手机日历（`/web/api/calendar.ics?api_key=<token>`）
 - **观影年报**：年度观看时长、天数、看完数、最长连看、全年热力图、24 小时时段分布、类型/年代口味、看得最多的片子与六枚徽章；数据从 v1.25 起按进度上报逐次累计，可一键导出 1080×1920 海报 PNG
-- **AI 找片**：运维面板「设置 → AI 找片」配置任意 OpenAI 兼容接口（接口地址 / Key / 模型，Key 不回显）；搜索页「AI 找片」把一句话需求解析成类型、年份、评分、演员等条件再查本地库，未配置或调用失败不影响普通搜索
+- **AI 找片**：运维面板「设置 → AI 找片」配置任意 OpenAI 兼容接口（接口地址 / Key / 模型，Key 不回显）；独立 `#/ai` 页面（首页「玩法」区也会出现入口）把一句话需求解析成类型、年份、评分、演员等条件再查本地库，类型名按当前用户可访问片库自动对齐；未配置或调用失败不影响普通搜索
 - **分享卡片**：详情页「分享」生成带 HMAC 签名的公开只读链接 `/share/<id>?k=...`，含 OG / Twitter 元信息与海报，聊天软件里直接出预览卡片；不需要登录，也不暴露接口数据
 - **一起看**：详情页「一起看」创建房间（5 位房间号），其他人打开 `#/together/<房间号>` 加入；主持人播放 / 暂停 / 拖动进度实时同步给所有人，带房间聊天；网页播放器支持 mp4 / webm，其它格式仍可聊天与同步（视频用官方客户端看）
 - **PWA**：支持「添加到主屏幕」以独立应用形态打开（`/manifest.webmanifest` + `/sw.js`），Service Worker 不做离线缓存，发版即更新
@@ -1036,10 +1036,11 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.28.1**。
+当前版本 **v1.29.0**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.29.0 | 玩法功能与体验优化 + 收藏页合集修复：① 观影年报数据修正——新增迁移 `0087_watch_item_years.sql`（`watch_item_years` 按用户 / 年份 / 条目独立累计并回填旧数据，修复跨年观看时长重复计入），`AddWatchTime` 双写，`WatchItemStats` 按年查询并在剧集归并后按合计时长重排，`watch_items.last_at` 改取最大值；徽章「百部达成」按实际口径改为「百次达成（电影按部、剧集按集）」，往年报告的「当前连续」以年末为参照；② 追剧日历——`EpisodeExistence` 批量查询替代逐部逐集 N+1，`.ics` 按 RFC 5545 75 字节折行（不拆中文字符）并加 `X-PUBLISHED-TTL` / `REFRESH-INTERVAL:PT12H` 12 小时刷新提示，刷新轮询不再把已滚动页面拉回顶部；③ 一起看——加入房间（REST / WebSocket）与主持人换片校验媒体库权限与家长分级，房间保留最近 50 条聊天对新成员 / 重连补发（前端只保留 200 条气泡），进度位置设 24 小时上限，聊天 2 秒最多 5 条限流，断线按指数退避自动重连（最多 6 次），片源加载失败后可自动重试；④ 抽片机——随机抽样改为单条 `ORDER BY RANDOM() LIMIT n`（30 万条库实测从约 1s+/次降到 ~35ms），家长分级条件下推 SQL（`MaxRatingScore`），海报预加载补齐最终结果、支持 ESC 关闭；⑤ AI 找片——复用共享 `http.Client`，向模型注入当前用户可访问片库的真实类型名并清洗 / 丢弃不存在的类型，新增 `extractAIJSON` 严格校验模型输出为 JSON 对象（纯文本 / 截断返回 502 而不是当作无条件返回高分片），新增独立 `#/ai` 页面，首页「玩法」区在配置后显示 AI 找片卡片；⑥ 分享 / PWA / 首页——分享页补齐 `twitter:title/description/image`、`description`、`canonical`、`og:image:alt` 并加 `X-Robots-Tag: noindex, nofollow`、`Referrer-Policy: no-referrer`；manifest 增加 `id`、语言、分类与「追剧日历 / 观影年报」快捷方式；Hero 轮播预加载下一张并在悬停时暂停；年报热力图「今天」改用本地时区、海报过长口味行截断、年份下拉按 2026 起动态生成；日历「今天」兜底日期改用本地时区；⑦ 修复部分播放器收藏页返回电影合集——`/Items` 的「电影库内分组显示合集」不再作用于收藏 / 已看 / 未看 / 继续观看等按用户状态列条目的查询（即使客户端显式传 `collapseBoxSetItems=true`），收藏页只返回被收藏的条目本身；静态资源 `app.css?v=47`、`app.js?v=45`（镜像构建时统一注入 `?v=<版本>`）；新增 / 扩展 `fun_features_test.go`（store + api）与 `TestCollectionGroupedLibraryListing` |
 | v1.28.1 | 杜比视界与动态范围多播放器兼容（修 Mac 端动态范围显示 HDR、手机端正常的问题）：① 探测层不再把文件名 / 编码 tag 明确的杜比视界误判成 HDR10——ffprobe 没有 DOVI 记录时保留 `VideoRange=DoVi`，新增 `internal/dovi` 解析文件名 / 版本名里的 DoVi、DV、Dolby Vision、杜比视界及 P5 / P7 / P8.1 / P8.2 / P8.4 / P10 等 profile 线索；ffprobe 的 DOVI 记录始终优先；② 存量数据自动回填——`SourcesDoViReprobe` 扩大到「被误判成 HDR10 / HLG / SDR，但文件名带杜比视界线索且 `dv_profile<=0`」的已探测片源，后台低速重探；扫描占位轨也按文件名补 DoVi 标记，杜比视界占位源优先探测，详情等待上限 2s→3s，文件名为杜比视界的片源探测失败冷却 24h→10min；③ 动态范围口径集中到 `resolveVideoRange`——无 DOVI 记录统一输出通用 `DOVI`（不再凭 PQ 误标 `DOVIWithHDR10`），`VideoDoViTitle` 至少给出 `Dolby Vision`，文件名明确写了 profile 时给出完整标题（如 `Dolby Vision Profile 8.1 (HDR10)`）；请求走 `/emby` 前缀或 Emby 客户端 UA 时 `VideoRange` 写 `DOVI`（`VideoRangeType` 仍保留细分值）；④ 运维面板「系统 → 播放」新增「杜比视界 VideoRange」选项（自动 / 全部客户端输出 DOVI，即时生效），条目详情片源行下方新增动态范围「诊断」行（库内原始字段与 Jellyfin / Emby 两种口径输出）|
 | v1.28.0 | 新片刮削与起播优化：① 新片资料未补全时不再长时间不自动补全——缺图冷却对新条目（近 30 天入库或近 30 天上映 / 首播，含未上映）改为 24 小时复查（老条目仍 30 天），新片（上映 / 首播 60 天内）缺背景图 / 海报 / 简介 / 评分 / 时长 / 类型 / 演员任一即视为未补全，每次刮削都把 `scraped_at` 归零交给每日刮削重试（最长宽限 14 天），部分残缺时仍会先写入已有图片；② 列表按「最近添加内容」排序（`DateLastContentAdded` / `DateLastMediaAdded` + `DateCreated` + `SortName`）新增部分表达式索引 `idx_items_lib_last_content_sort`（迁移 0086），SenPlayer 首页并发打开多个媒体库时不再整库回表排序；③ 列表直链预热在 `MediaPathStrm` 反代模式下跳过（列表地址本来就都走 PanSave 反代），播放期间（`activity.Active()`）列表批量预热自动暂停，避免把 PanSave 对 115 STRM 串行解析的队列堵在真正的起播请求前面（详情页单条预热不受影响）|
 | v1.27.0 | 媒体库管理打磨（v1.26.0 后续优化）：① 修复面板「媒体库 → 条目列表」因缺少 `TYPE_LABEL` / `fmtTicks` 导入导致的 JS 报错；② 保存单库设置时只在实时监控 / 封面样式真正变化时才重建监听或预生成封面，新建库全部跟随全局时不再发空设置请求；③ 全局实时监控改为总开关，全局关闭时单库「开启」不生效（面板只提供跟随 / 关闭并提示）；④ 已有「指定语言」海报偏好按原样回显、空位保持不选，仅切到指定语言且原来为空时补默认；⑤ 全局海报 / 背景图 / 缺图回填候选查询排除关闭「自动刮削」的库（按库手动维护不受限）；⑥ 改内容类型且库内有条目时二次确认并触发一次重扫；⑦ 路径冲突新增父子目录重叠检测（同库内也检测），API 返回 409 并带具体库名，前端同步拦截；⑧ `GET /web/api/libraries` 增加 `Scanning` / `ScanBusy` / `LastScan` / `ScrapeRunning` / `PosterRunning`，扫描器按库持久化最近一次扫描结果，列表显示「扫描中…」与上次扫描摘要并定时刷新；⑨ 新增「补全缺失」维护动作（`POST /web/api/libraries/{id}/scrape?missing=1`，只处理缺简介 / 海报 / 背景图 / 类型 / 评分的条目）与按钮运行态，改语言保存后提示并可一键重刮本库；⑩ 高级设置改为折叠区并显示已单独覆盖 N 项、一键恢复跟随全局，自动刮削文案统一，海报语言补齐 ar / id / tr / pl / nl / sv / vi 共 19 种，建库 / 改路径 / 删库同步清筛选缓存并重载实时监控，目录选择器新增「选择并继续」、无视频文件提示、失效首路径自动回退，保存防双击、关闭有改动二次确认；静态资源 `style.css?v=159`、`app.js?v=162` |

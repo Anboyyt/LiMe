@@ -122,6 +122,10 @@ func (h *Handler) sharePage(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
+	// 分享链接带签名、内容属于私人片库：不让搜索引擎收录，也不把带签名的
+	// 地址通过 Referer 泄露给外站。
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	_, _ = w.Write([]byte(renderSharePage(sharePageData{
 		Title: title, Desc: desc, Poster: poster, PageURL: pageURL, OpenURL: "/#/item/" + url.PathEscape(id),
 	})))
@@ -143,6 +147,8 @@ func renderSharePage(d sharePageData) string {
 	b.WriteString("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
 	b.WriteString("<title>" + e(d.Title) + " · LiMe</title>")
 	b.WriteString("<meta name=\"theme-color\" content=\"#0b0a08\">")
+	b.WriteString("<meta name=\"description\" content=\"" + e(d.Desc) + "\">")
+	b.WriteString("<link rel=\"canonical\" href=\"" + e(d.PageURL) + "\">")
 	b.WriteString("<meta property=\"og:site_name\" content=\"LiMe\">")
 	b.WriteString("<meta property=\"og:type\" content=\"video.other\">")
 	b.WriteString("<meta property=\"og:title\" content=\"" + e(d.Title) + "\">")
@@ -150,8 +156,14 @@ func renderSharePage(d sharePageData) string {
 	b.WriteString("<meta property=\"og:url\" content=\"" + e(d.PageURL) + "\">")
 	if d.Poster != "" {
 		b.WriteString("<meta property=\"og:image\" content=\"" + e(d.Poster) + "\">")
+		b.WriteString("<meta property=\"og:image:alt\" content=\"" + e(d.Title) + "\">")
 	}
 	b.WriteString("<meta name=\"twitter:card\" content=\"summary_large_image\">")
+	b.WriteString("<meta name=\"twitter:title\" content=\"" + e(d.Title) + "\">")
+	b.WriteString("<meta name=\"twitter:description\" content=\"" + e(d.Desc) + "\">")
+	if d.Poster != "" {
+		b.WriteString("<meta name=\"twitter:image\" content=\"" + e(d.Poster) + "\">")
+	}
 	b.WriteString("<style>body{margin:0;background:#0b0a08;color:#f4f0e7;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}.card{max-width:420px;width:100%;text-align:center}.poster{width:200px;border-radius:14px;display:block;margin:0 auto 18px;box-shadow:0 12px 40px rgba(0,0,0,.5)}h1{font-size:22px;margin:0 0 10px}p{color:#b9b2a6;line-height:1.6;margin:0 0 22px}a.btn{display:inline-block;background:#f4f0e7;color:#0b0a08;text-decoration:none;padding:10px 22px;border-radius:999px;font-weight:600}.brand{margin-top:22px;font-size:12px;color:#7c766c;letter-spacing:.12em}</style>")
 	b.WriteString("</head><body><main class=\"card\">")
 	if d.Poster != "" {

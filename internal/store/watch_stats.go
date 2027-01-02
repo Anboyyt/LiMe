@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"time"
 )
 
@@ -63,8 +64,18 @@ INSERT INTO watch_items (user_id, item_id, seconds, plays, last_at) VALUES (?, ?
 ON CONFLICT(user_id, item_id) DO UPDATE SET
   seconds = seconds + excluded.seconds,
   plays = plays + excluded.plays,
-  last_at = excluded.last_at`,
+  last_at = MAX(last_at, excluded.last_at)`,
 		inc.UserID, inc.ItemID, inc.Seconds, plays, at.Unix()); err != nil {
+		return err
+	}
+	// 按年单独累计：年报看某一年的偏好 / 看得最多，不能拿条目的终身累计值。
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO watch_item_years (user_id, year, item_id, seconds, plays, last_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(user_id, year, item_id) DO UPDATE SET
+  seconds = seconds + excluded.seconds,
+  plays = plays + excluded.plays,
+  last_at = MAX(last_at, excluded.last_at)`,
+		inc.UserID, at.Year(), inc.ItemID, inc.Seconds, plays, at.Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -136,20 +147,28 @@ type WatchItemStat struct {
 	Episodes int // 看过的单集数（电影为 0）
 }
 
-// WatchItemStats 把 last_at >= since 的条目观看记录归并到剧集一级后返回
-// （按观看秒数降序）。since 为 0 表示全部历史。
-func (d *DB) WatchItemStats(ctx context.Context, userID string, since int64) ([]*WatchItemStat, error) {
-	rows, err := d.QueryContext(ctx, `
+// WatchItemStats 把某一年（year <= 0 表示全部年份）的观看记录归并到剧集一级后返回，
+// 按观看秒数降序。数据来自按年聚合的 watch_item_years，同一部片跨年观看时
+// 不会把往年的时长算进今年的报告。
+func (d *DB) WatchItemStats(ctx context.Context, userID string, year int) ([]*WatchItemStat, error) {
+	q := `
 SELECT w.item_id, w.seconds, w.plays, w.last_at,
        i.type, i.name, i.series_id, i.genres, i.production_year, i.community_rating,
        COALESCE(s.type, ''), COALESCE(s.name, ''), COALESCE(s.genres, ''),
        COALESCE(s.production_year, 0), COALESCE(s.community_rating, 0)
-FROM watch_items w
+FROM watch_item_years w
 JOIN items i ON i.id = w.item_id
 LEFT JOIN items s ON s.id = i.series_id
-WHERE w.user_id = ? AND w.last_at >= ?
+WHERE w.user_id = ?`
+	args := []any{userID}
+	if year > 0 {
+		q += ` AND w.year = ?`
+		args = append(args, year)
+	}
+	q += `
 ORDER BY w.seconds DESC
-LIMIT 5000`, userID, since)
+LIMIT 5000`
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -157,19 +176,21 @@ LIMIT 5000`, userID, since)
 
 	byKey := make(map[string]*WatchItemStat, 64)
 	order := make([]string, 0, 64)
+	// 全部年份汇总时同一集可能出现在多个年份行里，Episodes 按单集去重计数。
+	epSeen := make(map[string]bool, 64)
 	for rows.Next() {
 		var (
 			itemID, typ, name, seriesID, genres, sType, sName, sGenres string
 			seconds, plays, lastAt                                     int64
-			year, sYear                                                int
+			prodYear, sYear                                            int
 			rating, sRating                                            float64
 		)
 		if err := rows.Scan(&itemID, &seconds, &plays, &lastAt,
-			&typ, &name, &seriesID, &genres, &year, &rating,
+			&typ, &name, &seriesID, &genres, &prodYear, &rating,
 			&sType, &sName, &sGenres, &sYear, &sRating); err != nil {
 			return nil, err
 		}
-		st := &WatchItemStat{ItemID: itemID, Type: typ, Title: name, Year: year, Rating: rating, Genres: genres}
+		st := &WatchItemStat{ItemID: itemID, Type: typ, Title: name, Year: prodYear, Rating: rating, Genres: genres}
 		isEpisode := typ == TypeEpisode && seriesID != ""
 		if isEpisode {
 			st.ItemID = seriesID
@@ -195,7 +216,8 @@ LIMIT 5000`, userID, since)
 		if lastAt > agg.LastAt {
 			agg.LastAt = lastAt
 		}
-		if isEpisode {
+		if isEpisode && !epSeen[itemID] {
+			epSeen[itemID] = true
 			agg.Episodes++
 		}
 	}
@@ -206,6 +228,17 @@ LIMIT 5000`, userID, since)
 	for _, id := range order {
 		out = append(out, byKey[id])
 	}
+	// SQL 的排序是单集 / 单条口径；归并到剧集后必须按合计时长重排，
+	// 否则「看得最多」会被某一集时长特别长的条目带偏。
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Seconds != out[j].Seconds {
+			return out[i].Seconds > out[j].Seconds
+		}
+		if out[i].Plays != out[j].Plays {
+			return out[i].Plays > out[j].Plays
+		}
+		return out[i].Title < out[j].Title
+	})
 	return out, nil
 }
 

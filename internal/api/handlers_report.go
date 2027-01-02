@@ -120,21 +120,13 @@ func (h *Handler) webWatchReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "load watch hours failed")
 		return
 	}
-	yearStart := time.Date(year, 1, 1, 0, 0, 0, 0, time.Local).Unix()
-	yearEnd := time.Date(year+1, 1, 1, 0, 0, 0, 0, time.Local).Unix()
-	stats, err := h.db.WatchItemStats(ctx, user.ID, yearStart)
+	stats, err := h.db.WatchItemStats(ctx, user.ID, year)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "load watch items failed")
 		return
 	}
-	inYear := make([]*store.WatchItemStat, 0, len(stats))
-	for _, s := range stats {
-		if s.LastAt < yearEnd {
-			inYear = append(inYear, s)
-		}
-	}
-	rep := buildWatchReport(year, days, hours, inYear)
-	rep.TopItems = h.reportTopItems(r, user, inYear)
+	rep := buildWatchReport(year, days, hours, stats)
+	rep.TopItems = h.reportTopItems(r, user, stats)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	writeJSON(w, http.StatusOK, rep)
 }
@@ -186,7 +178,7 @@ func buildWatchReport(year int, days []store.WatchDay, hours [24]int64, stats []
 			rep.DaysWatched++
 		}
 	}
-	rep.LongestStreak, rep.CurrentStreak = watchStreaks(days, time.Now())
+	rep.LongestStreak, rep.CurrentStreak = watchStreaks(days, reportStreakNow(year, time.Now()))
 	for h := 0; h < 6; h++ {
 		rep.NightSeconds += hours[h]
 	}
@@ -197,6 +189,15 @@ func buildWatchReport(year int, days []store.WatchDay, hours [24]int64, stats []
 	}
 	rep.Badges = watchBadges(rep, len(rep.Genres), episodes)
 	return rep
+}
+
+// reportStreakNow 给出计算「当前连续」时的参照时间：今年用现在，
+// 往年就停在那一年的最后一天，否则旧年报的当前连续永远是 0。
+func reportStreakNow(year int, now time.Time) time.Time {
+	if year < now.Year() {
+		return time.Date(year, 12, 31, 23, 59, 59, 0, time.Local)
+	}
+	return now
 }
 
 // watchStreaks 计算最长连续观看天数和当前连续天数（截至今天或昨天）。
@@ -287,7 +288,7 @@ func watchBadges(rep watchReport, genreCount, episodes int) []reportBadge {
 	}
 	return []reportBadge{
 		b("first", "启程", "完成第一次观看", fmt.Sprintf("累计观看 %d 小时", hoursWatched), rep.TotalSeconds > 0),
-		b("century", "百部达成", "看完 100 部电影或剧集", fmt.Sprintf("%d / 100 部", rep.Plays), rep.Plays >= 100),
+		b("century", "百次达成", "累计看完 100 次（电影按部、剧集按集）", fmt.Sprintf("%d / 100 次", rep.Plays), rep.Plays >= 100),
 		b("streak", "连看一周", "连续 7 天打开 LiMe", fmt.Sprintf("最长连续 %d 天", rep.LongestStreak), rep.LongestStreak >= 7),
 		b("night", "夜猫子", "凌晨 0–6 点观看占比超两成", fmt.Sprintf("占比 %d%%", int(nightShare*100)), rep.NightSeconds >= 3600*5 && nightShare >= 0.2),
 		b("genres", "类型收集家", "观看过 10 种不同类型", fmt.Sprintf("%d / 10 种", genreCount), genreCount >= 10),

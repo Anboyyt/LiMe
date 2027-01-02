@@ -20,12 +20,13 @@ func (h *Handler) webRandom(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
 	f := store.RandomFilter{
-		Type:       normalizeRandomType(q.Get("type")),
-		Genre:      strings.TrimSpace(q.Get("genre")),
-		YearFrom:   funAtoi(q.Get("yearFrom"), 1900, 2100),
-		YearTo:     funAtoi(q.Get("yearTo"), 1900, 2100),
-		MinRating:  funAtof(q.Get("minRating"), 0, 10),
-		ExcludeIDs: funSplitCSV(q.Get("exclude"), 60),
+		Type:           normalizeRandomType(q.Get("type")),
+		Genre:          strings.TrimSpace(q.Get("genre")),
+		YearFrom:       funAtoi(q.Get("yearFrom"), 1900, 2100),
+		YearTo:         funAtoi(q.Get("yearTo"), 1900, 2100),
+		MinRating:      funAtof(q.Get("minRating"), 0, 10),
+		MaxRatingScore: user.MaxParentalRating, // 0 表示不限分级
+		ExcludeIDs:     funSplitCSV(q.Get("exclude"), 60),
 	}
 	if f.YearFrom > 0 && f.YearTo > 0 && f.YearFrom > f.YearTo {
 		f.YearFrom, f.YearTo = f.YearTo, f.YearFrom
@@ -52,20 +53,59 @@ func (h *Handler) webRandom(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 {
 		limit = 9
 	}
-	items, err := h.db.RandomItems(ctx, f, limit)
+	// 家长分级已经下推到 RandomFilter 的 SQL 里，这里只用随机补抽兜底
+	// 重复 / 过期数据，保证受限账号也能抽满候选，老虎机动画转得起来。
+	visible, err := h.randomVisibleItems(r, user, f, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "random pick failed")
 		return
 	}
-	// 分级限制兜底：过滤掉当前用户不能看的条目。
-	visible := make([]*store.Item, 0, len(items))
-	for _, it := range items {
-		if ratingAllowed(user, it) {
-			visible = append(visible, it)
-		}
-	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"Items": h.itemsToDto(r, user, visible)})
+}
+
+// randomVisibleItems 抽 limit 条当前用户可见的条目；最多补抽 3 轮。
+func (h *Handler) randomVisibleItems(r *http.Request, user *store.User, f store.RandomFilter, limit int) ([]*store.Item, error) {
+	ctx := r.Context()
+	seen := make(map[string]bool, len(f.ExcludeIDs)+limit)
+	excluded := append([]string(nil), f.ExcludeIDs...)
+	for _, id := range excluded {
+		seen[id] = true
+	}
+	visible := make([]*store.Item, 0, limit)
+	for attempt := 0; attempt < 3 && len(visible) < limit; attempt++ {
+		want := limit - len(visible)
+		if want < 3 {
+			want = 3
+		}
+		if want > 24 {
+			want = 24
+		}
+		ff := f
+		ff.ExcludeIDs = excluded
+		items, err := h.db.RandomItems(ctx, ff, want)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			break
+		}
+		for _, it := range items {
+			if seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			excluded = append(excluded, it.ID)
+			if ratingAllowed(user, it) {
+				visible = append(visible, it)
+			}
+		}
+		// 本轮候选已经被库里的条目全部给完了，再抽也是空。
+		if len(items) < want {
+			break
+		}
+	}
+	return visible, nil
 }
 
 func normalizeRandomType(v string) string {

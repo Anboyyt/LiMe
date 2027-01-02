@@ -10,9 +10,13 @@ import (
 // 图标直接复用品牌方形图标（/Branding/brand-icon.png，256×256 PNG）。
 func (h *Handler) pwaManifest(w http.ResponseWriter, r *http.Request) {
 	raw, err := json.Marshal(map[string]any{
+		"id":               "/",
 		"name":             "LiMe 私人放映室",
 		"short_name":       "LiMe",
 		"description":      "轻量 Jellyfin 兼容媒体服务器",
+		"lang":             "zh-CN",
+		"dir":              "ltr",
+		"categories":       []string{"entertainment", "video"},
 		"start_url":        "/",
 		"scope":            "/",
 		"display":          "standalone",
@@ -22,6 +26,12 @@ func (h *Handler) pwaManifest(w http.ResponseWriter, r *http.Request) {
 		"icons": []map[string]string{
 			{"src": "/Branding/brand-icon.png", "sizes": "256x256", "type": "image/png", "purpose": "any"},
 			{"src": "/Branding/brand-icon.png", "sizes": "256x256", "type": "image/png", "purpose": "maskable"},
+		},
+		"shortcuts": []map[string]any{
+			{"name": "追剧日历", "short_name": "追剧日历", "url": "/#/calendar",
+				"icons": []map[string]string{{"src": "/Branding/brand-icon.png", "sizes": "256x256", "type": "image/png"}}},
+			{"name": "观影年报", "short_name": "观影年报", "url": "/#/report",
+				"icons": []map[string]string{{"src": "/Branding/brand-icon.png", "sizes": "256x256", "type": "image/png"}}},
 		},
 	})
 	if err != nil {

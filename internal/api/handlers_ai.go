@@ -25,7 +25,11 @@ const (
 	aiMaxKeywords      = 4
 	aiMaxGenres        = 4
 	aiSearchCandidates = 60
+	aiPromptGenreLimit = 60
 )
+
+// 所有 AI 请求共用一个客户端，复用 TLS 连接；单次请求仍受 ctx 超时约束。
+var aiHTTPClient = &http.Client{Timeout: 25 * time.Second}
 
 type aiSearchConfig struct {
 	Enabled bool
@@ -146,13 +150,26 @@ func (h *Handler) webAISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	filter, err := h.aiExtractFilter(ctx, cfg, query)
+	libIDs, all, err := h.allowedLibraries(ctx, user)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "load library access failed")
+		return
+	}
+	// 把用户可访问片库里真实存在的类型名交给模型对齐，避免它写出库里没有的
+	// 写法（例如「Science Fiction」对中文库）而导致精确匹配零结果。
+	var genres []string
+	if all {
+		genres, _ = h.db.GenreNames(ctx)
+	} else {
+		genres, _ = h.db.GenreNamesIn(ctx, libIDs)
+	}
+	filter, err := h.aiExtractFilter(ctx, cfg, query, genres)
 	if err != nil {
 		h.log.Warn("ai search failed", "err", err)
 		writeError(w, http.StatusBadGateway, "AI 解析失败，请稍后再试或检查 Key / 模型配置")
 		return
 	}
-	items, err := h.aiSearchItems(r, user, filter)
+	items, err := h.aiSearchItems(r, user, filter, libIDs, all)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "search failed")
 		return
@@ -167,7 +184,7 @@ func (h *Handler) webAISearch(w http.ResponseWriter, r *http.Request) {
 
 // aiExtractFilter 调模型把自然语言变成 JSON 筛选条件。模型输出可能有
 // 多余文字或代码围栏，这里只取第一个 { 到最后一个 } 之间的内容再校验。
-func (h *Handler) aiExtractFilter(ctx context.Context, cfg aiSearchConfig, query string) (*aiSearchFilter, error) {
+func (h *Handler) aiExtractFilter(ctx context.Context, cfg aiSearchConfig, query string, realGenres []string) (*aiSearchFilter, error) {
 	system := `你是媒体库搜索助手。根据用户的一句话需求，输出一个 JSON 对象，字段固定为：
 keywords(字符串数组，用于按片名/原名模糊匹配的中文或原文关键词，最多4个，没有就给空数组),
 type("Movie" 或 "Series"，不确定给空字符串),
@@ -176,6 +193,13 @@ year_from(整数，没提给0), year_to(整数，没提给0),
 min_rating(0-10 的数字，没提给0),
 person(演员或导演姓名，没有给空字符串)。
 只输出 JSON，不要解释。用户没有限定任何条件时，把关键词拆成片名里可能出现的词。`
+	if len(realGenres) > 0 {
+		names := realGenres
+		if len(names) > aiPromptGenreLimit {
+			names = names[:aiPromptGenreLimit]
+		}
+		system += "\n片库里实际存在的类型名只有这些，genres 必须从里面原样挑选，不要自造或翻译：" + strings.Join(names, "、") + "。"
+	}
 	payload := map[string]any{
 		"model":       cfg.Model,
 		"temperature": 0,
@@ -189,7 +213,49 @@ person(演员或导演姓名，没有给空字符串)。
 	if err != nil {
 		return nil, err
 	}
-	return parseAIFilter(raw), nil
+	// 模型偶尔会回一段纯文本（「抱歉，我不明白」）或被截断的半截 JSON。
+	// 这时必须报错：当成「没有条件」会把整个库按评分最高的片子返回，
+	// 用户还以为 AI 找片给的这些就是匹配结果。
+	if _, ok := extractAIJSON(raw); !ok {
+		return nil, fmt.Errorf("ai response has no json object: %s", truncateText(strings.TrimSpace(raw), 120))
+	}
+	f := parseAIFilter(raw)
+	sanitizeAIGenres(f, realGenres)
+	return f, nil
+}
+
+// sanitizeAIGenres 把模型给出的类型名对齐到片库真实存在的写法：
+// 大小写不同时换成库里的写法，库里没有的丢掉——留着只会让精确匹配必然查空。
+func sanitizeAIGenres(f *aiSearchFilter, real []string) {
+	if f == nil || len(f.Genres) == 0 || len(real) == 0 {
+		return
+	}
+	exact := make(map[string]string, len(real))
+	for _, g := range real {
+		exact[strings.ToLower(g)] = g
+	}
+	out := make([]string, 0, len(f.Genres))
+	seen := make(map[string]bool, len(f.Genres))
+	for _, g := range f.Genres {
+		key := strings.ToLower(strings.TrimSpace(g))
+		actual, ok := exact[key]
+		if !ok {
+			// 「科幻片」对「科幻」、「Sci-Fi」对「Science Fiction」这类近似写法取包含关系。
+			for _, candidate := range real {
+				lc := strings.ToLower(candidate)
+				if len(key) >= 2 && len(lc) >= 2 && (strings.Contains(lc, key) || strings.Contains(key, lc)) {
+					actual, ok = candidate, true
+					break
+				}
+			}
+		}
+		if !ok || seen[actual] {
+			continue
+		}
+		seen[actual] = true
+		out = append(out, actual)
+	}
+	f.Genres = out
 }
 
 // aiChat 发一次 chat/completions 请求，返回 assistant 消息正文。
@@ -206,8 +272,7 @@ func (h *Handler) aiChat(ctx context.Context, cfg aiSearchConfig, payload map[st
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 
-	client := &http.Client{Timeout: 25 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -235,12 +300,27 @@ func (h *Handler) aiChat(ctx context.Context, cfg aiSearchConfig, payload map[st
 	return out.Choices[0].Message.Content, nil
 }
 
-// parseAIFilter 从模型回复里截出 JSON 对象并清洗各字段；解析失败返回空筛选。
-func parseAIFilter(content string) *aiSearchFilter {
-	f := &aiSearchFilter{}
+// extractAIJSON 从模型回复里截出第一个 { 到最后一个 } 之间的内容，
+// 并确认它是一个合法的 JSON 对象；模型输出可能带解释文字或代码围栏。
+func extractAIJSON(content string) (json.RawMessage, bool) {
 	start := strings.Index(content, "{")
 	end := strings.LastIndex(content, "}")
 	if start < 0 || end <= start {
+		return nil, false
+	}
+	raw := json.RawMessage(content[start : end+1])
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
+// parseAIFilter 从模型回复里截出 JSON 对象并清洗各字段；解析失败返回空筛选。
+func parseAIFilter(content string) *aiSearchFilter {
+	f := &aiSearchFilter{}
+	obj, ok := extractAIJSON(content)
+	if !ok {
 		return f
 	}
 	var raw struct {
@@ -252,7 +332,7 @@ func parseAIFilter(content string) *aiSearchFilter {
 		MinRating float64  `json:"min_rating"`
 		Person    string   `json:"person"`
 	}
-	if err := json.Unmarshal([]byte(content[start:end+1]), &raw); err != nil {
+	if err := json.Unmarshal(obj, &raw); err != nil {
 		return f
 	}
 	f.Keywords = cleanAIStrings(raw.Keywords, aiMaxKeywords, 30)
@@ -309,12 +389,9 @@ func truncateText(s string, maxRunes int) string {
 
 // aiSearchItems 把筛选条件落到本地库：关键词逐个搜索后合并，再按
 // 年份区间、最低评分、库权限与分级过滤，按评分和年份排序返回。
-func (h *Handler) aiSearchItems(r *http.Request, user *store.User, f *aiSearchFilter) ([]*store.Item, error) {
+// libIDs / all 由调用方传入（同一请求里已经查过一次库权限）。
+func (h *Handler) aiSearchItems(r *http.Request, user *store.User, f *aiSearchFilter, libIDs []string, all bool) ([]*store.Item, error) {
 	ctx := r.Context()
-	ids, all, err := h.allowedLibraries(ctx, user)
-	if err != nil {
-		return nil, err
-	}
 	var types []string
 	if f.Type != "" {
 		types = []string{f.Type}
@@ -330,7 +407,7 @@ func (h *Handler) aiSearchItems(r *http.Request, user *store.User, f *aiSearchFi
 		Limit:      aiSearchCandidates,
 	}
 	if !all {
-		base.LibraryIDs = ids
+		base.LibraryIDs = libIDs
 	}
 	if f.Person != "" {
 		base.Persons = []string{f.Person}

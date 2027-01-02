@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"lime/internal/dto"
 	"lime/internal/store"
@@ -85,6 +86,24 @@ func (h *Handler) calendarEntries(r *http.Request, user *store.User) ([]calendar
 	for _, d := range dtos {
 		byID[d.Id] = d
 	}
+	// 先收集需要判断「是否已入库」的单集，一次批量查询代替逐部逐集的 N+1。
+	refs := make([]store.EpisodeRef, 0, len(followed)*2)
+	for _, it := range followed {
+		a := airs[it.ID]
+		if a == nil {
+			continue
+		}
+		if a.LastEpisode > 0 {
+			refs = append(refs, store.EpisodeRef{SeriesID: it.ID, Season: a.LastSeason, Episode: a.LastEpisode})
+		}
+		if a.NextEpisode > 0 {
+			refs = append(refs, store.EpisodeRef{SeriesID: it.ID, Season: a.NextSeason, Episode: a.NextEpisode})
+		}
+	}
+	exists, err := h.db.EpisodeExistence(ctx, refs)
+	if err != nil {
+		return nil, false, err
+	}
 	now := time.Now()
 	for _, it := range followed {
 		e := calendarEntry{SeriesID: it.ID, Name: it.Name, Status: it.SeriesStatus, Item: byID[it.ID]}
@@ -94,19 +113,15 @@ func (h *Handler) calendarEntries(r *http.Request, user *store.User) ([]calendar
 			}
 			e.NextAirDate, e.NextSeason, e.NextEpisode, e.NextName = a.NextAirDate, a.NextSeason, a.NextEpisode, a.NextName
 			e.LastAirDate, e.LastSeason, e.LastEpisode, e.LastName = a.LastAirDate, a.LastSeason, a.LastEpisode, a.LastName
-			if a.LastEpisode > 0 {
-				if id, err := h.db.EpisodeExists(ctx, it.ID, a.LastSeason, a.LastEpisode); err == nil && id != "" {
-					e.Arrived = true
-					if t, err := time.ParseInLocation("2006-01-02", a.LastAirDate, time.Local); err == nil &&
-						now.Sub(t) >= 0 && now.Sub(t) <= calendarFreshWindow {
-						e.Fresh = true
-					}
+			if a.LastEpisode > 0 && exists[store.EpisodeRef{SeriesID: it.ID, Season: a.LastSeason, Episode: a.LastEpisode}] {
+				e.Arrived = true
+				if t, err := time.ParseInLocation("2006-01-02", a.LastAirDate, time.Local); err == nil &&
+					now.Sub(t) >= 0 && now.Sub(t) <= calendarFreshWindow {
+					e.Fresh = true
 				}
 			}
 			if a.NextEpisode > 0 {
-				if id, err := h.db.EpisodeExists(ctx, it.ID, a.NextSeason, a.NextEpisode); err == nil && id != "" {
-					e.NextArrived = true
-				}
+				e.NextArrived = exists[store.EpisodeRef{SeriesID: it.ID, Season: a.NextSeason, Episode: a.NextEpisode}]
 			}
 		}
 		entries = append(entries, e)
@@ -212,7 +227,19 @@ func (h *Handler) webCalendarICS(w http.ResponseWriter, r *http.Request) {
 // buildCalendarICS 生成 RFC 5545 的全天事件（每部剧的下一集一个 VEVENT）。
 func buildCalendarICS(entries []calendarEntry, now time.Time) string {
 	var b strings.Builder
-	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//LiMe//TV Calendar//ZH\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:LiMe 追剧日历\r\n")
+	icsLine := func(line string) {
+		b.WriteString(icsFold(line))
+		b.WriteString("\r\n")
+	}
+	icsLine("BEGIN:VCALENDAR")
+	icsLine("VERSION:2.0")
+	icsLine("PRODID:-//LiMe//TV Calendar//ZH")
+	icsLine("CALSCALE:GREGORIAN")
+	icsLine("METHOD:PUBLISH")
+	icsLine("X-WR-CALNAME:LiMe 追剧日历")
+	// 告诉日历客户端多久回来刷新一次；和服务端播出信息的 12 小时节流保持一致。
+	icsLine("X-PUBLISHED-TTL:PT12H")
+	icsLine("REFRESH-INTERVAL;VALUE=DURATION:PT12H")
 	stamp := now.Format("20060102T150405Z")
 	for _, e := range entries {
 		if e.NextAirDate == "" || e.NextEpisode <= 0 {
@@ -226,15 +253,42 @@ func buildCalendarICS(entries []calendarEntry, now time.Time) string {
 		if e.NextName != "" {
 			summary += " " + e.NextName
 		}
-		b.WriteString("BEGIN:VEVENT\r\n")
-		b.WriteString("UID:lime-" + e.SeriesID + fmt.Sprintf("-s%de%d-%s", e.NextSeason, e.NextEpisode, day.Format("20060102")) + "@lime\r\n")
-		b.WriteString("DTSTAMP:" + stamp + "\r\n")
-		b.WriteString("DTSTART;VALUE=DATE:" + day.Format("20060102") + "\r\n")
-		b.WriteString("DTEND;VALUE=DATE:" + day.AddDate(0, 0, 1).Format("20060102") + "\r\n")
-		b.WriteString("SUMMARY:" + icsEscape(summary) + "\r\n")
-		b.WriteString("END:VEVENT\r\n")
+		icsLine("BEGIN:VEVENT")
+		icsLine("UID:lime-" + e.SeriesID + fmt.Sprintf("-s%de%d-%s", e.NextSeason, e.NextEpisode, day.Format("20060102")) + "@lime")
+		icsLine("DTSTAMP:" + stamp)
+		icsLine("DTSTART;VALUE=DATE:" + day.Format("20060102"))
+		icsLine("DTEND;VALUE=DATE:" + day.AddDate(0, 0, 1).Format("20060102"))
+		icsLine("SUMMARY:" + icsEscape(summary))
+		icsLine("END:VEVENT")
 	}
-	b.WriteString("END:VCALENDAR\r\n")
+	icsLine("END:VCALENDAR")
+	return b.String()
+}
+
+// icsFold 按 RFC 5545 把超过 75 字节的行折成多行（续行以一个空格开头），
+// 折行不会切开 UTF-8 字符。较长的中文片名不折行时部分日历客户端会截断。
+func icsFold(line string) string {
+	const limit = 75
+	if len(line) <= limit {
+		return line
+	}
+	var b strings.Builder
+	cur := 0
+	first := true
+	for _, r := range line {
+		lim := limit
+		if !first {
+			lim = limit - 1 // 续行开头的空格占 1 字节
+		}
+		n := utf8.RuneLen(r)
+		if cur > 0 && cur+n > lim {
+			b.WriteString("\r\n ")
+			first = false
+			cur = 0
+		}
+		b.WriteRune(r)
+		cur += n
+	}
 	return b.String()
 }
 

@@ -134,6 +134,39 @@ func TestCollectionGroupedLibraryListing(t *testing.T) {
 	got, total = list(baseA+"&Years=2002", atok)
 	check("year filter", got, total, []listedItem{{ID: colAlpha.ID, Type: "BoxSet"}}, 1)
 
+	// 收藏页：有些播放器会带 ParentId=电影库 + Filters=IsFavorite 查收藏，
+	// 这是按用户状态列条目而不是浏览电影库，必须原样返回被收藏的影片，
+	// 不能把只收藏了其中一部的合集折叠出来（否则收藏页显示成合集）。
+	if err := env.db.SetFavorite(context.Background(), admin.ID, "a1", true); err != nil {
+		t.Fatal(err)
+	}
+	favWant := []listedItem{{ID: "a1", Type: "Movie"}}
+	got, total = list(baseA+"&Filters=IsFavorite", atok)
+	check("favorites filter", got, total, favWant, 1)
+	got, total = list(baseA+"&IsFavorite=true", atok)
+	check("IsFavorite param", got, total, favWant, 1)
+	// 客户端显式要求分组也不折叠收藏列表。
+	got, total = list(baseA+"&Filters=IsFavorite&collapseBoxSetItems=true", atok)
+	check("favorites with explicit grouping", got, total, favWant, 1)
+	// 播放器收藏页常见的 /Users/{id}/Items 入口同样不折叠。
+	got, total = list("/Users/"+admin.ID+"/Items?ParentId="+libA.ID+"&Recursive=true&IncludeItemTypes=Movie&Filters=IsFavorite&SortBy=SortName&SortOrder=Ascending", atok)
+	check("favorites via user items", got, total, favWant, 1)
+	// /Users/{id}/FavoriteItems 也返回被收藏的影片本身。
+	got, total = list("/Users/"+admin.ID+"/FavoriteItems", atok)
+	if total != 1 || len(got) != 1 || got[0] != favWant[0] {
+		t.Fatalf("FavoriteItems = %v / %d", got, total)
+	}
+
+	// 已看 / 未看同样是按用户状态列条目：已看只出已看影片，未看不会把没看过的
+	// 同合集影片折进来。
+	if err := env.db.SetPlayed(context.Background(), admin.ID, "a1", true); err != nil {
+		t.Fatal(err)
+	}
+	got, total = list(baseA+"&IsPlayed=true", atok)
+	check("played filter", got, total, favWant, 1)
+	got, total = list(baseA+"&IsPlayed=false", atok)
+	check("unplayed filter", got, total, []listedItem{{ID: "a2", Type: "Movie"}, {ID: "a4", Type: "Movie"}, {ID: "a3", Type: "Movie"}}, 3)
+
 	// 服务端设置关闭后默认不折叠，但客户端显式 true 仍折叠。
 	rr := colDo(t, env, http.MethodPut, "/web/api/settings", atok, `{"CollectionsGroupInLibrary":false}`)
 	if rr.Code != http.StatusNoContent {
