@@ -3092,3 +3092,4 @@ textarea:focus { border-color: var(--accent); box-shadow: var(--ring); }
   .tg-chat-form input { font-size: 16px; }
   .ai-search-row { margin-bottom: 14px; }
 }
+.fav-cols { margin-bottom: 30px; }

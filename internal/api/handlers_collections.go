@@ -150,6 +150,16 @@ func (h *Handler) tryQueryCollections(w http.ResponseWriter, r *http.Request, us
 // ParentId 为某个媒体库 ID 时，结果限定为该库内可见成员 ≥2 的合集，
 // 并检查用户是否有权访问该库（受限账号不能借按库查询看到无权库的合集）。
 func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, user *store.User, q store.ItemQuery, allowed []string, all bool) {
+	// 合集是文件夹，不存在「继续观看」进度；带该筛选时直接返回空，
+	// 不能退化成全部合集（否则客户端「继续观看」会冒出所有合集）。
+	if q.ResumableOnly {
+		writeJSON(w, http.StatusOK, dto.QueryResult{
+			Items:            []*dto.BaseItemDto{},
+			TotalRecordCount: 0,
+			StartIndex:       q.StartIndex,
+		})
+		return
+	}
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
 	if q.ParentID != "" && q.ParentID != collectionsViewID {
 		if !h.canAccessLibrary(r.Context(), user, q.ParentID) {
@@ -177,11 +187,15 @@ func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, us
 		IncludeAuto:   h.collectionsAutoEnabled(),
 		IncludeManual: true,
 		IncludeHidden: false,
-		Search:        q.SearchTerm,
-		SortBy:        sortBy,
-		Descending:    q.Descending,
-		StartIndex:    q.StartIndex,
-		Limit:         limit,
+		// 合集不在 items 表、没有 playstates 收藏；收藏筛选走 collection_favorites。
+		FavoriteOnly: q.FavoriteOnly,
+		PlayedOnly:   q.PlayedOnly,
+		UnplayedOnly: q.UnplayedOnly,
+		Search:       q.SearchTerm,
+		SortBy:       sortBy,
+		Descending:   q.Descending,
+		StartIndex:   q.StartIndex,
+		Limit:        limit,
 	})
 	if err != nil {
 		h.log.Error("list collections", "err", err)
@@ -189,7 +203,7 @@ func (h *Handler) writeCollectionList(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.QueryResult{
-		Items:            h.collectionsToDto(r.Context(), cols, libIDs, maxRating, parseItemFields(r)),
+		Items:            h.collectionsToDto(r.Context(), user.ID, cols, libIDs, maxRating, parseItemFields(r)),
 		TotalRecordCount: total,
 		StartIndex:       q.StartIndex,
 	})
@@ -213,6 +227,38 @@ func (h *Handler) writeCollectionMembers(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusOK, empty)
 		return
 	}
+	// 合集成员同样要服从收藏/已看/未看/继续观看筛选：以前这些条件被忽略，
+	// 客户端按合集查收藏会拿到合集里未收藏的成员。
+	if q.FavoriteOnly || q.PlayedOnly || q.UnplayedOnly || q.ResumableOnly {
+		states, err := h.db.Playstates(r.Context(), user.ID, itemIDs(members))
+		if err != nil {
+			h.log.Error("load collection member states", "collection", c.ID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		filtered := make([]*store.Item, 0, len(members))
+		for _, m := range members {
+			ps := states[m.ID]
+			if q.FavoriteOnly && !ps.IsFavorite {
+				continue
+			}
+			if q.PlayedOnly && !ps.Played {
+				continue
+			}
+			if q.UnplayedOnly && ps.Played {
+				continue
+			}
+			if q.ResumableOnly && (ps.Played || ps.PositionTicks <= 0) {
+				continue
+			}
+			filtered = append(filtered, m)
+		}
+		members = filtered
+		if len(members) == 0 {
+			writeJSON(w, http.StatusOK, empty)
+			return
+		}
+	}
 	total := len(members)
 	start := q.StartIndex
 	if start < 0 {
@@ -232,14 +278,17 @@ func (h *Handler) writeCollectionMembers(w http.ResponseWriter, r *http.Request,
 	})
 }
 
-// collectionsToDto 批量把合集转成 BoxSet DTO，缺图的合集一次性查兜底图。
-func (h *Handler) collectionsToDto(ctx context.Context, cols []*store.Collection, libIDs []string, maxRating int, f itemFields) []*dto.BaseItemDto {
+// collectionsToDto 批量把合集转成 BoxSet DTO，缺图的合集一次性查兜底图，
+// 并带上当前用户对这些合集的收藏状态（UserData.IsFavorite）。
+func (h *Handler) collectionsToDto(ctx context.Context, userID string, cols []*store.Collection, libIDs []string, maxRating int, f itemFields) []*dto.BaseItemDto {
 	out := make([]*dto.BaseItemDto, 0, len(cols))
 	if len(cols) == 0 {
 		return out
 	}
 	var needArt []string
+	ids := make([]string, 0, len(cols))
 	for _, c := range cols {
+		ids = append(ids, c.ID)
 		if c.PosterPath == "" || c.BackdropPath == "" {
 			needArt = append(needArt, c.ID)
 		}
@@ -252,14 +301,22 @@ func (h *Handler) collectionsToDto(ctx context.Context, cols []*store.Collection
 			h.log.Warn("load collection fallback artwork", "err", err)
 		}
 	}
+	favorites := map[string]bool{}
+	if userID != "" {
+		if m, err := h.db.CollectionFavoriteIDs(ctx, userID, ids); err == nil {
+			favorites = m
+		} else {
+			h.log.Warn("load collection favorites", "err", err)
+		}
+	}
 	for _, c := range cols {
-		out = append(out, h.collectionToDto(c, art[c.ID], f))
+		out = append(out, h.collectionToDto(c, art[c.ID], f, favorites[c.ID]))
 	}
 	return out
 }
 
-// collectionToDto 把一条合集转成 Jellyfin 的 BoxSet 条目。
-func (h *Handler) collectionToDto(c *store.Collection, art store.CollectionArtwork, _ itemFields) *dto.BaseItemDto {
+// collectionToDto 把一条合集转成 Jellyfin 的 BoxSet 条目；favorite 为当前用户的收藏状态。
+func (h *Handler) collectionToDto(c *store.Collection, art store.CollectionArtwork, _ itemFields, favorite bool) *dto.BaseItemDto {
 	poster := c.PosterPath
 	if poster == "" {
 		poster = art.PosterPath
@@ -282,7 +339,9 @@ func (h *Handler) collectionToDto(c *store.Collection, art store.CollectionArtwo
 		unplayed = 0
 	}
 	played := n > 0 && c.PlayedCount >= n
-	ud := &dto.UserItemDataDto{Key: c.ID, ItemId: c.ID, Played: played, UnplayedItemCount: &unplayed}
+	ud := &dto.UserItemDataDto{
+		Key: c.ID, ItemId: c.ID, Played: played, IsFavorite: favorite, UnplayedItemCount: &unplayed,
+	}
 	if played {
 		ud.PlayCount = 1
 	}
@@ -425,7 +484,76 @@ func (h *Handler) collectionDetailDto(ctx context.Context, user *store.User, c *
 			art = m[c.ID]
 		}
 	}
-	return h.collectionToDto(c, art, f), true
+	favorite := false
+	if favs, ferr := h.db.CollectionFavoriteIDs(ctx, user.ID, []string{c.ID}); ferr == nil {
+		favorite = favs[c.ID]
+	}
+	return h.collectionToDto(c, art, f, favorite), true
+}
+
+// visibleCollectionFor 返回对目标用户可见的合集与可见成员数（收藏/用户数据读写时校验合集目标）。
+// 开关关闭、合集隐藏、来源被关闭、成员不足或用户无权访问时返回 false。
+func (h *Handler) visibleCollectionFor(ctx context.Context, user *store.User, collectionID string) (*store.Collection, int, bool) {
+	if !h.collectionsEnabled() || user == nil || collectionID == "" {
+		return nil, 0, false
+	}
+	c, err := h.db.GetCollection(ctx, collectionID)
+	if err != nil || c == nil || c.Hidden || !h.collectionSourceAllowed(c) {
+		return nil, 0, false
+	}
+	allowed, all, err := h.allowedLibraries(ctx, user)
+	if err != nil {
+		return nil, 0, false
+	}
+	libIDs, maxRating := h.collectionScope(user, allowed, all)
+	n, err := h.db.CollectionVisibleCount(ctx, c.ID, libIDs, maxRating)
+	if err != nil || n < store.MinCollectionMembers {
+		return nil, 0, false
+	}
+	return c, n, true
+}
+
+// collectionUserData 返回合集条目的 UserData：收藏状态来自 collection_favorites，
+// 已看/未看按可见成员聚合，与合集详情返回的 DTO 口径一致。
+func (h *Handler) collectionUserData(ctx context.Context, user *store.User, collectionID string, memberCount int) (*dto.UserItemDataDto, error) {
+	favs, err := h.db.CollectionFavoriteIDs(ctx, user.ID, []string{collectionID})
+	if err != nil {
+		return nil, err
+	}
+	ud := &dto.UserItemDataDto{Key: collectionID, ItemId: collectionID, IsFavorite: favs[collectionID]}
+	allowed, all, aerr := h.allowedLibraries(ctx, user)
+	if aerr != nil {
+		return ud, nil
+	}
+	libIDs, maxRating := h.collectionScope(user, allowed, all)
+	members, merr := h.db.CollectionMembers(ctx, collectionID, libIDs, maxRating)
+	if merr != nil {
+		return ud, nil
+	}
+	played := 0
+	if len(members) > 0 {
+		if states, serr := h.db.Playstates(ctx, user.ID, itemIDs(members)); serr == nil {
+			for _, m := range members {
+				if ps, ok := states[m.ID]; ok && ps.Played {
+					played++
+				}
+			}
+		}
+	}
+	n := memberCount
+	if n <= 0 {
+		n = len(members)
+	}
+	unplayed := n - played
+	if unplayed < 0 {
+		unplayed = 0
+	}
+	ud.Played = n > 0 && played >= n
+	ud.UnplayedItemCount = &unplayed
+	if ud.Played {
+		ud.PlayCount = 1
+	}
+	return ud, nil
 }
 
 // itemCollections 对应 GET /Items/{itemId}/Collections：条目所属的合集。
@@ -489,7 +617,7 @@ func (h *Handler) itemCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.QueryResult{
-		Items:            h.collectionsToDto(r.Context(), visible, libIDs, maxRating, parseItemFields(r)),
+		Items:            h.collectionsToDto(r.Context(), user.ID, visible, libIDs, maxRating, parseItemFields(r)),
 		TotalRecordCount: len(visible),
 	})
 }
@@ -612,7 +740,7 @@ func (h *Handler) createCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.fillCollectionCounts(r.Context(), c, admin.ID)
-	writeJSON(w, http.StatusOK, h.collectionToDto(c, store.CollectionArtwork{}, parseItemFields(r)))
+	writeJSON(w, http.StatusOK, h.collectionToDto(c, store.CollectionArtwork{}, parseItemFields(r), false))
 }
 
 // collectionItemsWrite 对应 Jellyfin 的 POST / DELETE /Collections/{collectionId}/Items。

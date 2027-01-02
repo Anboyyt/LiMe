@@ -555,11 +555,16 @@ type CollectionFilter struct {
 	IncludeAuto   bool
 	IncludeManual bool
 	IncludeHidden bool
-	Search        string
-	SortBy        string
-	Descending    bool
-	StartIndex    int
-	Limit         int
+	// FavoriteOnly 只返回当前用户在 collection_favorites 里收藏的合集。
+	FavoriteOnly bool
+	// PlayedOnly / UnplayedOnly 按成员观看状态过滤合集：全部成员看完算已看。
+	PlayedOnly   bool
+	UnplayedOnly bool
+	Search       string
+	SortBy       string
+	Descending   bool
+	StartIndex   int
+	Limit        int
 }
 
 // ListCollections 返回合集列表与总数。
@@ -591,6 +596,10 @@ func (d *DB) ListCollections(ctx context.Context, f CollectionFilter) ([]*Collec
 		where = append(where, "(i.rating_score = 0 OR i.rating_score <= ?)")
 		args = append(args, f.MaxRating)
 	}
+	if f.FavoriteOnly {
+		where = append(where, "EXISTS (SELECT 1 FROM collection_favorites cf WHERE cf.collection_id = c.id AND cf.user_id = ?)")
+		args = append(args, f.UserID)
+	}
 	if term := strings.TrimSpace(f.Search); term != "" {
 		like := "%" + escapeLike(strings.ToLower(term)) + "%"
 		where = append(where, `(lower(c.name) LIKE ? ESCAPE '\' OR lower(c.sort_name) LIKE ? ESCAPE '\' OR c.sort_key LIKE ? ESCAPE '\' OR c.tmdb_id = ?)`)
@@ -612,10 +621,19 @@ LEFT JOIN playstates ps ON ps.item_id = i.id AND ps.user_id = ?
 WHERE ` + whereSQL + `
 GROUP BY c.id`
 	groupArgs := append([]any{f.UserID}, args...)
+	having := make([]string, 0, 3)
 	if minMembers > 0 {
-		group += `
-HAVING COUNT(i.id) >= ?`
+		having = append(having, "COUNT(i.id) >= ?")
 		groupArgs = append(groupArgs, minMembers)
+	}
+	if f.PlayedOnly {
+		having = append(having, "COUNT(i.id) > 0 AND COALESCE(SUM(CASE WHEN ps.played = 1 THEN 1 ELSE 0 END), 0) >= COUNT(i.id)")
+	}
+	if f.UnplayedOnly {
+		having = append(having, "COALESCE(SUM(CASE WHEN ps.played = 1 THEN 1 ELSE 0 END), 0) < COUNT(i.id)")
+	}
+	if len(having) > 0 {
+		group += "\nHAVING " + strings.Join(having, " AND ")
 	}
 
 	var total int

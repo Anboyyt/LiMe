@@ -27,6 +27,9 @@
     // 合集开关（/web/api/ui-config）：总开关关闭时不显示合集入口。
     // aiEnabled 控制搜索页是否显示「AI 找片」（管理员配置好接口才为 true）。
     ui: { collectionsEnabled: true, collectionsAutoEnabled: true, aiEnabled: false },
+    // 我的收藏：影片列表与合集列表分开分页。
+    fav: null,
+    favCols: null,
   };
 
   // 返回上一页时恢复滚动位置：详情页打开前停在列表中部，
@@ -485,6 +488,7 @@
     }
     if (it.Type === 'BoxSet') {
       if (it.ChildCount > 0) bits.push(`<span>${it.ChildCount} 部</span>`);
+      if (it.UserData && it.UserData.IsFavorite) bits.push('<span class="seen">★ 已收藏</span>');
     }
     if (it.UserData && it.UserData.Played) bits.push('<span class="seen">已看</span>');
     return bits.join('<span class="dot">·</span>');
@@ -1041,6 +1045,8 @@
   }
 
   // ---------- 合集 ----------
+  // 合集页「只看收藏」开关：本次会话内保留，切换媒体库筛选不丢。
+  let collectionsFavOnly = false;
   // libId 可选：从媒体库页点「本库合集」进来时按该库过滤，只显示库里可见成员
   // ≥2 的合集（服务端按 ParentId=库ID 过滤）；也可以用页头下拉切换媒体库。
   async function renderCollections(seq, libId) {
@@ -1060,6 +1066,7 @@
       Limit: '300',
     });
     if (activeLib) params.set('ParentId', activeLib);
+    if (collectionsFavOnly) params.set('IsFavorite', 'true');
     const data = await api('/Items?' + params);
     if (seq !== undefined && seq !== routeSeq) return;
     const items = data.Items || [];
@@ -1070,13 +1077,23 @@
           ${movieLibs.map((v) => `<option value="${esc(v.Id)}" ${v.Id === activeLib ? 'selected' : ''}>${esc(v.Name)}</option>`).join('')}
         </select>`
       : '';
-    const emptyHTML = activeLib
-      ? '<div class="empty">这个媒体库里还没有合集<br><span class="muted">合集至少需要 2 部同系列电影，且未被隐藏</span></div>'
-      : '<div class="empty">还没有合集<br><span class="muted">在运维面板「合集」里可以手动创建；也可以在设置里开启 TMDB 自动合集后运行合集回填</span></div>';
+    const favToggle = `<button type="button" class="btn${collectionsFavOnly ? ' primary' : ''}" id="colFavOnly" aria-pressed="${collectionsFavOnly}">只看收藏</button>`;
+    const emptyHTML = collectionsFavOnly
+      ? '<div class="empty">还没有收藏的合集<br><span class="muted">在合集详情页点「加入收藏」后会出现在这里</span></div>'
+      : activeLib
+        ? '<div class="empty">这个媒体库里还没有合集<br><span class="muted">合集至少需要 2 部同系列电影，且未被隐藏</span></div>'
+        : '<div class="empty">还没有合集<br><span class="muted">在运维面板「合集」里可以手动创建；也可以在设置里开启 TMDB 自动合集后运行合集回填</span></div>';
     view.innerHTML = `<div class="page">
-      <div class="page-head"><h1>合集</h1><span class="muted">共 ${total} 个</span>${libSelect}</div>
+      <div class="page-head"><h1>合集</h1><span class="muted">共 ${total} 个</span>${favToggle}${libSelect}</div>
       ${items.length ? `<div class="grid">${items.map(card).join('')}</div>` : emptyHTML}
     </div>`;
+    const favBtn = $('#colFavOnly');
+    if (favBtn) {
+      favBtn.onclick = () => {
+        collectionsFavOnly = !collectionsFavOnly;
+        renderCollections(++routeSeq, activeLib);
+      };
+    }
     const sel = $('#colLibFilter');
     if (sel) {
       sel.onchange = () => {
@@ -1434,24 +1451,52 @@
 
   // ---------- 收藏 ----------
   async function renderFavorites(seq) {
-    const data = await api('/Items?' + new URLSearchParams({
+    const itemParams = new URLSearchParams({
       Recursive: 'true',
       IsFavorite: 'true',
       IncludeItemTypes: 'Movie,Series,Episode',
       SortBy: 'DateCreated',
       SortOrder: 'Descending',
       Limit: '40',
-    }));
+    });
+    const colParams = new URLSearchParams({
+      IsFavorite: 'true',
+      IncludeItemTypes: 'BoxSet',
+      SortBy: 'DateCreated',
+      SortOrder: 'Descending',
+      Limit: '60',
+    });
+    const [data, colData] = await Promise.all([
+      api('/Items?' + itemParams),
+      state.ui.collectionsEnabled
+        ? api('/Items?' + colParams).catch(() => ({ Items: [] }))
+        : Promise.resolve({ Items: [] }),
+    ]);
     if (seq !== undefined && seq !== routeSeq) return;
     const items = data.Items || [];
+    const cols = colData.Items || [];
     state.fav = { items, total: data.TotalRecordCount || items.length };
+    state.favCols = { items: cols, total: colData.TotalRecordCount || cols.length };
+    const hasCols = state.ui.collectionsEnabled && state.favCols.total > 0;
+    const colSection = hasCols
+      ? `<section class="fav-cols">
+          ${sectionHead('收藏的合集', { sub: `共 ${state.favCols.total} 个`, href: '#/collections' })}
+          <div class="grid" id="favColGrid">${state.favCols.items.map(card).join('')}</div>
+          <div style="text-align:center;margin-top:16px" id="favColMore"></div>
+        </section>`
+      : '';
+    const emptyHTML = hasCols
+      ? '<div class="empty" style="grid-column:1/-1">还没有收藏的影片或剧集</div>'
+      : '<div class="empty" style="grid-column:1/-1">还没有收藏，详情页或合集里点「加入收藏」即可</div>';
     view.innerHTML = `<div class="page">
       <div class="page-head"><h1>我的收藏</h1>
         <span class="muted" id="favMeta"></span></div>
-      <div class="grid" id="favGrid">${items.map(card).join('') || '<div class="empty" style="grid-column:1/-1">还没有收藏，详情页点「收藏」即可</div>'}</div>
+      ${colSection}
+      <div class="grid" id="favGrid">${items.map(card).join('') || emptyHTML}</div>
       <div style="text-align:center;margin-top:24px" id="favMore"></div>
     </div>`;
     paintFavMore();
+    paintFavColMore();
     window.scrollTo({ top: restoreScrollY || 0 });
   }
 
@@ -1492,10 +1537,54 @@
       f.items.push(...newItems);
       f.total = data.TotalRecordCount || f.total;
       const grid = $('#favGrid');
-      if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+      if (grid && newItems.length) {
+        if (f.items.length === newItems.length) grid.innerHTML = newItems.map(card).join('');
+        else grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+      }
     } finally {
       state.loadingMore = false;
       paintFavMore();
+    }
+  }
+
+  function paintFavColMore() {
+    const c = state.favCols;
+    const more = $('#favColMore');
+    if (!c || !more) return;
+    if (c.items.length < c.total) {
+      more.innerHTML = '<button class="btn" id="favColLoadMore">加载更多合集</button>';
+      $('#favColLoadMore').onclick = loadFavColsMore;
+    } else {
+      more.innerHTML = '';
+    }
+  }
+
+  async function loadFavColsMore() {
+    const c = state.favCols;
+    if (!c || state.loadingMore) return;
+    state.loadingMore = true;
+    const btn = $('#favColLoadMore');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '加载中…';
+    }
+    try {
+      const data = await api('/Items?' + new URLSearchParams({
+        IsFavorite: 'true',
+        IncludeItemTypes: 'BoxSet',
+        SortBy: 'DateCreated',
+        SortOrder: 'Descending',
+        Limit: '60',
+        StartIndex: String(c.items.length),
+      }));
+      const newItems = data.Items || [];
+      c.items.push(...newItems);
+      c.total = data.TotalRecordCount || c.total;
+      const grid = $('#favColGrid');
+      if (grid && newItems.length) grid.insertAdjacentHTML('beforeend', newItems.map(card).join(''));
+    } finally {
+      state.loadingMore = false;
+      paintFavColMore();
     }
   }
 
@@ -1918,8 +2007,8 @@
             <div class="detail-actions">
               ${playable ? `<button class="btn primary" id="playBtn">${ud.PlaybackPositionTicks ? '继续观看' : '开始观看'}</button>` : ''}
               ${nextItem ? `<button class="btn ${playable ? '' : 'primary'}" id="nextBtn">${it.Type === 'Series' ? (isContinue ? '继续观看' : '开始观看') : '下一集'} ${epLabel(nextItem)}</button>` : ''}
-              ${isBoxSet ? '' : `<button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>
-              <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>`}
+              ${isBoxSet ? '' : `<button class="btn" id="playedBtn">${ud.Played ? '标记未看' : '标记已看'}</button>`}
+              <button class="btn" id="favBtn">${ud.IsFavorite ? '取消收藏' : '加入收藏'}</button>
               ${playable ? '<button class="btn" id="togetherBtn">一起看</button>' : ''}
               ${isBoxSet ? '' : '<button class="btn" id="shareBtn">分享</button>'}
               ${canIdentify ? '<button class="btn" id="identifyBtn">手动识别</button>' : ''}
@@ -1961,10 +2050,8 @@
         ovBtn.textContent = clamped ? '展开简介' : '收起简介';
       };
     }
-    if (!isBoxSet) {
-      $('#playedBtn').onclick = () => togglePlayed(it, ud);
-      $('#favBtn').onclick = () => toggleFavorite(it, ud);
-    }
+    if (!isBoxSet) $('#playedBtn').onclick = () => togglePlayed(it, ud);
+    $('#favBtn').onclick = () => toggleFavorite(it, ud);
     if (canIdentify) $('#identifyBtn').onclick = () => openIdentify(it);
     if (canCover) $('#coverBtn').onclick = () => openCoverDialog(it);
     const togetherBtn = $('#togetherBtn');

@@ -1016,6 +1016,13 @@ func (h *Handler) favoriteItems(w http.ResponseWriter, r *http.Request) {
 		q.LibraryIDs = allowed
 	}
 	applyRatingLimit(user, &q)
+	// 合集（BoxSet）的收藏不在 playstates：客户端明确按合集/合集视图查询时
+	// 交给合集分支，由 writeCollectionList 按 collection_favorites 过滤。
+	if q.ParentID == collectionsViewID || onlyBoxSetTypes(q.Types) {
+		if h.tryQueryCollections(w, r, user, q, allowed, all) {
+			return
+		}
+	}
 
 	items, total, err := h.db.QueryItems(r.Context(), q)
 	if err != nil {

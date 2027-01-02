@@ -248,7 +248,7 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 		movieDtos[d.Id] = d
 	}
 	colDtos := make(map[string]*dto.BaseItemDto, len(pageCols))
-	for _, d := range h.collectionsToDto(r.Context(), pageCols, libIDs, maxRating, fields) {
+	for _, d := range h.collectionsToDto(r.Context(), user.ID, pageCols, libIDs, maxRating, fields) {
 		colDtos[d.Id] = d
 	}
 	items := make([]*dto.BaseItemDto, 0, len(page))

@@ -18,12 +18,12 @@ func (h *Handler) setFavorite(w http.ResponseWriter, r *http.Request) {
 	h.setUserFlag(w, r, false)
 }
 
-// itemUserDataTarget 解析 /UserItems/{itemId}/UserData 的目标用户和条目。
-// 新接口把 userId 放在 query 里，老接口放在路径里，两种都兼容。
-func (h *Handler) itemUserDataTarget(w http.ResponseWriter, r *http.Request) (*store.User, *store.Item, bool) {
+// userDataTargetUser 解析 UserData / 收藏接口的目标用户：默认调用者本人，
+// 管理员可用路径或 query 里的 userId 替其他用户操作。
+func (h *Handler) userDataTargetUser(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
 	user, ok := h.requireUser(w, r)
 	if !ok {
-		return nil, nil, false
+		return nil, false
 	}
 	target := user
 	id := r.PathValue("userId")
@@ -33,25 +33,29 @@ func (h *Handler) itemUserDataTarget(w http.ResponseWriter, r *http.Request) (*s
 	if id != "" && id != user.ID {
 		if !user.IsAdmin {
 			writeError(w, http.StatusForbidden, "Forbidden")
-			return nil, nil, false
+			return nil, false
 		}
 		u, err := h.db.GetUserByID(r.Context(), id)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "user not found")
-			return nil, nil, false
+			return nil, false
 		}
 		target = u
 	}
-	it, err := h.db.GetItem(r.Context(), r.PathValue("itemId"))
+	return target, true
+}
+
+// loadUserDataItem 读取条目并校验目标用户可见；不是条目或不可见时返回 false。
+// 合集（BoxSet）不在 items 表，调用方随后按合集 ID 再判断。
+func (h *Handler) loadUserDataItem(r *http.Request, user *store.User, itemID string) (*store.Item, bool) {
+	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "item not found")
-		return nil, nil, false
+		return nil, false
 	}
-	if !h.canAccessLibrary(r.Context(), target, it.LibraryID) || !ratingAllowed(target, it) {
-		writeError(w, http.StatusNotFound, "item not found")
-		return nil, nil, false
+	if !h.canAccessLibrary(r.Context(), user, it.LibraryID) || !ratingAllowed(user, it) {
+		return nil, false
 	}
-	return target, it, true
+	return it, true
 }
 
 func (h *Handler) currentItemUserData(user *store.User, it *store.Item) (*dto.UserItemDataDto, error) {
@@ -67,11 +71,26 @@ func (h *Handler) currentItemUserData(user *store.User, it *store.Item) (*dto.Us
 }
 
 func (h *Handler) getItemUserData(w http.ResponseWriter, r *http.Request) {
-	user, it, ok := h.itemUserDataTarget(w, r)
+	user, ok := h.userDataTargetUser(w, r)
 	if !ok {
 		return
 	}
-	ud, err := h.currentItemUserData(user, it)
+	itemID := r.PathValue("itemId")
+	if it, ok := h.loadUserDataItem(r, user, itemID); ok {
+		ud, err := h.currentItemUserData(user, it)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		writeJSON(w, http.StatusOK, ud)
+		return
+	}
+	_, count, ok := h.visibleCollectionFor(r.Context(), user, itemID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "item not found")
+		return
+	}
+	ud, err := h.collectionUserData(r.Context(), user, itemID, count)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -79,10 +98,16 @@ func (h *Handler) getItemUserData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ud)
 }
 
-// updateItemUserData 兼容 Jellyfin 新接口中的播放状态写入。
+// updateItemUserData 兼容 Jellyfin 新接口中的播放状态写入；合集只接受 IsFavorite。
 func (h *Handler) updateItemUserData(w http.ResponseWriter, r *http.Request) {
-	user, it, ok := h.itemUserDataTarget(w, r)
+	user, ok := h.userDataTargetUser(w, r)
 	if !ok {
+		return
+	}
+	itemID := r.PathValue("itemId")
+	it, isItem := h.loadUserDataItem(r, user, itemID)
+	if !isItem {
+		h.updateCollectionUserData(w, r, user, itemID)
 		return
 	}
 	var p struct {
@@ -126,31 +151,63 @@ func (h *Handler) updateItemUserData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ud)
 }
 
-func (h *Handler) setUserFlag(w http.ResponseWriter, r *http.Request, played bool) {
-	user, ok := h.requireUser(w, r)
+// updateCollectionUserData 写合集（BoxSet）的用户数据：只接受 IsFavorite，
+// 播放状态对合集无意义（是否看完由成员聚合得出）。
+func (h *Handler) updateCollectionUserData(w http.ResponseWriter, r *http.Request, user *store.User, collectionID string) {
+	_, count, ok := h.visibleCollectionFor(r.Context(), user, collectionID)
 	if !ok {
+		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
+	var p struct {
+		IsFavorite *bool `json:"IsFavorite"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if p.IsFavorite != nil {
+		if err := h.db.SetCollectionFavorite(r.Context(), user.ID, collectionID, *p.IsFavorite); err != nil {
+			h.log.Error("update collection favorite", "collection", collectionID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
+	ud, err := h.collectionUserData(r.Context(), user, collectionID, count)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, ud)
+}
 
-	// Jellyfin 的路径里带了 userId。客户端一般传自己，但管理员/共享设备
-	// 可能替别人操作；以前忽略它，结果永远写到自己头上。
-	target := user
-	if id := r.PathValue("userId"); id != "" && id != user.ID {
-		if !user.IsAdmin {
-			writeError(w, http.StatusForbidden, "Forbidden")
-			return
-		}
-		u, err := h.db.GetUserByID(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusNotFound, "user not found")
-			return
-		}
-		target = u
+func (h *Handler) setUserFlag(w http.ResponseWriter, r *http.Request, played bool) {
+	target, ok := h.userDataTargetUser(w, r)
+	if !ok {
+		return
 	}
 
 	itemID := r.PathValue("itemId")
 	it, err := h.db.GetItem(r.Context(), itemID)
 	if err != nil {
+		// 合集（BoxSet）不是 items 行：只支持收藏开关，已看/未看仍按条目不存在处理。
+		if !played {
+			if _, count, ok := h.visibleCollectionFor(r.Context(), target, itemID); ok {
+				on := r.Method == http.MethodPost
+				if err := h.db.SetCollectionFavorite(r.Context(), target.ID, itemID, on); err != nil {
+					h.log.Error("update collection favorite", "collection", itemID, "err", err)
+					writeError(w, http.StatusInternalServerError, "internal error")
+					return
+				}
+				ud, err := h.collectionUserData(r.Context(), target, itemID, count)
+				if err != nil {
+					writeError(w, http.StatusInternalServerError, "internal error")
+					return
+				}
+				writeJSON(w, http.StatusOK, ud)
+				return
+			}
+		}
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
