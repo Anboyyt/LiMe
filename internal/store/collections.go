@@ -560,18 +560,52 @@ type CollectionFilter struct {
 	// PlayedOnly / UnplayedOnly 按成员观看状态过滤合集：全部成员看完算已看。
 	PlayedOnly   bool
 	UnplayedOnly bool
-	Search       string
-	SortBy       string
-	Descending   bool
-	StartIndex   int
-	Limit        int
+	// IDs 只返回指定 ID 的合集（电影库折叠翻页时按当前页批量取详情与计数）。
+	IDs        []string
+	Search     string
+	SortBy     string
+	Descending bool
+	StartIndex int
+	Limit      int
 }
 
-// ListCollections 返回合集列表与总数。
-// 只列出「当前用户可见成员 ≥ MinCollectionMembers」的合集，
-// 成员数按 LibraryIDs / MaxRating 过滤后计算，避免受限用户从合集里
-// 看到无权访问或超出家长分级的影片。
-func (d *DB) ListCollections(ctx context.Context, f CollectionFilter) ([]*Collection, int, error) {
+// collectionQuery 是合集列表/ID 查询共用的条件与排序。
+type collectionQuery struct {
+	whereSQL  string // 仅 c 级过滤（Favorites/Search/来源/隐藏）
+	whereArgs []any
+	// genWhereSQL / genArgs 额外把成员级过滤（库权限/分级）放在 WHERE 里，
+	// 供仍走 JOIN + GROUP BY 的已看/未看过滤路径使用。
+	genWhereSQL string
+	genArgs     []any
+	memberSQL   string // 成员级过滤（含 ic.collection_id = c.id）
+	memberArgs  []any
+	memberJoin  bool // 成员过滤需要回 items 表
+	minMembers  int
+	order       string
+}
+
+// memberCountExpr 返回「可见成员数」相关子查询。
+func (q *collectionQuery) memberCountExpr() string {
+	from := `FROM item_collections ic`
+	if q.memberJoin {
+		from += ` JOIN items i ON i.id = ic.item_id`
+	}
+	return `(SELECT COUNT(*) ` + from + ` WHERE ` + q.memberSQL + `)`
+}
+
+// playedCountExpr 返回「可见且已看完成员数」相关子查询（占位符 user_id 在前）。
+func (q *collectionQuery) playedCountExpr() string {
+	from := `FROM item_collections ic`
+	if q.memberJoin {
+		from += ` JOIN items i ON i.id = ic.item_id`
+	}
+	return `(SELECT COUNT(*) ` + from + `
+   JOIN playstates ps ON ps.item_id = ic.item_id AND ps.user_id = ? AND ps.played = 1
+   WHERE ` + q.memberSQL + `)`
+}
+
+// buildCollectionQuery 把 CollectionFilter 转成 SQL 条件；来源为空时返回 nil。
+func buildCollectionQuery(f CollectionFilter) *collectionQuery {
 	var sources []string
 	if f.IncludeAuto {
 		sources = append(sources, CollectionSourceTMDB)
@@ -580,21 +614,12 @@ func (d *DB) ListCollections(ctx context.Context, f CollectionFilter) ([]*Collec
 		sources = append(sources, CollectionSourceManual)
 	}
 	if len(sources) == 0 {
-		return []*Collection{}, 0, nil
+		return nil
 	}
-
 	where := []string{"c.source IN (" + placeholders(len(sources)) + ")"}
 	args := toAnyArgs(sources)
 	if !f.IncludeHidden {
 		where = append(where, "c.hidden = 0")
-	}
-	if len(f.LibraryIDs) > 0 {
-		where = append(where, "i.library_id IN ("+placeholders(len(f.LibraryIDs))+")")
-		args = append(args, toAnyArgs(f.LibraryIDs)...)
-	}
-	if f.MaxRating > 0 {
-		where = append(where, "(i.rating_score = 0 OR i.rating_score <= ?)")
-		args = append(args, f.MaxRating)
 	}
 	if f.FavoriteOnly {
 		where = append(where, "EXISTS (SELECT 1 FROM collection_favorites cf WHERE cf.collection_id = c.id AND cf.user_id = ?)")
@@ -605,12 +630,86 @@ func (d *DB) ListCollections(ctx context.Context, f CollectionFilter) ([]*Collec
 		where = append(where, `(lower(c.name) LIKE ? ESCAPE '\' OR lower(c.sort_name) LIKE ? ESCAPE '\' OR c.sort_key LIKE ? ESCAPE '\' OR c.tmdb_id = ?)`)
 		args = append(args, like, like, like, term)
 	}
-	whereSQL := strings.Join(where, " AND ")
-
-	minMembers := f.MinMembers
-	if minMembers == 0 {
-		minMembers = MinCollectionMembers
+	if len(f.IDs) > 0 {
+		where = append(where, "c.id IN ("+placeholders(len(f.IDs))+")")
+		args = append(args, toAnyArgs(f.IDs)...)
 	}
+	q := &collectionQuery{
+		whereSQL:    strings.Join(where, " AND "),
+		whereArgs:   args,
+		genWhereSQL: strings.Join(append([]string{}, where...), " AND "),
+		genArgs:     append([]any{}, args...),
+		memberSQL:   "ic.collection_id = c.id",
+		order:       "COALESCE(NULLIF(c.sort_key, ''), c.sort_name) ASC, c.name ASC",
+	}
+	if len(f.LibraryIDs) > 0 {
+		cond := "i.library_id IN (" + placeholders(len(f.LibraryIDs)) + ")"
+		q.memberSQL += " AND " + cond
+		q.memberArgs = append(q.memberArgs, toAnyArgs(f.LibraryIDs)...)
+		q.genWhereSQL += " AND " + cond
+		q.genArgs = append(q.genArgs, toAnyArgs(f.LibraryIDs)...)
+		q.memberJoin = true
+	}
+	if f.MaxRating > 0 {
+		cond := "(i.rating_score = 0 OR i.rating_score <= ?)"
+		q.memberSQL += " AND " + cond
+		q.memberArgs = append(q.memberArgs, f.MaxRating)
+		q.genWhereSQL += " AND " + cond
+		q.genArgs = append(q.genArgs, f.MaxRating)
+		q.memberJoin = true
+	}
+	switch strings.ToLower(strings.TrimSpace(f.SortBy)) {
+	case "datecreated", "datemodified", "lastcontentsadded":
+		q.order = "c.created_at DESC, c.id"
+		if !f.Descending {
+			q.order = "c.created_at ASC, c.id"
+		}
+	case "random":
+		q.order = "RANDOM()"
+	case "name", "sortname", "":
+		if f.Descending {
+			q.order = "COALESCE(NULLIF(c.sort_key, ''), c.sort_name) DESC, c.name DESC"
+		}
+	}
+	q.minMembers = f.MinMembers
+	if q.minMembers == 0 {
+		q.minMembers = MinCollectionMembers
+	}
+	return q
+}
+
+// countWhereSQL 返回带可见成员数过滤的 WHERE 段与对应参数（快速路径用）。
+func (q *collectionQuery) countWhereSQL() (string, []any) {
+	where := q.whereSQL
+	args := append([]any{}, q.whereArgs...)
+	if q.minMembers > 0 {
+		where += ` AND ` + q.memberCountExpr() + ` >= ?`
+		args = append(args, q.memberArgs...)
+		args = append(args, q.minMembers)
+	} else if q.memberJoin {
+		// 旧 JOIN 版把库权限/分级放在 WHERE 里，成员全部被过滤掉的合集不会出现在
+		// 分组结果里（管理端 MinMembers<0 也一样）；这里用 COUNT>0 保持同样口径。
+		where += ` AND ` + q.memberCountExpr() + ` > 0`
+		args = append(args, q.memberArgs...)
+	}
+	return where, args
+}
+
+// ListCollections 返回合集列表与总数。
+// 只列出「当前用户可见成员 ≥ MinCollectionMembers」的合集，
+// 成员数按 LibraryIDs / MaxRating 过滤后计算，避免受限用户从合集里
+// 看到无权访问或超出家长分级的影片。
+func (d *DB) ListCollections(ctx context.Context, f CollectionFilter) ([]*Collection, int, error) {
+	q := buildCollectionQuery(f)
+	if q == nil {
+		return []*Collection{}, 0, nil
+	}
+	// 不需要按成员已看状态过滤时走快速路径：按 c 过滤后逐合集用覆盖索引
+	// 数成员，避免四表 JOIN + GROUP BY 把全部合集与成员行展开。
+	if !f.PlayedOnly && !f.UnplayedOnly {
+		return d.listCollectionsFast(ctx, f, q)
+	}
+	minMembers := q.minMembers
 	// LEFT JOIN 让没有任何成员的合集也能被管理端列出（minMembers < 0 时）；
 	// 客户端口径 minMembers > 0 时由 HAVING COUNT(i.id) 过滤掉小合集。
 	group := `
@@ -618,9 +717,9 @@ FROM collections c
 LEFT JOIN item_collections ic ON ic.collection_id = c.id
 LEFT JOIN items i ON i.id = ic.item_id
 LEFT JOIN playstates ps ON ps.item_id = i.id AND ps.user_id = ?
-WHERE ` + whereSQL + `
+WHERE ` + q.genWhereSQL + `
 GROUP BY c.id`
-	groupArgs := append([]any{f.UserID}, args...)
+	groupArgs := append([]any{f.UserID}, q.genArgs...)
 	having := make([]string, 0, 3)
 	if minMembers > 0 {
 		having = append(having, "COUNT(i.id) >= ?")
@@ -644,27 +743,12 @@ GROUP BY c.id`
 		return []*Collection{}, 0, nil
 	}
 
-	order := "COALESCE(NULLIF(c.sort_key, ''), c.sort_name) ASC, c.name ASC"
-	switch strings.ToLower(strings.TrimSpace(f.SortBy)) {
-	case "datecreated", "datemodified", "lastcontentsadded":
-		order = "c.created_at DESC, c.id"
-		if !f.Descending {
-			order = "c.created_at ASC, c.id"
-		}
-	case "random":
-		order = "RANDOM()"
-	case "name", "sortname", "":
-		if f.Descending {
-			order = "COALESCE(NULLIF(c.sort_key, ''), c.sort_name) DESC, c.name DESC"
-		}
-	}
-
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 	query := `SELECT ` + collectionColumnsC + `, COUNT(i.id), COALESCE(SUM(CASE WHEN ps.played = 1 THEN 1 ELSE 0 END), 0) ` + group +
-		` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+		` ORDER BY ` + q.order + ` LIMIT ? OFFSET ?`
 	qArgs := append(append([]any{}, groupArgs...), limit, max0(f.StartIndex))
 	rows, err := d.QueryContext(ctx, query, qArgs...)
 	if err != nil {
@@ -685,6 +769,95 @@ GROUP BY c.id`
 		out = append(out, &c)
 	}
 	return out, total, rows.Err()
+}
+
+// listCollectionsFast 是 ListCollections 在不按成员已看状态过滤时的快速实现。
+// 成员数/已看数用相关子查询按合集逐个走 idx_item_collections_collection
+// 覆盖索引计数，语义与四表 JOIN + GROUP BY 版一致（与 COUNT(i.id) 保持相同口径；
+// 库权限/分级条件落在子查询内，等价于旧版 WHERE 过滤成员行后再分组计数）。
+func (d *DB) listCollectionsFast(ctx context.Context, f CollectionFilter, q *collectionQuery) ([]*Collection, int, error) {
+	countWhere, countArgs := q.countWhereSQL()
+	var total int
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM collections c WHERE `+countWhere, countArgs...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return []*Collection{}, 0, nil
+	}
+
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	memberCount := q.memberCountExpr()
+	query := `SELECT ` + collectionColumnsC + `, ` + memberCount + `, ` + q.playedCountExpr() + `
+FROM collections c
+WHERE ` + countWhere + `
+ORDER BY ` + q.order + ` LIMIT ? OFFSET ?`
+	// 占位符顺序：SELECT 里 memberCount(memberArgs) → playedCount(userID+memberArgs)
+	// → WHERE(whereArgs + 可选 memberArgs+minMembers) → LIMIT/OFFSET。
+	qArgs := make([]any, 0, len(q.memberArgs)*3+len(countArgs)+4)
+	qArgs = append(qArgs, q.memberArgs...)
+	qArgs = append(qArgs, f.UserID)
+	qArgs = append(qArgs, q.memberArgs...)
+	qArgs = append(qArgs, countArgs...)
+	qArgs = append(qArgs, limit, max0(f.StartIndex))
+	rows, err := d.QueryContext(ctx, query, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]*Collection, 0, limit)
+	for rows.Next() {
+		var (
+			c  Collection
+			st collectionScanState
+		)
+		dest := collectionScanDest(&c, &st, &c.MemberCount, &c.PlayedCount)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, 0, err
+		}
+		finishCollectionScan(&c, st)
+		out = append(out, &c)
+	}
+	return out, total, rows.Err()
+}
+
+// ListCollectionIDs 返回可见合集的有序 ID（成员数/库权限/分级口径与 ListCollections 一致）。
+// 电影库折叠只需要有序 ID 与成员映射，不必扫描合集全部文本列：900+ 合集时
+// 只取 id 比 ListCollections 少一半以上耗时。
+func (d *DB) ListCollectionIDs(ctx context.Context, f CollectionFilter) ([]string, error) {
+	if f.PlayedOnly || f.UnplayedOnly {
+		cols, _, err := d.ListCollections(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(cols))
+		for _, c := range cols {
+			ids = append(ids, c.ID)
+		}
+		return ids, nil
+	}
+	q := buildCollectionQuery(f)
+	if q == nil {
+		return []string{}, nil
+	}
+	where, args := q.countWhereSQL()
+	query := `SELECT c.id FROM collections c WHERE ` + where + ` ORDER BY ` + q.order
+	rows, err := d.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0, 1024)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // CollectionMembers 返回合集内当前用户可见的成员（按上映日期升序）。

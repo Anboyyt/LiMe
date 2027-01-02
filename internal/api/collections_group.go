@@ -118,7 +118,7 @@ func (h *Handler) groupLibraryCollections(r *http.Request, q store.ItemQuery) bo
 // 没有可折叠的合集或查询异常，调用方继续按原逻辑普通查询。
 func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.Request, user *store.User, q store.ItemQuery, allowed []string, all bool) bool {
 	libIDs, maxRating := h.collectionScope(user, allowed, all)
-	cols, _, err := h.db.ListCollections(r.Context(), store.CollectionFilter{
+	colFilter := store.CollectionFilter{
 		LibraryIDs:    libIDs,
 		MaxRating:     maxRating,
 		UserID:        user.ID,
@@ -127,21 +127,19 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 		// 全部可见合集：折叠时按合集排序名决定同一影片属于多个合集时的次序。
 		SortBy: "SortName",
 		Limit:  100000,
-	})
+	}
+	// 先只取可见合集的有序 ID（不扫合集文本列），最后再按当前页补详情。
+	colIDs, err := h.db.ListCollectionIDs(r.Context(), colFilter)
 	if err != nil {
 		h.log.Warn("list collections for grouping", "err", err)
 		return false
 	}
-	if len(cols) == 0 {
+	if len(colIDs) == 0 {
 		return false
 	}
-	colByID := make(map[string]*store.Collection, len(cols))
-	colOrder := make(map[string]int, len(cols))
-	colIDs := make([]string, 0, len(cols))
-	for i, c := range cols {
-		colByID[c.ID] = c
-		colOrder[c.ID] = i
-		colIDs = append(colIDs, c.ID)
+	colOrder := make(map[string]int, len(colIDs))
+	for i, id := range colIDs {
+		colOrder[id] = i
 	}
 	links, err := h.db.CollectionItemLinks(r.Context(), colIDs)
 	if err != nil {
@@ -165,9 +163,9 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 	// 成员的位置，同一合集只出现一次），独立影片原样保留。
 	type groupedRef struct {
 		id         string
-		collection *store.Collection
+		collection bool
 	}
-	seen := make(map[string]bool, len(cols))
+	seen := make(map[string]bool, len(colIDs))
 	refs := make([]groupedRef, 0, len(ids))
 	replaced := false
 	for _, id := range ids {
@@ -185,8 +183,7 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 		// 之后同一合集的成员继续折叠掉（与 Jellyfin / Emby 一致）。
 		belongs := false
 		for _, cid := range colList {
-			c := colByID[cid]
-			if c == nil {
+			if _, ok := colOrder[cid]; !ok {
 				continue
 			}
 			belongs = true
@@ -194,7 +191,7 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 				continue
 			}
 			seen[cid] = true
-			refs = append(refs, groupedRef{id: cid, collection: c})
+			refs = append(refs, groupedRef{id: cid, collection: true})
 		}
 		if !belongs {
 			refs = append(refs, groupedRef{id: id})
@@ -223,10 +220,10 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 
 	fields := parseItemFields(r)
 	movieIDs := make([]string, 0, len(page))
-	pageCols := make([]*store.Collection, 0, len(page))
+	pageColIDs := make([]string, 0, len(page))
 	for _, ref := range page {
-		if ref.collection != nil {
-			pageCols = append(pageCols, ref.collection)
+		if ref.collection {
+			pageColIDs = append(pageColIDs, ref.id)
 		} else {
 			movieIDs = append(movieIDs, ref.id)
 		}
@@ -247,13 +244,32 @@ func (h *Handler) writeGroupedLibraryCollections(w http.ResponseWriter, r *http.
 	for _, d := range h.itemsToDto(r, user, orderedMovies, fields) {
 		movieDtos[d.Id] = d
 	}
+	// 只按当前页的合集补详情与成员/已看计数，避免每次列表都扫全部合集宽行。
+	pageCols := make([]*store.Collection, 0, len(pageColIDs))
+	colByID := make(map[string]*store.Collection, len(pageColIDs))
+	if len(pageColIDs) > 0 {
+		colFilter.IDs = pageColIDs
+		colFilter.Limit = len(pageColIDs)
+		if cols, _, cerr := h.db.ListCollections(r.Context(), colFilter); cerr == nil {
+			for _, c := range cols {
+				colByID[c.ID] = c
+			}
+		} else {
+			h.log.Warn("load page collections for grouping", "err", cerr)
+		}
+		for _, id := range pageColIDs {
+			if c := colByID[id]; c != nil {
+				pageCols = append(pageCols, c)
+			}
+		}
+	}
 	colDtos := make(map[string]*dto.BaseItemDto, len(pageCols))
 	for _, d := range h.collectionsToDto(r.Context(), user.ID, pageCols, libIDs, maxRating, fields) {
 		colDtos[d.Id] = d
 	}
 	items := make([]*dto.BaseItemDto, 0, len(page))
 	for _, ref := range page {
-		if ref.collection != nil {
+		if ref.collection {
 			if d := colDtos[ref.id]; d != nil {
 				items = append(items, d)
 			}
