@@ -7,7 +7,8 @@ import urllib.request
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-BASE = os.environ.get("LIME_BASE", "http://192.0.2.100:886")
+BASE = os.environ.get("LIME_BASE", "http://127.0.0.1:886")
+USER = os.environ.get("LIME_USER", "Lime")
 PASS = os.environ["ADMIN_PASS"]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -39,7 +40,7 @@ def req(method, path, body=None, token=None):
         return e.code, e.read(), ""
 
 
-code, login, _ = req("POST", "/Users/AuthenticateByName", {"Username": "admin", "Pw": PASS})
+code, login, _ = req("POST", "/Users/AuthenticateByName", {"Username": USER, "Pw": PASS})
 check("login", code == 200 and bool(login.get("AccessToken")), code)
 token = login["AccessToken"]
 uid = login["User"]["Id"]

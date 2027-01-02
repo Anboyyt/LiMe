@@ -4,7 +4,8 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE = os.environ.get("LIME_BASE", "http://192.0.2.100:886")
+BASE = os.environ.get("LIME_BASE", "http://127.0.0.1:886")
+USER = os.environ.get("LIME_USER", "Lime")
 PASS = os.environ["ADMIN_PASS"]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -34,7 +35,7 @@ def req(method, path, body=None, token=None):
 
 
 # 1. 登录
-code, login = req("POST", "/Users/AuthenticateByName", {"Username": "admin", "Pw": PASS})
+code, login = req("POST", "/Users/AuthenticateByName", {"Username": USER, "Pw": PASS})
 check("login", code == 200 and bool(login.get("AccessToken")), code)
 token = login["AccessToken"]
 uid = login["User"]["Id"]

@@ -8,13 +8,17 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore:
+    paths-ignore: &paths-ignore
       - "**.md"
       - "LICENSE"
       - "docs/**"
       - "docker-compose*.yml"
       - "tools/dockerhub_sync.py"
       - ".github/workflows/dockerhub-overview.yml"
+  # PR 只跑 test + lint 门禁，不登录 Docker Hub、不构建推送镜像（见 build 的 if）。
+  pull_request:
+    branches: [main]
+    paths-ignore: *paths-ignore
   workflow_dispatch:
 
 env:
@@ -37,7 +41,8 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        run: go test ./... -count=1 -timeout 10m
+        # 全量单测本机约 5 分钟，GitHub runner 更慢，留出余量避免误判失败
+        run: go test ./... -count=1 -timeout 15m
 
   # 静态检查门禁：gofmt + golangci-lint（配置见 .golangci.yml）。
   # 和单测同级卡住构建；规则调整只在 .golangci.yml 里改，别在 CI 里加临时参数。
@@ -68,6 +73,8 @@ jobs:
 
   build:
     needs: [test, lint]
+    # PR 来自 fork 时拿不到 Docker Hub secrets，也不能推送镜像；只在 main / tag / 手动触发时构建
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

@@ -40,7 +40,7 @@ RUN sed -i \
 RUN go build -trimpath -ldflags="-s -w -X lime/internal/version.Version=${LIME_VERSION}" -o /out/lime ./cmd/lime
 
 # ---- runtime ----
-FROM alpine:3.20
+FROM alpine:3.25
 
 # ffmpeg 约 80MB，用于 ffprobe 探测远程媒体轨道。
 # 默认换阿里云源（NAS 直连 dl-cdn 只有 40KB/s）；海外可传 APK_MIRROR=dl-cdn.alpinelinux.org

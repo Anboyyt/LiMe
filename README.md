@@ -11,7 +11,7 @@
 
 兼容 Jellyfin 客户端、爆米花、SenPlayer、VidHub —— **SenPlayer 体验最佳**。
 
-最新版本 **v1.30.2** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
+最新版本 **v1.30.3** · [更新记录](#更新记录) · [Docker Hub](https://hub.docker.com/r/lixxh/lime)
 
 服务端代客户端跟一跳 PanSave 的 302；**外网直接访问 LiMe 就能播放**，
 视频流不再绕经 PanSave 反向代理。
@@ -1036,13 +1036,14 @@ LIME_INTERNAL_URL: "http://192.0.2.100:886"
 
 ## 更新记录
 
-当前版本 **v1.30.2**。
+当前版本 **v1.30.3**。
 
 | 版本 | 内容 |
 |---|---|
+| v1.30.3 | 工程与依赖升级（无新迁移、无接口/前端资源变更）：① 依赖全量升级——`modernc.org/sqlite` v1.34.5→v1.64.0（连带 `modernc.org/libc` v1.80.1、`modernc.org/memory` v1.12.1 等）、`golang.org/x/crypto` v0.60.0→v0.62.0、`golang.org/x/image` v0.48.0→v0.49.0、`fsnotify` v1.9.0→v1.10.1、`go-pinyin` v0.20.0→v0.21.0、`ip2region` 更新至 2027-01-01 快照、`go-humanize` v1.1.0，`go build` / `go vet` / `go test ./...` 全量通过；② 运行时基础镜像 `alpine:3.20`→`alpine:3.25`（ffmpeg 9.1）；③ CI：`docker.yml` 新增 `pull_request` 触发（PR 只跑 test + lint，`build` 以 `event_name != 'pull_request'` 排除，避免 fork PR 登录/推送），`go test` 超时 10m→15m；④ 自测脚本 `tools/verify_m4.py` / `verify_m5.py` 支持 `LIME_USER`（默认 `Lime`）与 `LIME_BASE`（默认 `http://127.0.0.1:886`），不再写死 `admin` 与占位地址；⑤ 文档：修复 README 更新记录 v1.30.0 行重复拼接导致的表格错位，补齐目录树缺失包与 ffprobe/ffmpeg 本地依赖说明 |
 | v1.30.2 | 修复片源去重后残留空壳单集导致播放器显示幽灵剧集（如「第 5 季 第 12 集」点开 PlaybackInfo 404、继续观看多出一条、剧集页显示「第 5 季 1 集」）：① `store/media.go` `upsertMediaSource` 按 `strm_path` 或 `(drive_id, cloud_file_id)` 去重顶掉旧片源的 `DELETE` 之前先查出将被顶掉的旧 `item_id`，新片源写入成功后对用于已无任何片源的旧电影 / 单集条目先迁移播放进度（`movePlaystatesWith`，同类型且同剧才迁）再删除旧条目，同条目替换或多片源条目不受影响；② `store/media_cleanup.go` `PurgeOrphanItemsInLibrary`（扫描收尾空壳清理）由只清本库无片源电影扩展为三步——清本库无片源电影 / 单集、清本库空季（无子项）、清本库空剧（无子集），不再依赖每 7 天一次的启动维护 `PurgeOrphanItems`；③ 测试：`media_source_dedupe_test.go` 新增旧条目删除与播放进度迁移、同条目替换保留、多片源保留用例；`orphan_test.go` 新增空壳单集 / 空季 / 空剧清理用例；`scanner_test.go` `TestScanFlatYearDirs` 4 集改为不同云盘 `file_id`（原先共用同一 `file_id` 会被真实去重顶掉）；无新迁移、对外接口与前端资源不变 |
 | v1.30.1 | 首页 / 追剧卡性能体检与优化：① 追剧日历——`FollowedSeries` 原先对全库每部剧逐个执行两个相关子查询（生产库 7500 部剧约 950ms），改用 `playstates` 缘由触发器维护的冗余列 `item_type` / `series_id` 先取出在追剧集 ID 再回查 `items`，`/web/api/calendar` 从约 1.05s 降到约 36ms；② 合集列表——`ListCollections` 不再四表 JOIN + GROUP BY 展开全部合集与成员，改为按合集过滤后逐合集走 `item_collections` 覆盖索引计数（无库权限 / 分级过滤时不再回查 `items`，有过滤时按成员条件计数并保留管理端 `MinMembers<0` 与已看 / 未看原口径），`/Views` 约 110ms → 约 20ms，合集列表约 37ms → 约 13ms；③ 电影库合集折叠——新增 `ListCollectionIDs` + `CollectionFilter.IDs`，折叠路径先用轻量有序 ID 决定顺序与分页，仅按当前页加载合集详情与计数，电影库列表约 115ms → 约 29ms；`ListCollections` / `ListCollectionIDs` 抽出共用的 `buildCollectionQuery` 构造器；无新迁移、对外接口与前端资源不变 |
-| v1.30.0 | 合集收藏能力：合集（BoxSet）不在 items 表、playstates 外键指向 items 存不下收藏，现单独支持「收藏合集」——① 迁移 `0088_collection_favorites.sql` 新增 `collection_favorites(user_id, collection_id)` 表，`store` 新增 `SetCollectionFavorite` / `CollectionFavoriteIDs`，`ListCollections` 支持 `FavoriteOnly` 与 `PlayedOnly` / `UnplayedOnly`（按成员观看状态聚合）；② 合集列表 / 详情（含 `/Items` 按库分组、`/Items/{itemId}/Collections`）的 `UserData.IsFavorite` 输出真实收藏状态；③ 播放器兼容——`/Items?IncludeItemTypes=BoxSet`（或 `ParentId=collections`）带 `IsFavorite=true` 走合集分支按收藏过滤，`/Users/{id}/FavoriteItems`、`/Items/{id}/UserData`（GET / POST）与 `POST /Users/{id}/FavoriteItems/{itemId}` 对可见合集支持收藏 / 取消，合集成员列表支持收藏 / 已看 / 未看 / 继续观看筛选，`ResumableOnly` 查合集直接返回空（不再退化成全部合集），合集写入用户数据只接受 `IsFavorite`（已看 / 未看仍 404）；④ 收藏合集目标校验与详情页一致（合集开关、隐藏、来源开关、成员数 ≥ 2、媒体库权限与家长分级）；⑤ Web UI——合集详情页新增「加入收藏 / 取消收藏」，合集卡片显示「★ 已收藏」，合集页新增「只看收藏」开关（会话内保持），「我的收藏」新增「收藏的合集」独立分区并可分页加载；静态资源 `app.css?v=48`、`app.js?v=46`（镜像构建时统一注入 `?v=<版本>`）；新增 `collection_favorites_test.go`（store + api） |合集（BoxSet）不在 items 表、playstates 外键指向 items 存不下收藏，现单独支持「收藏合集」——① 迁移 `0088_collection_favorites.sql` 新增 `collection_favorites(user_id, collection_id)` 表，`store` 新增 `SetCollectionFavorite` / `CollectionFavoriteIDs`，`ListCollections` 支持 `FavoriteOnly` 与 `PlayedOnly` / `UnplayedOnly`（按成员观看状态聚合）；② 合集列表 / 详情（含 `/Items` 按库分组、`/Items/{itemId}/Collections`）的 `UserData.IsFavorite` 输出真实收藏状态；③ 播放器兼容——`/Items?IncludeItemTypes=BoxSet`（或 `ParentId=collections`）带 `IsFavorite=true` 走合集分支按收藏过滤，`/Users/{id}/FavoriteItems`、`/Items/{id}/UserData`（GET / POST）与 `POST /Users/{id}/FavoriteItems/{itemId}` 对可见合集支持收藏 / 取消，合集成员列表支持收藏 / 已看 / 未看 / 继续观看筛选，`ResumableOnly` 查合集直接返回空（不再退化成全部合集），合集写入用户数据只接受 `IsFavorite`（已看 / 未看仍 404）；④ 收藏合集目标校验与详情页一致（合集开关、隐藏、来源开关、成员数 ≥ 2、媒体库权限与家长分级）；⑤ Web UI——合集详情页新增「加入收藏 / 取消收藏」，合集卡片显示「★ 已收藏」，合集页新增「只看收藏」开关（会话内保持），「我的收藏」新增「收藏的合集」独立分区并可分页加载；静态资源 `app.css?v=48`、`app.js?v=46`（镜像构建时统一注入 `?v=<版本>`）；新增 `collection_favorites_test.go`（store + api） |
+| v1.30.0 | 合集收藏能力：合集（BoxSet）不在 items 表、playstates 外键指向 items 存不下收藏，现单独支持「收藏合集」——① 迁移 `0088_collection_favorites.sql` 新增 `collection_favorites(user_id, collection_id)` 表，`store` 新增 `SetCollectionFavorite` / `CollectionFavoriteIDs`，`ListCollections` 支持 `FavoriteOnly` 与 `PlayedOnly` / `UnplayedOnly`（按成员观看状态聚合）；② 合集列表 / 详情（含 `/Items` 按库分组、`/Items/{itemId}/Collections`）的 `UserData.IsFavorite` 输出真实收藏状态；③ 播放器兼容——`/Items?IncludeItemTypes=BoxSet`（或 `ParentId=collections`）带 `IsFavorite=true` 走合集分支按收藏过滤，`/Users/{id}/FavoriteItems`、`/Items/{id}/UserData`（GET / POST）与 `POST /Users/{id}/FavoriteItems/{itemId}` 对可见合集支持收藏 / 取消，合集成员列表支持收藏 / 已看 / 未看 / 继续观看筛选，`ResumableOnly` 查合集直接返回空（不再退化成全部合集），合集写入用户数据只接受 `IsFavorite`（已看 / 未看仍 404）；④ 收藏合集目标校验与详情页一致（合集开关、隐藏、来源开关、成员数 ≥ 2、媒体库权限与家长分级）；⑤ Web UI——合集详情页新增「加入收藏 / 取消收藏」，合集卡片显示「★ 已收藏」，合集页新增「只看收藏」开关（会话内保持），「我的收藏」新增「收藏的合集」独立分区并可分页加载；静态资源 `app.css?v=48`、`app.js?v=46`（镜像构建时统一注入 `?v=<版本>`）；新增 `collection_favorites_test.go`（store + api） |
 | v1.29.0 | 玩法功能与体验优化 + 收藏页合集修复：① 观影年报数据修正——新增迁移 `0087_watch_item_years.sql`（`watch_item_years` 按用户 / 年份 / 条目独立累计并回填旧数据，修复跨年观看时长重复计入），`AddWatchTime` 双写，`WatchItemStats` 按年查询并在剧集归并后按合计时长重排，`watch_items.last_at` 改取最大值；徽章「百部达成」按实际口径改为「百次达成（电影按部、剧集按集）」，往年报告的「当前连续」以年末为参照；② 追剧日历——`EpisodeExistence` 批量查询替代逐部逐集 N+1，`.ics` 按 RFC 5545 75 字节折行（不拆中文字符）并加 `X-PUBLISHED-TTL` / `REFRESH-INTERVAL:PT12H` 12 小时刷新提示，刷新轮询不再把已滚动页面拉回顶部；③ 一起看——加入房间（REST / WebSocket）与主持人换片校验媒体库权限与家长分级，房间保留最近 50 条聊天对新成员 / 重连补发（前端只保留 200 条气泡），进度位置设 24 小时上限，聊天 2 秒最多 5 条限流，断线按指数退避自动重连（最多 6 次），片源加载失败后可自动重试；④ 抽片机——随机抽样改为单条 `ORDER BY RANDOM() LIMIT n`（30 万条库实测从约 1s+/次降到 ~35ms），家长分级条件下推 SQL（`MaxRatingScore`），海报预加载补齐最终结果、支持 ESC 关闭；⑤ AI 找片——复用共享 `http.Client`，向模型注入当前用户可访问片库的真实类型名并清洗 / 丢弃不存在的类型，新增 `extractAIJSON` 严格校验模型输出为 JSON 对象（纯文本 / 截断返回 502 而不是当作无条件返回高分片），新增独立 `#/ai` 页面，首页「玩法」区在配置后显示 AI 找片卡片；⑥ 分享 / PWA / 首页——分享页补齐 `twitter:title/description/image`、`description`、`canonical`、`og:image:alt` 并加 `X-Robots-Tag: noindex, nofollow`、`Referrer-Policy: no-referrer`；manifest 增加 `id`、语言、分类与「追剧日历 / 观影年报」快捷方式；Hero 轮播预加载下一张并在悬停时暂停；年报热力图「今天」改用本地时区、海报过长口味行截断、年份下拉按 2026 起动态生成；日历「今天」兜底日期改用本地时区；⑦ 修复部分播放器收藏页返回电影合集——`/Items` 的「电影库内分组显示合集」不再作用于收藏 / 已看 / 未看 / 继续观看等按用户状态列条目的查询（即使客户端显式传 `collapseBoxSetItems=true`），收藏页只返回被收藏的条目本身；静态资源 `app.css?v=47`、`app.js?v=45`（镜像构建时统一注入 `?v=<版本>`）；新增 / 扩展 `fun_features_test.go`（store + api）与 `TestCollectionGroupedLibraryListing` |
 | v1.28.1 | 杜比视界与动态范围多播放器兼容（修 Mac 端动态范围显示 HDR、手机端正常的问题）：① 探测层不再把文件名 / 编码 tag 明确的杜比视界误判成 HDR10——ffprobe 没有 DOVI 记录时保留 `VideoRange=DoVi`，新增 `internal/dovi` 解析文件名 / 版本名里的 DoVi、DV、Dolby Vision、杜比视界及 P5 / P7 / P8.1 / P8.2 / P8.4 / P10 等 profile 线索；ffprobe 的 DOVI 记录始终优先；② 存量数据自动回填——`SourcesDoViReprobe` 扩大到「被误判成 HDR10 / HLG / SDR，但文件名带杜比视界线索且 `dv_profile<=0`」的已探测片源，后台低速重探；扫描占位轨也按文件名补 DoVi 标记，杜比视界占位源优先探测，详情等待上限 2s→3s，文件名为杜比视界的片源探测失败冷却 24h→10min；③ 动态范围口径集中到 `resolveVideoRange`——无 DOVI 记录统一输出通用 `DOVI`（不再凭 PQ 误标 `DOVIWithHDR10`），`VideoDoViTitle` 至少给出 `Dolby Vision`，文件名明确写了 profile 时给出完整标题（如 `Dolby Vision Profile 8.1 (HDR10)`）；请求走 `/emby` 前缀或 Emby 客户端 UA 时 `VideoRange` 写 `DOVI`（`VideoRangeType` 仍保留细分值）；④ 运维面板「系统 → 播放」新增「杜比视界 VideoRange」选项（自动 / 全部客户端输出 DOVI，即时生效），条目详情片源行下方新增动态范围「诊断」行（库内原始字段与 Jellyfin / Emby 两种口径输出）|
 | v1.28.0 | 新片刮削与起播优化：① 新片资料未补全时不再长时间不自动补全——缺图冷却对新条目（近 30 天入库或近 30 天上映 / 首播，含未上映）改为 24 小时复查（老条目仍 30 天），新片（上映 / 首播 60 天内）缺背景图 / 海报 / 简介 / 评分 / 时长 / 类型 / 演员任一即视为未补全，每次刮削都把 `scraped_at` 归零交给每日刮削重试（最长宽限 14 天），部分残缺时仍会先写入已有图片；② 列表按「最近添加内容」排序（`DateLastContentAdded` / `DateLastMediaAdded` + `DateCreated` + `SortName`）新增部分表达式索引 `idx_items_lib_last_content_sort`（迁移 0086），SenPlayer 首页并发打开多个媒体库时不再整库回表排序；③ 列表直链预热在 `MediaPathStrm` 反代模式下跳过（列表地址本来就都走 PanSave 反代），播放期间（`activity.Active()`）列表批量预热自动暂停，避免把 PanSave 对 115 STRM 串行解析的队列堵在真正的起播请求前面（详情页单条预热不受影响）|
@@ -1423,13 +1424,17 @@ POST /web/api/backup                    立即备份数据库
 - `tools/verify_m4.py`：刮削状态 → 元数据/海报 → 图片端点 → 重扫不丢数据
 
 ```bash
-ADMIN_PASS=你的密码 python tools/verify_m5.py
-ADMIN_PASS=你的密码 python tools/verify_m4.py
+LIME_BASE=http://127.0.0.1:886 LIME_USER=Lime ADMIN_PASS=你的密码 python tools/verify_m5.py
+LIME_BASE=http://127.0.0.1:886 LIME_USER=Lime ADMIN_PASS=你的密码 python tools/verify_m4.py
 ```
+
+> `LIME_BASE` 默认 `http://127.0.0.1:886`，`LIME_USER` 默认 `Lime`（首次启动的默认管理员）。
+> 脚本会临时改动进度 / 收藏 / 已看并在结束时清理，建议指向测试或低峰实例。
 
 ## 本地开发
 
-需要 Go 1.26+。
+需要 Go 1.26+。片源探测（ffprobe）与音频指纹（ffmpeg）依赖系统 PATH 里的 `ffprobe` / `ffmpeg`，
+未安装时相应能力自动降级并打告警，不影响扫描、刮削和 302 播放。
 
 ```bash
 go build -o lime ./cmd/lime
@@ -1448,10 +1453,10 @@ curl -s -X POST http://127.0.0.1:886/Users/AuthenticateByName \
 ## 目录结构
 
 ```
-cmd/lime/                 入口、启动扫描、优雅退出
+cmd/lime/                 入口、启动扫描、每日调度、优雅退出
 internal/
-  api/                    HTTP 路由、中间件、Jellyfin 兼容 handler
-    assets/logo.png       go:embed 的 logo（/Branding/Splashscreen）
+  api/                    HTTP 路由（router.go）、中间件、Jellyfin/Emby 兼容 handler
+    assets/               go:embed 的品牌图与封面字体
   config/                 环境变量配置
   dto/                    Jellyfin 兼容 JSON 结构
   library/                STRM 扫描器、实时监控（fsnotify）、条目归并
@@ -1460,11 +1465,25 @@ internal/
   probe/                  ffprobe 探测（轨道、时长、章节、音频指纹）
   scrape/                 TMDB 刮削、海报/背景图/logo 回填
   tmdb/                   TMDB API 客户端 + 图片下载
-  notify/                 Telegram 播放通知
+  notify/                 Telegram 播放通知 + Webhook
   pinyin/                 拼音与首字母排序
-  webui/                  内嵌媒体界面（app/）与运维面板
+  dovi/                   杜比视界线索解析（文件名/版本名）
+  geo/                    ip2region 地域访问控制
+  streamrank/             片源质量排序
+  upstream/               115/PanSave 上游并发限制
+  logbuf/                 日志缓冲、级别与文件轮转
+  nightly/                重 IO 任务全局独占门（FIFO）
+  activity/               当前播放活跃度（并发预留用）
+  version/                产品版本注入（ldflags）
+  webui/                  内嵌媒体界面（app/）、运维面板（ops/）与入口页
   store/                  SQLite 访问 + 迁移
     migrations/           SQL 迁移，按文件名顺序执行
+tools/
+  embyimport/             Emby 用户/播放记录导入 CLI
+  bench/                  只读接口压测脚本
+  ops-smoke/              运维面板无头浏览器冒烟（Node 22+）
+  verify_m4.py / verify_m5.py   接口自测脚本
+  dockerhub-sync.sh / dockerhub_sync.py   Docker Hub 介绍页同步
 ```
 
 ## 社区与许可证
